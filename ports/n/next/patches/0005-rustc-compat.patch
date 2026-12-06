@@ -1,0 +1,20 @@
+--- a/turbopack/crates/turbo-tasks/src/lib.rs
++++ b/turbopack/crates/turbo-tasks/src/lib.rs
+@@ -12,2 +12,3 @@
+ #![feature(const_type_name)]
+ #![feature(mpmc_channel)]
++#![feature(exclusive_wrapper)]
+--- a/turbopack/crates/turbo-tasks-env/src/dotenv.rs
++++ b/turbopack/crates/turbo-tasks-env/src/dotenv.rs
+@@ -3,4 +3,4 @@
+ use anyhow::{Context, Result};
+ use turbo_rcstr::RcStr;
+-use turbo_tasks::{FxIndexMap, ReadRef, ResolvedVc, Vc, keyed::KeyedAccess, turbofmt};
++use turbo_tasks::{FxIndexMap, OrderedAutoMap, ReadRef, ResolvedVc, Vc, keyed::KeyedAccess, turbofmt};
+ use turbo_tasks_fs::{FileContent, FileSystemPath};
+@@ -53 +53 @@
+-                restore_env(&initial, &*prior, &lock);
++                restore_env::<OrderedAutoMap<RcStr, RcStr>>(&initial, &*prior, &lock);
+@@ -61 +61 @@
+-                restore_env(&vars, &initial, &lock);
++                restore_env::<FxIndexMap<RcStr, RcStr>>(&vars, &initial, &lock);

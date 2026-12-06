@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="next"
 upstream="next"
-version="16.4.6"
-revision=2
+version="16.5.0"
+revision=1
 source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
-sha256="954cc114e2e4f57464f6d2f6640ec9b7a8e493ad4373c692b2d37d135da2806a"
+sha256="cc337bb2eae1608acb525cfec24572e20747b649ce7f2e655dd29685f742b5fc"
 resource "upstream" \
   "https://codeload.github.com/vercel/next.js/tar.gz/refs/tags/v${version}" \
-  "248d0ea591b75872ae83215f17c244fa107172cd4a3870a6bcababa20d4ceb26"
+  "2a88babc01a8c81746671548bca93b493966f8e73b12ab3559c226d9e4650b36"
 dist_tag="latest"
 
 packages=(
@@ -55,11 +55,14 @@ build() {
   grep -q "into_os_string" turbopack/crates/turbo-tasks-fs/src/disk.rs
   patch -p1 <"$port_dir/patches/0004-openharmony-project-path.patch"
   grep -q "into_os_string" crates/next-napi-bindings/src/next_api/project.rs
+  patch -p1 <"$port_dir/patches/0005-rustc-compat.patch"
+  grep -q "exclusive_wrapper" turbopack/crates/turbo-tasks/src/lib.rs
+  grep -q "OrderedAutoMap" turbopack/crates/turbo-tasks-env/src/dotenv.rs
   # The upstream workspace enables nightly-only optimization flags. The build
   # image uses stable rustc, so bootstrap those flags without another toolchain.
   export RUSTC_BOOTSTRAP=1
   cargo build -p next-napi-bindings --release \
-    --features image-extended,tracing/release_max_level_trace
+    --features tracing/release_max_level_trace
   test -f target/release/libnext_napi_bindings.so
   cp target/release/libnext_napi_bindings.so \
     "$root_dir/next-swc-openharmony-arm64/next-swc.openharmony-arm64.node"
