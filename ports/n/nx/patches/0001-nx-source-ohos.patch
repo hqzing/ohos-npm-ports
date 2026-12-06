@@ -2,10 +2,9 @@ diff --git a/Cargo.toml b/Cargo.toml
 index 0729627..0cbaf97 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -15,3 +15,6 @@ lto = true
- # via CARGO_INCREMENTAL=0 (.nx/workflows/agents.yaml and the GitHub workflows) so
- # published binaries are never built incrementally.
- incremental = true
+@@ -24,2 +24,5 @@
+ [profile.dev.package."*"]
+ debug = false
 +
 +[patch."https://github.com/JamesHenry/vt100-rust"]
 +vt100-ctt = { path = "../gitdeps/vt100-rust" }
@@ -13,7 +12,7 @@ diff --git a/packages/nx/Cargo.toml b/packages/nx/Cargo.toml
 index bcf2b0e..8e8a214 100644
 --- a/packages/nx/Cargo.toml
 +++ b/packages/nx/Cargo.toml
-@@ -92,7 +92,7 @@ winres = "0.1"
+@@ -93,7 +93,7 @@ winres = "0.1"
  
  # Windows excluded: tikv-jemalloc-sys fails to build with MSVC (spaces in cl.exe path break configure).
  # Track https://github.com/tikv/jemallocator/pull/99 for upstream fix.
