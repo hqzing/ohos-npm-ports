@@ -14,7 +14,7 @@ import {
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const image = 'ghcr.io/ohos-npm-ports/ci-runner:latest';
+const image = 'ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest';
 const requestLabel = 'request-ai-bump';
 
 function run(command, args) {

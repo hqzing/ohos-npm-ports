@@ -159,7 +159,7 @@ test('normalization injects final manifests and is idempotent', (t) => {
   assert.equal(main.version, '1.2.3-4');
   assert.equal(slot.version, '1.2.3-4');
   assert.equal(main.optionalDependencies['@upstream/slot'], 'npm:@ohos-npm-ports/demo-openharmony-arm64@1.2.3-4');
-  assert.equal(main.repository.url, 'git+https://github.com/ohos-npm-ports/ohos-npm-ports.git');
+  assert.equal(main.repository.url, 'git+https://github.com/ohos-node/ohos-npm-ports.git');
   assert.equal(main.repository.directory, 'ports/d/demo');
   writeFileSync(join(dir, 'build', 'main', 'package.json'), JSON.stringify({ ...main, version: '1.2.4' }));
   assert.throws(() => normalizePackages(port), /must start from upstream 1\.2\.3 or normalized 1\.2\.3-4/);

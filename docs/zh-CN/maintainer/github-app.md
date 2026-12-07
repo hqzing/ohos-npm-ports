@@ -9,7 +9,7 @@ bump 和 AI 修复工作流使用 GitHub App 创建、更新 PR。GitHub 为防�
 打开账户或组织的 **Settings → Developer settings → GitHub Apps → New GitHub App**：
 
 - Name：`ohos-npm-ports-automation`
-- Homepage：`https://github.com/ohos-npm-ports/ohos-npm-ports`
+- Homepage：`https://github.com/ohos-node/ohos-npm-ports`
 - Webhook：取消 **Active**
 - Repository permissions：
   - **Contents: Read and write**：推送 bump 和修复分支

@@ -157,14 +157,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 360
     container:
-      image: ghcr.io/ohos-npm-ports/ci-runner:latest
+      image: ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest
       volumes:
         - /tmp/node24:/__e/node24:rw,rshared
     steps:
       # 预置 Node.js。这版 Node.js 仅供 actions/checkout 使用，不会对构建业务产生干扰。
       - name: Setup node for actions
         run: |
-          curl -fLO https://github.com/hqzing/ohos-node/releases/download/v24.2.0/node-v24.2.0-openharmony-arm64.tar.gz
+          curl -fLO https://github.com/ohos-node/ohos-node/releases/download/v24.2.0/node-v24.2.0-openharmony-arm64.tar.gz
           mkdir /__e/node24/bin
           tar -zxf node-v24.2.0-openharmony-arm64.tar.gz
           cp node-v24.2.0-openharmony-arm64/bin/node /__e/node24/bin/node
@@ -427,7 +427,7 @@ jobs:
             -w "$GITHUB_WORKSPACE" \
             -e CONSUMER_PORT -e REPLAY_ARTIFACTS -e EXPECTED_PLATFORM -e EXPECTED_ARCH \
             -e GITHUB_SHA -e GITHUB_STEP_SUMMARY -e PORT_TEST_BROWSER_ENDPOINT \
-            ghcr.io/ohos-npm-ports/ci-runner:latest \
+            ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest \
             node cli/run-port-consumer.mjs .port-artifacts
 
       - name: Upload diagnostic logs
@@ -527,7 +527,7 @@ jobs:
           github-token: ${{ github.token }}
       # 凭据只写进文件；下面执行 NPMBUILD 的步骤环境里没有它
       - name: Write npm credentials
-        if: github.repository == 'ohos-npm-ports/ohos-npm-ports'
+        if: github.repository == 'ohos-node/ohos-npm-ports'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -540,7 +540,7 @@ jobs:
           PUBLISH_ORDER: ${{ needs.detect-changes.outputs.publish-order }}
         run: |
           args=(--skip-existing --expect-sha "$GITHUB_SHA")
-          if [ "$GITHUB_REPOSITORY" != "ohos-npm-ports/ohos-npm-ports" ]; then
+          if [ "$GITHUB_REPOSITORY" != "ohos-node/ohos-npm-ports" ]; then
             args+=(--dry-run)
           fi
           if [ "$PUBLISH_ORDER" = '[]' ]; then

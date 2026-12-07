@@ -50,7 +50,7 @@ runs:
           -w "$GITHUB_WORKSPACE" \
           -e EXPECTED_PLATFORM -e EXPECTED_ARCH -e CONSUMER_PORTS -e REPLAY_ARTIFACTS \
           -e GITHUB_SHA -e GITHUB_STEP_SUMMARY \
-          ghcr.io/ohos-npm-ports/ci-runner:latest \
+          ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest \
           node .github/scripts/run-install-matrix.mjs
     - name: Restore workspace ownership
       if: inputs.platform == 'openharmony'
