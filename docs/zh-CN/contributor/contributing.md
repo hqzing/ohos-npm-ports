@@ -17,8 +17,8 @@
 先 Fork 本仓库，再准备一个基于最新 `main` 的分支。构建和调试必须在 ci-runner 容器内完成：
 
 ```sh
-docker pull ghcr.io/ohos-npm-ports/ci-runner:latest
-docker run -itd --name=ohos ghcr.io/ohos-npm-ports/ci-runner:latest
+docker pull ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest
+docker run -itd --name=ohos ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest
 docker exec -it ohos sh
 git clone https://github.com/<你的账号>/ohos-npm-ports.git
 cd ohos-npm-ports

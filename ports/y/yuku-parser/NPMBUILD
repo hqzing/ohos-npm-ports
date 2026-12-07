@@ -91,7 +91,7 @@ pkg.dependencies = { "@yuku-toolchain/types": `^${pkg.version}` };
 delete pkg.optionalDependencies;
 pkg.repository = {
   type: "git",
-  url: "git+https://github.com/ohos-npm-ports/ohos-npm-ports.git",
+  url: "git+https://github.com/ohos-node/ohos-npm-ports.git",
   directory: "ports/y/yuku-parser",
 };
 pkg.files = [...pkg.files, slot];

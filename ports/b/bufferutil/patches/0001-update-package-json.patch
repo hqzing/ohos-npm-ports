@@ -7,7 +7,7 @@ index 0d77b90..232fc6e 100644
    "license": "MIT",
    "bugs": {
 -    "url": "https://github.com/websockets/bufferutil/issues"
-+    "url": "https://github.com/ohos-npm-ports/ohos-npm-ports/issues"
++    "url": "https://github.com/ohos-node/ohos-npm-ports/issues"
    },
    "homepage": "https://github.com/websockets/bufferutil",
    "dependencies": {

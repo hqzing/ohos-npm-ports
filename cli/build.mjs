@@ -64,7 +64,7 @@ export function normalizePackages(port, slot = '') {
     pkg.repository = {
       ...repository,
       type: repository.type ?? 'git',
-      url: 'git+https://github.com/ohos-npm-ports/ohos-npm-ports.git',
+      url: 'git+https://github.com/ohos-node/ohos-npm-ports.git',
       directory: port.relative,
     };
     writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);

@@ -5,7 +5,7 @@
   "main": "index.js",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ohos-npm-ports/ohos-npm-ports.git",
+    "url": "git+https://github.com/ohos-node/ohos-npm-ports.git",
     "directory": "ports/prisma-engines/5.1.1"
   },
   "license": "Apache-2.0",

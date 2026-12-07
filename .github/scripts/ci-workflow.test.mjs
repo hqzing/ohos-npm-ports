@@ -16,6 +16,25 @@ const step = (name, from = workflow) => {
   return from.slice(start, end > 0 ? end : undefined);
 };
 
+test('all container users select the renamed public image', () => {
+  for (const file of [
+    '.github/workflows/ci.yml',
+    '.github/workflows/build-docker-image.yml',
+    '.github/actions/install-matrix/action.yml',
+    '.github/scripts/ai-bump.mjs',
+    'docs/zh-CN/contributor/contributing.md',
+  ]) {
+    const source = readFileSync(file, 'utf8');
+    assert.match(source, /ohos-node\/ohos-npm-ports-ci-runner/, file);
+    assert.doesNotMatch(source, /ohos-npm-ports\/ci-runner/, file);
+  }
+});
+
+test('OpenHarmony Node downloads use the migrated repository', () => {
+  assert.match(workflow, /https:\/\/github\.com\/ohos-node\/ohos-node\/releases\/download\//);
+  assert.doesNotMatch(workflow, /github\.com\/hqzing\/ohos-node/);
+});
+
 test('temporary publishing and artifact upload apply to every build event', () => {
   for (const name of ['Validate publish through temporary Verdaccio', 'Upload exact pre-release packages']) {
     assert.doesNotMatch(step(name), /if: github.event_name/);
@@ -112,7 +131,7 @@ test('publish uploads the tarballs verified in this run, in dependency order', (
 test('the npm token is written only for the community repository and absent from NPMBUILD', () => {
   const publish = job('publish');
   const credentials = step('Write npm credentials', publish);
-  assert.match(credentials, /if: github\.repository == 'ohos-npm-ports\/ohos-npm-ports'/);
+  assert.match(credentials, /if: github\.repository == 'ohos-node\/ohos-npm-ports'/);
   assert.match(credentials, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.doesNotMatch(step('Publish verified tarballs', publish), /NPM_TOKEN|NODE_AUTH_TOKEN/);
   assert.equal([...workflow.matchAll(/secrets\.NPM_TOKEN/g)].length, 1);
