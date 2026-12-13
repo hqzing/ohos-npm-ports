@@ -1,6 +1,8 @@
+diff --git a/packages/playwright-core/package.json b/packages/playwright-core/package.json
+index ca96828..4dd5d4e 100644
 --- a/packages/playwright-core/package.json
 +++ b/packages/playwright-core/package.json
-@@ -25,6 +26,7 @@
+@@ -25,6 +25,7 @@
      "./lib/bootstrap": "./lib/bootstrap.js",
      "./lib/coreBundle": "./lib/coreBundle.js",
      "./lib/utilsBundle": "./lib/utilsBundle.js",
@@ -8,232 +10,44 @@
      "./lib/tools/cli-client/program": "./lib/tools/cli-client/program.js"
    },
    "bin": {
+diff --git a/packages/playwright-core/src/DEPS.list b/packages/playwright-core/src/DEPS.list
+index 9f5059c..5bfee7f 100644
 --- a/packages/playwright-core/src/DEPS.list
 +++ b/packages/playwright-core/src/DEPS.list
-@@ -22,6 +22,9 @@
- client/
+@@ -23,6 +23,9 @@ client/
  @isomorphic/**
  @utils/**
-+
+
 +[ohos/utils.ts]
 +"strict"
- 
++
  [utilsBundle.ts]
  node_modules/chokidar
-@@ -57,5 +60,6 @@
- 
+ node_modules/colors/safe
+@@ -57,5 +60,6 @@ node_modules/yaml
+
  [serverRegistry.ts]
  "strict"
 +ohos/utils.ts
  package.ts
  node_modules/chokidar
---- a/packages/playwright-core/src/serverRegistry.ts
-+++ b/packages/playwright-core/src/serverRegistry.ts
-@@ -22,6 +22,7 @@
- import chokidar from 'chokidar';
- 
- import { packageJSON, packageRoot } from './package';
-+import { isOpenHarmony } from './ohos/utils';
- 
- import type { FSWatcher } from 'chokidar';
- // Only client depenencies with backward compatibility guarantees should be imported here.
-@@ -244,7 +245,7 @@
- }
- 
- function computeDefaultCacheDirectory(): string {
--  if (process.platform === 'linux')
-+  if (process.platform === 'linux' || isOpenHarmony())
-     return process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-   if (process.platform === 'darwin')
-     return path.join(os.homedir(), 'Library', 'Caches');
---- a/packages/playwright-core/src/server/DEPS.list
-+++ b/packages/playwright-core/src/server/DEPS.list
-@@ -3,6 +3,7 @@
- @protocol/**
- @utils/**
- ../generated/
-+../ohos/
- ../package.ts
- ./
- ./har/
---- a/packages/playwright-core/src/server/browser.ts
-+++ b/packages/playwright-core/src/server/browser.ts
-@@ -68,6 +68,11 @@
-   isWebView?: boolean;
-   // Do not send Inspector.enable to detect pages without a renderer while connecting.
-   noInspectorEnableOnConnect?: boolean;
-+  // HarmonyOS-only launch flags produced by the local aa launcher; present only
-+  // for browsers connected to a device.
-+  __ohosDeviceBrowser?: boolean;
-+  __ohosArkWeb?: boolean;
-+  __ohosNoDefaultContext?: boolean;
- };
- 
- export abstract class Browser extends SdkObject {
-@@ -84,6 +89,10 @@
-   private _contextForReuse: { context: BrowserContext, hash: string } | undefined;
-   _closeReason: string | undefined;
-   _isBrowserCollocatedWithServer: boolean = true;
-+  // HarmonyOS launcher state. Present only for browsers launched through
-+  // aa; the ArkWeb flag identifies the huawei browser bundle.
-+  _isHarmonyBrowser = false;
-+  _isArkWeb: boolean = false;
-   private _server: BrowserServer;
- 
-   constructor(parent: SdkObject, options: BrowserOptions) {
---- a/packages/playwright-core/src/server/browserContext.ts
-+++ b/packages/playwright-core/src/server/browserContext.ts
-@@ -566,8 +566,11 @@
-       promises.push(this._deleteAllTempDirs());
-       await progress.race(Promise.all(promises));
- 
--      // Custom handler should trigger didCloseInternal itself.
--      if (!this._customCloseHandler)
-+      // Custom handler should trigger didCloseInternal itself. The reused
-+      // ArkWeb context is already "closing" when tests close it a second
-+      // time, and the regular close path skips emitting Close; emit it so
-+      // the dispatcher of this close call notifies the client.
-+      if (!this._customCloseHandler || this._browser._isArkWeb)
-         this._didCloseInternal();
-     }
-     await this._closePromise;
-@@ -588,7 +591,9 @@
-       }
-       throw pageOrError;
-     } catch (error) {
--      await page?.close(progress, { reason: 'Failed to create page' }).catch(() => {});
-+      // Do not close the reused page when page creation fails on ArkWeb.
-+      if (!this._browser._isArkWeb)
-+        await page?.close(progress, { reason: 'Failed to create page' }).catch(() => {});
-       throw error;
-     } finally {
-       this._creatingStorageStatePage = false;
-@@ -718,10 +723,16 @@
-       rewriteErrorMessage(error, `Error setting storage state:\n` + error.message);
-       throw error;
-     } finally {
--      if (mode !== 'resetForReuse')
-+      // On ArkWeb the storage state page doubles as the reused page, so it
-+      // must stay alive; the interceptor is removed instead.
-+      if (this._browser._isArkWeb) {
-+        if (interceptor)
-+          await page?.removeRequestInterceptor(interceptor);
-+      } else if (mode !== 'resetForReuse') {
-         await page?.close(progress);
--      else if (interceptor)
-+      } else if (interceptor) {
-         await page?.removeRequestInterceptor(interceptor);
-+      }
-     }
-   }
- 
---- a/packages/playwright-core/src/server/page.ts
-+++ b/packages/playwright-core/src/server/page.ts
-@@ -42,6 +42,7 @@
- import { NonRecoverableDOMError } from './dom';
- import { Screencast } from './screencast';
- import { saveGlobalsSnapshotSource } from './javascript';
-+import { ohosInitScript } from '../ohos/launcher';
- 
- import type { Artifact } from './artifact';
- import type { BrowserContextEventMap } from './browserContext';
-@@ -62,8 +63,10 @@
-   readonly rawTouchscreen: input.RawTouchscreen;
- 
-   reload(): Promise<void>;
--  goBack(): Promise<boolean>;
--  goForward(): Promise<boolean>;
-+  // goBack/goForward resolve to the navigated URL on HarmonyOS device
-+  // browsers (which report no navigation events), and to a boolean otherwise.
-+  goBack(): Promise<boolean | string>;
-+  goForward(): Promise<boolean | string>;
-   requestGC(): Promise<void>;
-   addInitScript(initScript: InitScript): Promise<void>;
-   removeInitScripts(initScripts: InitScript[]): Promise<void>;
-@@ -162,6 +165,37 @@
-   error: Error,
-   location: types.ConsoleMessageLocation,
- };
+diff --git a/packages/playwright-core/src/ohos/index.ts b/packages/playwright-core/src/ohos/index.ts
+new file mode 100644
+index 0000000..9c2caa0
+--- /dev/null
++++ b/packages/playwright-core/src/ohos/index.ts
+@@ -0,0 +1,8 @@
++import * as playwrightCore from '../../index.js';
 +
-+// The device browsers fire no navigation events for history navigations, so
-+// goBack/goForward cannot wait for one. A synthetic response object is
-+// returned instead; the dispatcher only reads the fields below eagerly.
-+function ohosHistoryResponse(mainFrame: frames.Frame, url: string): network.Response {
-+  const response = {
-+    guid: 'ohos-history-response-' + Date.now() + '-' + Math.random(),
-+    url: () => url,
-+    status: () => 200,
-+    statusText: () => '',
-+    headers: () => [],
-+    timing: () => ({ startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1, connectEnd: -1, requestStart: 0, responseStart: 0 }),
-+    fromServiceWorker: () => false,
-+    request: () => ({
-+      guid: 'ohos-history-request-' + Date.now() + '-' + Math.random(),
-+      url: () => url,
-+      method: () => 'GET',
-+      postDataBuffer: () => null,
-+      headers: () => [],
-+      resourceType: () => 'document',
-+      isNavigationRequest: () => true,
-+      _existingResponse: () => null,
-+      redirectedFrom: () => null,
-+      serviceWorker: () => null,
-+      frame: () => mainFrame,
-+      timing: () => ({ startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1, connectEnd: -1, requestStart: 0, responseStart: 0 }),
-+      sizes: () => ({ requestBodySize: 0, responseBodySize: 0, transferSize: 0 }),
-+    }),
-+  };
-+  return response as unknown as network.Response;
-+}
- 
- export class Page extends SdkObject<PageEventMap> {
-   static Events = PageEvent;
-@@ -479,6 +513,15 @@
- 
-   async goBack(progress: Progress, options: types.NavigateOptions): Promise<network.Response | null> {
-     return this.mainFrame().raceNavigationAction(progress, async () => {
-+      // The device browsers fire no navigation events, so the event-based
-+      // wait (which they never satisfy) is skipped; _go already waited for
-+      // the URL change and reports it.
-+      if (this.browserContext._browser._isHarmonyBrowser) {
-+        const url = await progress.race(this.delegate.goBack()) as string;
-+        if (!url)
-+          return null;
-+        return ohosHistoryResponse(this.mainFrame(), url);
-+      }
-       // Note: waitForNavigation may fail before we get response to goBack,
-       // so we should catch it immediately.
-       let error: Error | undefined;
-@@ -500,6 +543,15 @@
- 
-   async goForward(progress: Progress, options: types.NavigateOptions): Promise<network.Response | null> {
-     return this.mainFrame().raceNavigationAction(progress, async () => {
-+      // The device browsers fire no navigation events, so the event-based
-+      // wait (which they never satisfy) is skipped; _go already waited for
-+      // the URL change and reports it.
-+      if (this.browserContext._browser._isHarmonyBrowser) {
-+        const url = await progress.race(this.delegate.goForward()) as string;
-+        if (!url)
-+          return null;
-+        return ohosHistoryResponse(this.mainFrame(), url);
-+      }
-       // Note: waitForNavigation may fail before we get response to goForward,
-       // so we should catch it immediately.
-       let error: Error | undefined;
-@@ -923,7 +975,12 @@
-     const bindings = [...this.browserContext._pageBindings.values(), ...this._pageBindings.values()].map(binding => binding.initScript);
-     if (this.browserContext.bindingsInitScript)
-       bindings.unshift(this.browserContext.bindingsInitScript);
--    return [...bindings, ...this.browserContext.initScripts, ...this.initScripts];
-+    const scripts = [...bindings, ...this.browserContext.initScripts, ...this.initScripts];
-+    // Inject the HarmonyOS init script into every page of aa-launched
-+    // browsers (navigator.webdriver and rounded touch coordinates).
-+    if (this.browserContext._browser._isHarmonyBrowser)
-+      scripts.push(new InitScript(this.browserContext, ohosInitScript));
-+    return scripts;
-   }
- 
-   getBinding(name: string) {
++export * from '../../index.js';
++export default playwrightCore;
++export { launchViaAa, ohosInitScript, resolveLaunchConfig, ARK_WEB_BUNDLE_NAME } from './launcher';
++export { waitForEndpoint, httpGetJson } from './utils';
++
++export const takeScreenshot = async (page: any, options: any = {}): Promise<Buffer> => page.screenshot(options);
+diff --git a/packages/playwright-core/src/ohos/launcher.ts b/packages/playwright-core/src/ohos/launcher.ts
+new file mode 100644
+index 0000000..1a4ee18
 --- /dev/null
 +++ b/packages/playwright-core/src/ohos/launcher.ts
 @@ -0,0 +1,207 @@
@@ -444,17 +258,9 @@
 +  }
 +})();
 +`;
---- /dev/null
-+++ b/packages/playwright-core/src/ohos/index.ts
-@@ -0,0 +1,8 @@
-+import * as playwrightCore from '../../index.js';
-+
-+export * from '../../index.js';
-+export default playwrightCore;
-+export { launchViaAa, ohosInitScript, resolveLaunchConfig, ARK_WEB_BUNDLE_NAME } from './launcher';
-+export { waitForEndpoint, httpGetJson } from './utils';
-+
-+export const takeScreenshot = async (page: any, options: any = {}): Promise<Buffer> => page.screenshot(options);
+diff --git a/packages/playwright-core/src/ohos/utils.ts b/packages/playwright-core/src/ohos/utils.ts
+new file mode 100644
+index 0000000..eafa5e9
 --- /dev/null
 +++ b/packages/playwright-core/src/ohos/utils.ts
 @@ -0,0 +1,153 @@
@@ -611,51 +417,110 @@
 +  }
 +  return 'aa';
 +};
---- a/packages/playwright-core/src/tools/cli-client/DEPS.list
-+++ b/packages/playwright-core/src/tools/cli-client/DEPS.list
-@@ -35,6 +35,7 @@
- 
- [registry.ts]
- "strict"
-+../../ohos/utils.ts
- ../../package.ts
- 
- [minimist.ts]
---- a/packages/playwright-core/src/tools/cli-client/registry.ts
-+++ b/packages/playwright-core/src/tools/cli-client/registry.ts
-@@ -20,6 +20,7 @@
- import path from 'path';
- 
- import { packageRoot, packageJSON } from '../../package';
-+import { isOpenHarmony } from '../../ohos/utils';
- 
- import type * as playwright from '../../..';
- 
-@@ -147,7 +148,8 @@
-     return process.env.PWTEST_DAEMON_SESSION_DIR;
- 
-   let localCacheDir: string | undefined;
--  if (process.platform === 'linux')
-+  // openharmony follows the same XDG cache convention as linux.
-+  if (process.platform === 'linux' || isOpenHarmony())
-     localCacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-   if (process.platform === 'darwin')
-     localCacheDir = path.join(os.homedir(), 'Library', 'Caches');
+diff --git a/packages/playwright-core/src/server/DEPS.list b/packages/playwright-core/src/server/DEPS.list
+index b212c0c..a0c2e3f 100644
+--- a/packages/playwright-core/src/server/DEPS.list
++++ b/packages/playwright-core/src/server/DEPS.list
+@@ -3,6 +3,7 @@
+ @protocol/**
+ @utils/**
+ ../generated/
++../ohos/
+ ../package.ts
+ ./
+ ./har/
+diff --git a/packages/playwright-core/src/server/browser.ts b/packages/playwright-core/src/server/browser.ts
+index e8b6457..ab0d1d5 100644
+--- a/packages/playwright-core/src/server/browser.ts
++++ b/packages/playwright-core/src/server/browser.ts
+@@ -70,6 +70,11 @@ export type BrowserOptions = {
+   maxPageAttachTime?: number;
+   // Do not send Inspector.enable to detect pages without a renderer while connecting.
+   noInspectorEnableOnConnect?: boolean;
++  // HarmonyOS-only launch flags produced by the local aa launcher; present only
++  // for browsers connected to a device.
++  __ohosDeviceBrowser?: boolean;
++  __ohosArkWeb?: boolean;
++  __ohosNoDefaultContext?: boolean;
+ };
+
+ export abstract class Browser extends SdkObject {
+@@ -86,6 +91,10 @@ export abstract class Browser extends SdkObject {
+   private _contextForReuse: { context: BrowserContext, hash: string } | undefined;
+   _closeReason: string | undefined;
+   _isBrowserCollocatedWithServer: boolean = true;
++  // HarmonyOS launcher state. Present only for browsers launched through
++  // aa; the ArkWeb flag identifies the huawei browser bundle.
++  _isHarmonyBrowser = false;
++  _isArkWeb: boolean = false;
+   private _server: BrowserServer;
+
+   constructor(parent: SdkObject, options: BrowserOptions) {
+diff --git a/packages/playwright-core/src/server/browserContext.ts b/packages/playwright-core/src/server/browserContext.ts
+index df6de32..b5bba90 100644
+--- a/packages/playwright-core/src/server/browserContext.ts
++++ b/packages/playwright-core/src/server/browserContext.ts
+@@ -565,8 +565,11 @@ export abstract class BrowserContext<EM extends EventMap = EventMap> extends Sdk
+       promises.push(this._deleteAllTempDirs());
+       await progress.race(Promise.all(promises));
+
+-      // Custom handler should trigger didCloseInternal itself.
+-      if (!this._customCloseHandler)
++      // Custom handler should trigger didCloseInternal itself. The reused
++      // ArkWeb context is already "closing" when tests close it a second
++      // time, and the regular close path skips emitting Close; emit it so
++      // the dispatcher of this close call notifies the client.
++      if (!this._customCloseHandler || this._browser._isArkWeb)
+         this._didCloseInternal();
+     }
+     await this._closePromise;
+@@ -587,7 +590,9 @@ export abstract class BrowserContext<EM extends EventMap = EventMap> extends Sdk
+       }
+       throw pageOrError;
+     } catch (error) {
+-      await page?.close(progress, { reason: 'Failed to create page' }).catch(() => {});
++      // Do not close the reused page when page creation fails on ArkWeb.
++      if (!this._browser._isArkWeb)
++        await page?.close(progress, { reason: 'Failed to create page' }).catch(() => {});
+       throw error;
+     } finally {
+       this._creatingStorageStatePage = false;
+@@ -717,10 +722,16 @@ export abstract class BrowserContext<EM extends EventMap = EventMap> extends Sdk
+       rewriteErrorMessage(error, `Error setting storage state:\n` + error.message);
+       throw error;
+     } finally {
+-      if (mode !== 'resetForReuse')
++      // On ArkWeb the storage state page doubles as the reused page, so it
++      // must stay alive; the interceptor is removed instead.
++      if (this._browser._isArkWeb) {
++        if (interceptor)
++          await page?.removeRequestInterceptor(interceptor);
++      } else if (mode !== 'resetForReuse') {
+         await page?.close(progress);
+-      else if (interceptor)
++      } else if (interceptor) {
+         await page?.removeRequestInterceptor(interceptor);
++      }
+     }
+   }
+
+diff --git a/packages/playwright-core/src/server/chromium/chromium.ts b/packages/playwright-core/src/server/chromium/chromium.ts
+index e32efac..56cc9fd 100644
 --- a/packages/playwright-core/src/server/chromium/chromium.ts
 +++ b/packages/playwright-core/src/server/chromium/chromium.ts
-@@ -38,6 +38,8 @@
+@@ -38,6 +38,8 @@ import { helper } from '../helper';
  import { registry } from '../registry';
  import { WebSocketTransport } from '../transport';
  import { CRDevTools } from './crDevTools';
 +import { launchViaAa } from '../../ohos/launcher';
 +import { isOpenHarmony, ohosExecutablePath } from '../../ohos/utils';
+ import { parseAttachURL } from './crAttachURL';
+ import { connectToExtension } from './crExtensionTransport';
  import { Browser } from '../browser';
- import { Worker } from '../page';
- import { CRExecutionContext, createHandle } from './crExecutionContext';
-@@ -69,13 +71,29 @@
+@@ -67,13 +69,29 @@ export class Chromium extends BrowserType {
        this._devtools = this._createDevTools();
    }
- 
+
 +  override executablePath(): string {
 +    // Device browsers have no local executable; report the local aa command so callers get a usable path.
 +    if (isOpenHarmony())
@@ -672,7 +537,7 @@
        return this._bidiChromium.launch(progress, options, protocolLogger);
      return super.launch(progress, options, protocolLogger);
    }
- 
+
    override async launchPersistentContext(progress: Progress, userDataDir: string, options: channels.BrowserTypeLaunchPersistentContextOptions & { internalIgnoreHTTPSErrors?: boolean, socksProxyPort?: number }): Promise<BrowserContext> {
 +    // launchPersistentContext is not supported on openharmony: device
 +    // browsers are started through `aa start` and cannot host persistent
@@ -682,27 +547,27 @@
      if (options.channel?.startsWith('bidi-'))
        return this._bidiChromium.launchPersistentContext(progress, userDataDir, options);
      return super.launchPersistentContext(progress, userDataDir, options);
-@@ -87,7 +105,7 @@
+@@ -85,7 +103,7 @@ export class Chromium extends BrowserType {
      return await this._connectOverCDPInternal(progress, params.endpointURL!, params);
    }
- 
--  async _connectOverCDPInternal(progress: Progress, endpointURL: string, options: types.LaunchOptions & { headers?: types.HeadersArray, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, artifactsDir?: string }, onClose?: () => Promise<void>) {
-+  async _connectOverCDPInternal(progress: Progress, endpointURL: string, options: types.LaunchOptions & { headers?: types.HeadersArray, __ohosDeviceBrowser?: boolean, __ohosArkWeb?: boolean, __ohosNoDefaultContext?: boolean, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, artifactsDir?: string }, onClose?: () => Promise<void>) {
-     let headersMap: { [key: string]: string; } | undefined;
-     if (options.headers)
-       headersMap = headersArrayToObject(options.headers, false);
-@@ -115,7 +133,7 @@
+
+-  async _connectOverCDPInternal(progress: Progress, endpointURL: string, options: types.LaunchOptions & { headers?: types.HeadersArray, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, maxPageAttachTime?: number, artifactsDir?: string, selectorEngines?: channels.SelectorEngine[], testIdAttributeName?: string }, onClose?: () => Promise<void>): Promise<CRBrowser> {
++  async _connectOverCDPInternal(progress: Progress, endpointURL: string, options: types.LaunchOptions & { headers?: types.HeadersArray, __ohosDeviceBrowser?: boolean, __ohosArkWeb?: boolean, __ohosNoDefaultContext?: boolean, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, maxPageAttachTime?: number, artifactsDir?: string, selectorEngines?: channels.SelectorEngine[], testIdAttributeName?: string }, onClose?: () => Promise<void>): Promise<CRBrowser> {
+     const attachURL = parseAttachURL(endpointURL);
+     if (attachURL?.kind === 'extension') {
+       const transport = await connectToExtension(progress, attachURL, headersArrayToObject(options.headers ?? [], true));
+@@ -119,7 +137,7 @@ export class Chromium extends BrowserType {
      return this._connectOverCDPImpl(progress, chromeTransport, closeAndWait, options, onClose);
    }
- 
--  private async _connectOverCDPImpl(progress: Progress, transport: ConnectionTransport, closeAndWait: () => Promise<void>, options: types.LaunchOptions & { isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, artifactsDir?: string }, onClose?: () => Promise<void>) {
-+  private async _connectOverCDPImpl(progress: Progress, transport: ConnectionTransport, closeAndWait: () => Promise<void>, options: types.LaunchOptions & { __ohosDeviceBrowser?: boolean, __ohosArkWeb?: boolean, __ohosNoDefaultContext?: boolean, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, artifactsDir?: string }, onClose?: () => Promise<void>) {
-     let artifactsDir: string;
+
+-  private async _connectOverCDPImpl(progress: Progress, transport: ConnectionTransport, closeAndWait: () => Promise<void>, options: types.LaunchOptions & { isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, maxPageAttachTime?: number, artifactsDir?: string, selectorEngines?: channels.SelectorEngine[], testIdAttributeName?: string }, onClose?: () => Promise<void>) {
++  private async _connectOverCDPImpl(progress: Progress, transport: ConnectionTransport, closeAndWait: () => Promise<void>, options: types.LaunchOptions & { __ohosDeviceBrowser?: boolean, __ohosArkWeb?: boolean, __ohosNoDefaultContext?: boolean, isLocal?: boolean, noDefaults?: boolean, isWebView?: boolean, maxPageAttachTime?: number, artifactsDir?: string, selectorEngines?: channels.SelectorEngine[], testIdAttributeName?: string }, onClose?: () => Promise<void>) {
      const tempDirectories: string[] = [];
-     if (options.artifactsDir) {
-@@ -138,7 +156,10 @@
- 
-     try {
+     const doCleanup = async () => {
+       await removeFolders(tempDirectories);
+@@ -140,7 +158,10 @@ export class Chromium extends BrowserType {
+         tempDirectories.push(artifactsDir);
+       }
        const browserProcess: BrowserProcess = { close: doClose, kill: doClose };
 -      const persistent: types.BrowserContextOptions = {
 +      // Chromium-based device browsers behave like desktop Chrome and do not
@@ -711,11 +576,11 @@
 +      const persistent: types.BrowserContextOptions | undefined = options.__ohosNoDefaultContext ? undefined : {
          noDefaultViewport: true,
          ...(options.noDefaults ? { acceptDownloads: 'internal-browser-default' as const } : {}),
-       };
-@@ -156,8 +177,12 @@
-         originalLaunchOptions: {},
+         selectorEngines: options.selectorEngines,
+@@ -161,8 +182,12 @@ export class Chromium extends BrowserType {
          noDefaults: options.noDefaults,
          isWebView: options.isWebView,
+         maxPageAttachTime: options.maxPageAttachTime,
 +        __ohosDeviceBrowser: options.__ohosDeviceBrowser,
 +        __ohosArkWeb: !!options.__ohosArkWeb,
 +        __ohosNoDefaultContext: !!options.__ohosNoDefaultContext,
@@ -726,9 +591,11 @@
        const browser = await progress.race(CRBrowser.connect(this.attribution.playwright, transport, browserOptions));
        if (!options.isLocal)
          browser._isBrowserCollocatedWithServer = false;
+diff --git a/packages/playwright-core/src/server/chromium/crBrowser.ts b/packages/playwright-core/src/server/chromium/crBrowser.ts
+index 8b145af..7c421fd 100644
 --- a/packages/playwright-core/src/server/chromium/crBrowser.ts
 +++ b/packages/playwright-core/src/server/chromium/crBrowser.ts
-@@ -66,6 +66,12 @@
+@@ -68,6 +68,12 @@ export class CRBrowser extends Browser {
      browser._devtools = devtools;
      if (browser.isClank())
        browser._isBrowserCollocatedWithServer = false;
@@ -741,9 +608,9 @@
      const session = connection.rootSession;
      if ((options as any).__testHookOnConnectToBrowser)
        await (options as any).__testHookOnConnectToBrowser();
-@@ -116,6 +122,33 @@
+@@ -122,6 +128,33 @@ export class CRBrowser extends Browser {
    }
- 
+
    async doCreateNewContext(options: types.BrowserContextOptions): Promise<BrowserContext> {
 +    // ArkWeb cannot create additional browser contexts, so the default
 +    // context is reused. The requested emulation options are applied to the
@@ -775,39 +642,34 @@
      const proxy = options.proxyOverride || options.proxy;
      let proxyBypassList = undefined;
      if (proxy) {
-@@ -205,13 +238,15 @@
+@@ -194,13 +227,15 @@ export class CRBrowser extends Browser {
      if (targetInfo.type === 'browser')
        return;
      const session = this._session.createChildSession(sessionId);
 -    if (!targetInfo.browserContextId) {
--      // A terminated shared worker that another client is still attached to is reported
--      // without a browser context, see https://issues.chromium.org/issues/578393908.
--      session.detach().catch(() => {});
--      return;
--    }
--    let context = this._contexts.get(targetInfo.browserContextId) || null;
 +    // ArkWeb reports page targets with type "other" and may omit
 +    // browserContextId for them, so both are tolerated on ArkWeb.
 +    if (!targetInfo.browserContextId && !this._isArkWeb) {
-+      // A terminated shared worker that another client is still attached to is reported
-+      // without a browser context, see https://issues.chromium.org/issues/578393908.
-+      session.detach().catch(() => {});
-+      return;
-+    }
+       // A terminated shared worker that another client is still attached to is reported
+       // without a browser context, see https://issues.chromium.org/issues/578393908.
+       session.detach().catch(() => {});
+       return;
+     }
+-    let context = this._contexts.get(targetInfo.browserContextId) || null;
 +    let context = this._contexts.get(targetInfo.browserContextId ?? '') || null;
      if (!context) {
        // TODO: auto attach only to pages from our contexts.
        // assert(this._defaultContext);
-@@ -185,7 +221,7 @@
+@@ -212,7 +247,7 @@ export class CRBrowser extends Browser {
        return;
      }
- 
+
 -    const treatOtherAsPage = targetInfo.type === 'other' && process.env.PW_CHROMIUM_ATTACH_TO_OTHER;
 +    const treatOtherAsPage = targetInfo.type === 'other' && (process.env.PW_CHROMIUM_ATTACH_TO_OTHER || this._isArkWeb);
- 
+
      if (!context || (targetInfo.type === 'other' && !treatOtherAsPage)) {
        session.detach().catch(() => {});
-@@ -199,6 +235,14 @@
+@@ -226,6 +261,14 @@ export class CRBrowser extends Browser {
        const opener = targetInfo.openerId ? this._crPages.get(targetInfo.openerId) || null : null;
        const crPage = new CRPage(session, targetInfo.targetId, context, opener, { hasUIWindow: targetInfo.type === 'page' });
        this._crPages.set(targetInfo.targetId, crPage);
@@ -821,10 +683,10 @@
 +      }
        return;
      }
- 
-@@ -280,6 +324,12 @@
+
+@@ -307,6 +350,12 @@ export class CRBrowser extends Browser {
    }
- 
+
    async _closePage(crPage: CRPage) {
 +    // Closing a target blocks the ArkWeb debug channel, so the page is
 +    // navigated to about:blank and kept alive for reuse by the next test.
@@ -834,11 +696,11 @@
 +    }
      await this._session.send('Target.closeTarget', { targetId: crPage._targetId });
    }
- 
-@@ -378,6 +428,14 @@
+
+@@ -404,6 +453,14 @@ export class CRBrowserContext extends BrowserContext<CREventsMap> {
    }
- 
-   override async doCreateNewPage(): Promise<Page> {
+
+   override async doCreateNewPage(options: { background?: boolean }): Promise<Page> {
 +    // Targets created through Target.createTarget attach without fully
 +    // working frame sessions on ArkWeb, so an existing open page is reused.
 +    if (this._browser._isArkWeb) {
@@ -847,13 +709,13 @@
 +          return crPage._page;
 +      }
 +    }
-     const { targetId } = await this._browser._session.send('Target.createTarget', { url: 'about:blank', browserContextId: this._browserContextId });
+     const { targetId } = await this._browser._session.send('Target.createTarget', { url: 'about:blank', browserContextId: this._browserContextId, background: options.background });
      return this._browser._crPages.get(targetId)!._page;
    }
-@@ -562,6 +620,31 @@
+@@ -588,6 +645,31 @@ export class CRBrowserContext extends BrowserContext<CREventsMap> {
      // beforeunload.
      await this.dialogManager.closeBeforeUnloadDialogs();
- 
+
 +    // ArkWeb cannot dispose the default context; closing it cleans up pages,
 +    // bindings and storage instead of closing the browser.
 +    if (this._browser._isArkWeb) {
@@ -882,12 +744,14 @@
      if (!this._browserContextId) {
        // Closing persistent context should close the browser.
        return 'close-browser';
+diff --git a/packages/playwright-core/src/server/chromium/crPage.ts b/packages/playwright-core/src/server/chromium/crPage.ts
+index 3797e28..a102401 100644
 --- a/packages/playwright-core/src/server/chromium/crPage.ts
 +++ b/packages/playwright-core/src/server/chromium/crPage.ts
-@@ -228,20 +228,36 @@
+@@ -248,20 +248,36 @@ export class CRPage implements PageDelegate {
      await this._mainFrameSession._client.send('Page.reload');
    }
- 
+
 -  private async _go(delta: number): Promise<boolean> {
 +  private async _go(delta: number): Promise<boolean | string> {
      const history = await this._mainFrameSession._client.send('Page.getNavigationHistory');
@@ -913,19 +777,19 @@
 +    }
      return true;
    }
- 
+
 -  goBack(): Promise<boolean> {
 +  goBack(): Promise<boolean | string> {
      return this._go(-1);
    }
- 
+
 -  goForward(): Promise<boolean> {
 +  goForward(): Promise<boolean | string> {
      return this._go(+1);
    }
- 
-@@ -972,11 +988,16 @@
- 
+
+@@ -1063,11 +1079,16 @@ class FrameSession {
+
    _onScreencastFrame(payload: Protocol.Page.screencastFramePayload) {
      const buffer = Buffer.from(payload.data, 'base64');
 +    // ArkWeb reports the physical device size (as a float) instead of the
@@ -941,9 +805,9 @@
 +      viewportWidth: isHarmonyBrowser ? (this._metricsOverride?.width ?? Math.round(payload.metadata.deviceWidth)) : payload.metadata.deviceWidth,
 +      viewportHeight: isHarmonyBrowser ? (this._metricsOverride?.height ?? Math.round(payload.metadata.deviceHeight)) : payload.metadata.deviceHeight,
      }).then(() => {
-       this._client._sendMayFail('Page.screencastFrameAck', { sessionId: payload.sessionId });
+       void this._client._sendMayFail('Page.screencastFrameAck', { sessionId: payload.sessionId });
      });
-@@ -1160,6 +1181,16 @@
+@@ -1257,6 +1278,16 @@ class FrameSession {
      const position = await this._framePosition();
      if (!position)
        return null;
@@ -959,7 +823,118 @@
 +    }
      return { x: x + position.x, y: y + position.y, width, height };
    }
- 
+
+diff --git a/packages/playwright-core/src/server/page.ts b/packages/playwright-core/src/server/page.ts
+index 0154e39..cef88f5 100644
+--- a/packages/playwright-core/src/server/page.ts
++++ b/packages/playwright-core/src/server/page.ts
+@@ -41,6 +41,7 @@ import * as rawBindingsControllerSource from '../generated/bindingsControllerSou
+ import { Overlay } from './overlay';
+ import { NonRecoverableDOMError } from './dom';
+ import { Screencast } from './screencast';
++import { ohosInitScript } from '../ohos/launcher';
+
+ import type { Artifact } from './artifact';
+ import type { BrowserContextEventMap } from './browserContext';
+@@ -61,8 +62,10 @@ export interface PageDelegate {
+   readonly rawTouchscreen: input.RawTouchscreen;
+
+   reload(): Promise<void>;
+-  goBack(): Promise<boolean>;
+-  goForward(): Promise<boolean>;
++  // goBack/goForward resolve to the navigated URL on HarmonyOS device
++  // browsers (which report no navigation events), and to a boolean otherwise.
++  goBack(): Promise<boolean | string>;
++  goForward(): Promise<boolean | string>;
+   requestGC(): Promise<void>;
+   addInitScript(initScript: InitScript): Promise<void>;
+   removeInitScripts(initScripts: InitScript[]): Promise<void>;
+@@ -165,6 +168,37 @@ export type PageError = {
+   location: types.ConsoleMessageLocation,
+ };
+
++// The device browsers fire no navigation events for history navigations, so
++// goBack/goForward cannot wait for one. A synthetic response object is
++// returned instead; the dispatcher only reads the fields below eagerly.
++function ohosHistoryResponse(mainFrame: frames.Frame, url: string): network.Response {
++  const response = {
++    guid: 'ohos-history-response-' + Date.now() + '-' + Math.random(),
++    url: () => url,
++    status: () => 200,
++    statusText: () => '',
++    headers: () => [],
++    timing: () => ({ startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1, connectEnd: -1, requestStart: 0, responseStart: 0 }),
++    fromServiceWorker: () => false,
++    request: () => ({
++      guid: 'ohos-history-request-' + Date.now() + '-' + Math.random(),
++      url: () => url,
++      method: () => 'GET',
++      postDataBuffer: () => null,
++      headers: () => [],
++      resourceType: () => 'document',
++      isNavigationRequest: () => true,
++      _existingResponse: () => null,
++      redirectedFrom: () => null,
++      serviceWorker: () => null,
++      frame: () => mainFrame,
++      timing: () => ({ startTime: 0, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1, connectEnd: -1, requestStart: 0, responseStart: 0 }),
++      sizes: () => ({ requestBodySize: 0, responseBodySize: 0, transferSize: 0 }),
++    }),
++  };
++  return response as unknown as network.Response;
++}
++
+ export class Page extends SdkObject<PageEventMap> {
+   static Events = PageEvent;
+
+@@ -478,6 +512,15 @@ export class Page extends SdkObject<PageEventMap> {
+
+   async goBack(progress: Progress, options: types.NavigateOptions): Promise<network.Response | null> {
+     return this.mainFrame().raceNavigationAction(progress, async () => {
++      // The device browsers fire no navigation events, so the event-based
++      // wait (which they never satisfy) is skipped; _go already waited for
++      // the URL change and reports it.
++      if (this.browserContext._browser._isHarmonyBrowser) {
++        const url = await progress.race(this.delegate.goBack()) as string;
++        if (!url)
++          return null;
++        return ohosHistoryResponse(this.mainFrame(), url);
++      }
+       // Note: waitForNavigation may fail before we get response to goBack,
+       // so we should catch it immediately.
+       let error: Error | undefined;
+@@ -499,6 +542,15 @@ export class Page extends SdkObject<PageEventMap> {
+
+   async goForward(progress: Progress, options: types.NavigateOptions): Promise<network.Response | null> {
+     return this.mainFrame().raceNavigationAction(progress, async () => {
++      // The device browsers fire no navigation events, so the event-based
++      // wait (which they never satisfy) is skipped; _go already waited for
++      // the URL change and reports it.
++      if (this.browserContext._browser._isHarmonyBrowser) {
++        const url = await progress.race(this.delegate.goForward()) as string;
++        if (!url)
++          return null;
++        return ohosHistoryResponse(this.mainFrame(), url);
++      }
+       // Note: waitForNavigation may fail before we get response to goForward,
+       // so we should catch it immediately.
+       let error: Error | undefined;
+@@ -945,7 +997,12 @@ export class Page extends SdkObject<PageEventMap> {
+     const bindings = [...this.browserContext._pageBindings.values(), ...this._pageBindings.values()].map(binding => binding.initScript);
+     if (this.browserContext.bindingsInitScript)
+       bindings.unshift(this.browserContext.bindingsInitScript);
+-    return [...bindings, ...this.browserContext.initScripts, ...this.initScripts];
++    const scripts = [...bindings, ...this.browserContext.initScripts, ...this.initScripts];
++    // Inject the HarmonyOS init script into every page of aa-launched
++    // browsers (navigator.webdriver and rounded touch coordinates).
++    if (this.browserContext._browser._isHarmonyBrowser)
++      scripts.push(new InitScript(this.browserContext, ohosInitScript));
++    return scripts;
+   }
+
+   getBinding(name: string) {
+diff --git a/packages/playwright-core/src/server/registry/DEPS.list b/packages/playwright-core/src/server/registry/DEPS.list
+index f66d3c0..705e42b 100644
 --- a/packages/playwright-core/src/server/registry/DEPS.list
 +++ b/packages/playwright-core/src/server/registry/DEPS.list
 @@ -2,6 +2,7 @@
@@ -970,28 +945,30 @@
  ../../package.ts
  ../utils.ts
  ../userAgent.ts
+diff --git a/packages/playwright-core/src/server/registry/index.ts b/packages/playwright-core/src/server/registry/index.ts
+index dbef1be..b62dc2a 100644
 --- a/packages/playwright-core/src/server/registry/index.ts
 +++ b/packages/playwright-core/src/server/registry/index.ts
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,7 @@ import { getEmbedderName } from '../userAgent';
  import { installDependenciesLinux, installDependenciesWindows, validateDependenciesLinux, validateDependenciesWindows } from './dependencies';
  import { dockerVersion, readDockerVersionSync, transformCommandsForRoot } from './dependencies';
  import { downloadBrowserWithProgressBar, logPolitely } from './browserFetcher';
 +import { isOpenHarmony, resolveCommandPath } from '../../ohos/utils';
  import { packageRoot, binPath } from '../../package';
- 
+
  import type { DependencyGroup } from './dependencies';
-@@ -375,7 +376,7 @@
+@@ -375,7 +376,7 @@ const DOWNLOAD_PATHS: Record<string, DownloadPaths> = {
  };
- 
+
  function computeDefaultCacheDirectory(): string {
 -  if (process.platform === 'linux')
 +  if (process.platform === 'linux' || isOpenHarmony())
      return process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
    if (process.platform === 'darwin')
      return path.join(os.homedir(), 'Library', 'Caches');
-@@ -760,7 +761,9 @@
+@@ -757,7 +758,9 @@ export class Registry {
      });
- 
+
      const ffmpeg = descriptors.find(d => d.name === 'ffmpeg')!;
 -    const ffmpegExecutable = findExecutablePath(ffmpeg.dir, 'ffmpeg');
 +    // Playwright ships no ffmpeg for the openharmony platform, so the
@@ -1000,21 +977,66 @@
      this._executables.push({
        name: 'ffmpeg',
        browserName: undefined,
---- a/utils/build/build.js
-+++ b/utils/build/build.js
-@@ -655,6 +655,9 @@
- 
-     // CLI client tools, should be a separate bundle.
-     filePath('packages/playwright-core/src/tools/cli-client/*.ts'),
-+    // HarmonyOS entry point (also bundled into coreBundle via the server
-+    // imports below).
-+    filePath('packages/playwright-core/src/ohos/*.ts'),
-     filePath('packages/playwright-core/src/package.ts'),
-     filePath('packages/playwright-core/src/tools/utils/socketConnection.ts'),
-     filePath('packages/playwright-core/src/tools/utils/extension.ts'),
+diff --git a/packages/playwright-core/src/serverRegistry.ts b/packages/playwright-core/src/serverRegistry.ts
+index 1707606..24b0921 100644
+--- a/packages/playwright-core/src/serverRegistry.ts
++++ b/packages/playwright-core/src/serverRegistry.ts
+@@ -22,6 +22,7 @@ import os from 'os';
+ import chokidar from 'chokidar';
+
+ import { packageJSON, packageRoot } from './package';
++import { isOpenHarmony } from './ohos/utils';
+
+ import type { FSWatcher } from 'chokidar';
+ // Only client depenencies with backward compatibility guarantees should be imported here.
+@@ -244,7 +245,7 @@ async function canConnectTo(descriptor: BrowserDescriptor): Promise<boolean> {
+ }
+
+ function computeDefaultCacheDirectory(): string {
+-  if (process.platform === 'linux')
++  if (process.platform === 'linux' || isOpenHarmony())
+     return process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+   if (process.platform === 'darwin')
+     return path.join(os.homedir(), 'Library', 'Caches');
+diff --git a/packages/playwright-core/src/tools/cli-client/DEPS.list b/packages/playwright-core/src/tools/cli-client/DEPS.list
+index 7010d5f..f641f10 100644
+--- a/packages/playwright-core/src/tools/cli-client/DEPS.list
++++ b/packages/playwright-core/src/tools/cli-client/DEPS.list
+@@ -35,6 +35,7 @@
+
+ [registry.ts]
+ "strict"
++../../ohos/utils.ts
+ ../../package.ts
+
+ [minimist.ts]
+diff --git a/packages/playwright-core/src/tools/cli-client/registry.ts b/packages/playwright-core/src/tools/cli-client/registry.ts
+index a9edb03..4a19414 100644
+--- a/packages/playwright-core/src/tools/cli-client/registry.ts
++++ b/packages/playwright-core/src/tools/cli-client/registry.ts
+@@ -20,6 +20,7 @@ import os from 'os';
+ import path from 'path';
+
+ import { packageRoot, packageJSON } from '../../package';
++import { isOpenHarmony } from '../../ohos/utils';
+
+ import type * as playwright from '../../..';
+
+@@ -147,7 +148,8 @@ function computeBaseDaemonDir(): string {
+     return process.env.PWTEST_DAEMON_SESSION_DIR;
+
+   let localCacheDir: string | undefined;
+-  if (process.platform === 'linux')
++  // openharmony follows the same XDG cache convention as linux.
++  if (process.platform === 'linux' || isOpenHarmony())
+     localCacheDir = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+   if (process.platform === 'darwin')
+     localCacheDir = path.join(os.homedir(), 'Library', 'Caches');
+diff --git a/packages/protocol/spec/mixins.yml b/packages/protocol/spec/mixins.yml
+index 8191a19..0162d36 100644
 --- a/packages/protocol/spec/mixins.yml
 +++ b/packages/protocol/spec/mixins.yml
-@@ -99,6 +99,13 @@
+@@ -99,6 +99,13 @@ LaunchOptions:
      chromiumSandbox: boolean?
      firefoxUserPrefs: json?
      cdpPort: int?
@@ -1025,6 +1047,20 @@
 +    harmonyArgs:
 +      type: array?
 +      items: string
- 
+
  HttpCredentials:
    type: object
+diff --git a/utils/build/build.js b/utils/build/build.js
+index 3bc67d0..3ce5d34 100644
+--- a/utils/build/build.js
++++ b/utils/build/build.js
+@@ -655,6 +655,9 @@ steps.push(new EsbuildStep({
+
+     // CLI client tools, should be a separate bundle.
+     filePath('packages/playwright-core/src/tools/cli-client/*.ts'),
++    // HarmonyOS entry point (also bundled into coreBundle via the server
++    // imports below).
++    filePath('packages/playwright-core/src/ohos/*.ts'),
+     filePath('packages/playwright-core/src/package.ts'),
+     filePath('packages/playwright-core/src/tools/utils/socketConnection.ts'),
+     filePath('packages/playwright-core/src/tools/utils/extension.ts'),
