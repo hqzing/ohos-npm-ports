@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="opentui-core"
 upstream="@opentui/core"
-version="0.9.13"
+version="0.9.17"
 revision=1
 source="https://registry.npmjs.org/@opentui/core/-/core-${version}.tgz"
-sha256="8607874d0385ee653a3b6ea83d0e7a3a7fe614f7b74df5474a7625f5fdf39efb"
+sha256="db8087ae2acb722b1108ea29be880b011bd3ee449673a6f454d8b4384953b18b"
 resource "upstream" \
   "https://codeload.github.com/anomalyco/opentui/tar.gz/refs/tags/v${version}" \
-  "023c4de01ddbc3c18a8e6bac205c4fd924bb55dcfe80defeace4c38e903b9491"
+  "bf1cf916270bf1e2f14246560e3ea9dd5917a1c28173caa629bf1371c45f369d"
 dist_tag="latest"
 
 packages=(
