@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 pkgname="ast-grep-napi"
 upstream="@ast-grep/napi"
-version="0.51.3"
+version="0.51.4"
 revision=1
 dist_tag="latest"
 
@@ -9,10 +9,10 @@ packages=(
   "build/ast-grep-napi-${version}"
 )
 source="https://github.com/ast-grep/ast-grep/archive/refs/tags/${version}.tar.gz"
-sha256="2a40a15fe439f24e24a88d2dd0bd3433a47bbd5032d43f6a4aa2522e397e8def"
+sha256="b6a87a22016482fdb4e5850c06235c48bb30d16c21ff13947b867a800820396d"
 resource "npm" \
   "https://registry.npmjs.org/@ast-grep/napi/-/napi-${version}.tgz" \
-  "91d549063c79f299a0497778cb037bc165d0b385aba597b4da32c70d46c05ad7"
+  "c0659e86302e06f766b7628933c370b5a960001ca7214be06a5a8d86b85f8634"
 build() {
   extract_source "$NPMBUILD_WORK_DIR/ast-grep-${version}"
   cd "$NPMBUILD_WORK_DIR/ast-grep-${version}"
