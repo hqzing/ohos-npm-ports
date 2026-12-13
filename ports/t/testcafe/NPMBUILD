@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="testcafe"
 upstream="testcafe"
-version="3.7.8"
+version="3.7.9"
 revision=1
 source="https://registry.npmjs.org/testcafe/-/testcafe-${version}.tgz"
-sha256="47b154de651e3b45f632a3c8e240e4e9acd68747e8d63b8a4f208a4950af6b1c"
+sha256="173fad8a3e2c1b5ea77e0b2e2154743dad489c0c4aa3308d2b88c4eb49d465aa"
 dist_tag="latest"
 
 packages=(
