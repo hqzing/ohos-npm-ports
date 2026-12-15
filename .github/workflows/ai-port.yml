@@ -1,0 +1,64 @@
+name: AI port
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Upstream npm package name, for example is-number or @scope/name'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ai-port-${{ inputs.package }}
+  cancel-in-progress: false
+
+jobs:
+  port:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    env:
+      AI_PORT_STATE: /tmp/ai-port-state.json
+      AI_PORT_REPORT_DIR: /tmp/ai-port-report
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Validate input and create the port skeleton
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_INPUT: ${{ inputs.package }}
+          HAS_APP_ID: ${{ secrets.AUTOMATION_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+          HAS_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
+        run: node .github/scripts/ai-port.mjs prepare
+      - name: Port the package with DeepSeek
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: node .github/scripts/ai-port.mjs port
+      - name: Independently verify the port
+        run: node .github/scripts/ai-port.mjs verify
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Publish the verified port and create a PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node .github/scripts/ai-port.mjs publish
+      - name: Report a failed port
+        if: always() && failure()
+        run: node .github/scripts/ai-port.mjs finalize

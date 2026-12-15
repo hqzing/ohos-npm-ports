@@ -50,6 +50,8 @@ cli/npm-ports bump-pr "${{ matrix.port }}"
 
 修复失败时另生成一个仅有 Pull requests 写权限的 `report-token`，用于发布失败评论，避免使用可能已过期的准备阶段 Token。标签移除、成功评论和失败评论都显示为 `ohos-npm-ports-automation[bot]`，工作流运行记录和 Checks 仍保留 GitHub Actions 的真实身份。
 
+`ai-port.yml` 用于手动移植新包。AI 同样只接触 DeepSeek Key，宿主独立验证通过后，才生成 App Token 并在全新克隆中提交新 port、普通推送分支和创建 PR，不会强推已有分支。
+
 不要把 App Token 写入 job output，也不要传给执行 NPMBUILD 或 AI 命令的容器。
 
 ## 5. 验证

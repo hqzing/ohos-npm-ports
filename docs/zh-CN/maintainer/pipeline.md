@@ -9,6 +9,7 @@
 | `ci.yml` | ports/基础设施变更、main push、手动 | 自动构建（输入没变的 port 取 npm 上已发布的 tarball）、临时 Verdaccio、artifact、五平台 consumer。`conclusion` 全绿后，白名单 main 由独立的 `publish` job 正式发布 |
 | `bump.yml` | 每周日 00:00 UTC 定时触发，也可手动触发 | 通过 GitHub App 逐个 port 执行 `npm-ports bump-pr`，无开放 PR 时创建独立PR |
 | `ai-bump.yml` | 维护者给自动升级 PR 添加 `request-ai-bump` 标签 | 在隔离容器中修复构建，独立验证后 amend 回原提交并推送，触发完整 CI |
+| `ai-port.yml` | 维护者手动输入上游 npm 包名 | AI 制作新 port 配方和测试，独立验证后由 App 创建单提交 PR |
 
 port 目录为 `ports/<首字母>/<name>` 或 `ports/<首字母>/<name>@<版本线>`。变更检测按这一级建立矩阵。手动 dispatch 默认构建全部 port（要强制重建时用它），artifact replay 仍按 sourceSha 和输入不变性复用。
 
@@ -88,6 +89,14 @@ bump 构建失败后，维护者可以添加 `request-ai-bump` 标签请求 AI �
 
 AI 可以修改该 port 内已有 Git 跟踪的骨架文件，包括 `test.mjs`、补丁和辅助代码，且必须保持目标版本。新增源文件由 AI 按仓库相对路径显式写入报告目录，宿主校验后加入验证，其他未跟踪文件作为构建产物清理。工作流读取当前提交最近完成的失败 CI 及具体失败任务日志，为修复提供平台和错误上下文。宿主独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`，再从全新克隆应用修复补丁、amend 原提交并使用 force-with-lease 推送。功能测试复用构建产物，打包和功能测试都不重复编译。AI 容器不接触 App 或仓库凭据，AI 自己声明成功不能代替真实验证。其他桌面平台的失败仍以推送后的完整 CI 为准。
 
-## 8. 验证边界
+## 8. AI 移植新包
+
+维护者在 `AI port` 工作流中输入上游 npm 包名，支持 scoped 包。宿主先使用 `npm-ports create` 的同一套逻辑确定发布短名、目标版本、源码和 SHA-256，并检查操作者权限、现有 port 和重复 PR。
+
+AI 只能在目标 port 内工作，需要显式声明 NPMBUILD、test.mjs 和其他最终源文件。宿主拒绝目录外修改和身份、版本变化，清理未声明的构建产物，独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`。AI 自己声明成功不能代替真实验证。
+
+验证通过后才生成 App Token，在最新 main 的全新克隆中应用补丁，以单个 commit 普通推送 `automation/port-*` 分支并创建 PR。main 已变化、出现重复 PR 或分支已存在时会停止，不覆盖已有工作。失败只记录 Actions summary，不创建半成品 PR。PR 创建后仍需通过完整 CI 和人工评审。
+
+## 9. 验证边界
 
 容器构建和跨平台 consumer 不等同于真机部署证明。目标设备上的签名、沙箱和业务行为仍需单独验证。
