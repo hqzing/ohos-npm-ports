@@ -36,6 +36,8 @@ npm-ports edit <port>
 
 `npm-ports create` 和 `npm-ports edit` 都会打开 NPMBUILD。编辑器依次取 `VISUAL`、`EDITOR`，未设置时使用 vim。`npm-ports edit` 一次只接受一个 port，可直接使用版本线短名定位目标配方。
 
+维护者也可以通过 `AI port` 工作流手动输入上游包名，由 AI 完成配方和测试，并在独立验证后创建 PR，详见 [流水线](../maintainer/pipeline.md#8-ai-移植新包)。
+
 ## 查询与静态检查
 
 ```sh
