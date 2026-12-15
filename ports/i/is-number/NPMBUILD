@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+pkgname="is-number"
+upstream="is-number"
+version="7.0.0"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="7b75c1057198cf97696909a9bee176c9c5e9bcb5b03bf3ecef2f484defadd51e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+stage_dir="$NPMBUILD_WORK_DIR/stage"
+source_dir="${stage_dir}/${pkgname}-${version}"
+output_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  echo "=== fetch: 官方 ${pkgname}@${version} ==="
+  rm -rf "${stage_dir}"
+  mkdir -p "${stage_dir}"
+  extract_source "${source_dir}"
+}
+
+build() {
+  # is-number@7.0.0 是纯 JavaScript 包，入口没有平台分支、原生 addon 或安装脚本。
+  # OpenHarmony 无需源码补丁或交叉编译；这里确认上游仍保持纯 JS 与平台无关。
+  echo "=== build: 校验纯 JS 上游产物 ==="
+  cd "${source_dir}"
+
+  test -f index.js
+  test -f package.json
+  test -f LICENSE
+  test -f README.md
+  node --check index.js
+
+  node - "${source_dir}" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, readdirSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const source = readFileSync(join(root, 'index.js'), 'utf8');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.files, ['index.js']);
+assert.equal(pkg.dependencies, undefined);
+assert.equal(pkg.optionalDependencies, undefined);
+assert.equal(pkg.os, undefined);
+assert.equal(pkg.cpu, undefined);
+assert.equal(pkg.bin, undefined);
+assert.ok(!pkg.scripts || !pkg.scripts.install);
+assert.ok(!pkg.scripts || !pkg.scripts.postinstall);
+assert.ok(!pkg.scripts || !pkg.scripts.preinstall);
+assert.doesNotMatch(source, /process\.platform\s*===|\.node['"]|node-gyp|require\(['"]bindings['"]/);
+assert.deepEqual(readdirSync(root).sort(), ['LICENSE', 'README.md', 'index.js', 'package.json']);
+const isNumber = require(root);
+assert.equal(typeof isNumber, 'function');
+assert.equal(isNumber(1), true);
+assert.equal(isNumber('1.5'), true);
+assert.equal(isNumber('   '), false);
+assert.equal(isNumber(Infinity), false);
+assert.equal(isNumber(NaN), false);
+console.log('OK: upstream is pure JavaScript and platform independent');
+NODE
+}
+
+package() {
+  echo "=== package: 原样组装发布目录 + manifest 断言 ==="
+  rm -rf "${output_dir}"
+  cp -a "${source_dir}" "${output_dir}"
+  diff -r "${source_dir}" "${output_dir}"
+
+  cd "${output_dir}"
+  node --check index.js
+  node - "${output_dir}" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, readdirSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.files, ['index.js']);
+assert.equal(pkg.dependencies, undefined);
+assert.equal(pkg.optionalDependencies, undefined);
+assert.equal(pkg.os, undefined);
+assert.equal(pkg.cpu, undefined);
+assert.deepEqual(readdirSync(root).sort(), ['LICENSE', 'README.md', 'index.js', 'package.json']);
+const isNumber = require(root);
+assert.equal(isNumber(0), true);
+assert.equal(isNumber('-1.1'), true);
+assert.equal(isNumber(''), false);
+assert.equal(isNumber(null), false);
+console.log('OK: packaged is-number remains pure JavaScript');
+NODE
+
+  cd "${NPMBUILD_WORK_DIR}"
+  rm -rf "${stage_dir}"
+  test -d "${output_dir}"
+}
