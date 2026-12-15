@@ -44,7 +44,11 @@ bump 和 AI 修复工作流使用 GitHub App 创建、更新 PR。GitHub 为防�
 cli/npm-ports bump-pr "${{ matrix.port }}"
 ```
 
-`ai-bump.yml` 只在维护者添加 `request-ai-bump` 标签后运行。工作流读取失败 CI 日志，为 AI 提供错误上下文。AI 容器只获得 `DEEPSEEK_API_KEY`，不会获得 App 私钥、App Token 或仓库凭据。独立构建和功能测试通过后，宿主环境才生成 App Token，在全新克隆中应用修复补丁、amend 原提交并使用 force-with-lease 推送。
+`ai-bump.yml` 只在维护者添加 `request-ai-bump` 标签后运行。准备阶段生成一个仅有 Contents 只读和 Pull requests 写权限的 App Token，专门用于移除标签，使标签操作与后续提交统一显示为 `ohos-npm-ports-automation[bot]`。默认 `GITHUB_TOKEN` 继续用于 PR 校验和 Actions 日志读取，不要求 App 增加 Actions 权限。
+
+工作流读取失败 CI 日志，为 AI 提供错误上下文。AI 容器只获得 `DEEPSEEK_API_KEY`，不会获得 App 私钥、App Token 或仓库凭据。独立构建和功能测试通过后，宿主环境才生成发布用 App Token，在全新克隆中应用修复补丁、amend 原提交并使用 force-with-lease 推送。
+
+修复失败时另生成一个仅有 Pull requests 写权限的 `report-token`，用于发布失败评论，避免使用可能已过期的准备阶段 Token。标签移除、成功评论和失败评论都显示为 `ohos-npm-ports-automation[bot]`，工作流运行记录和 Checks 仍保留 GitHub Actions 的真实身份。
 
 不要把 App Token 写入 job output，也不要传给执行 NPMBUILD 或 AI 命令的容器。
 

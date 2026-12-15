@@ -32,9 +32,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - uses: actions/create-github-app-token@v3
+        id: label-token
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: write
       - name: Validate the automated bump PR
         env:
           GH_TOKEN: ${{ github.token }}
+          LABEL_TOKEN: ${{ steps.label-token.outputs.token }}
           HAS_APP_ID: ${{ secrets.AUTOMATION_APP_ID != '' }}
           HAS_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
           HAS_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
@@ -58,8 +68,18 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: node .github/scripts/ai-bump.mjs publish
+      - uses: actions/create-github-app-token@v3
+        id: report-token
+        if: always() && failure()
+        with:
+          client-id: ${{ secrets.AUTOMATION_APP_ID }}
+          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: write
       - name: Report a failed repair
         if: always() && failure()
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.report-token.outputs.token }}
         run: node .github/scripts/ai-bump.mjs finalize
