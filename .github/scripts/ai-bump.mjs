@@ -220,7 +220,11 @@ function prepare(env = process.env) {
   };
   writeFile(statePath(env), `${JSON.stringify(state, null, 2)}\n`);
   appendFileSync(env.GITHUB_OUTPUT, `port=${portDirectory}\n`);
-  run('gh', ['pr', 'edit', String(pr.number), '--repo', env.GITHUB_REPOSITORY, '--remove-label', requestLabel]);
+  if (!env.LABEL_TOKEN) throw new Error('LABEL_TOKEN is required to remove the request label');
+  execFileSync('gh', ['pr', 'edit', String(pr.number), '--repo', env.GITHUB_REPOSITORY, '--remove-label', requestLabel], {
+    stdio: 'inherit',
+    env: { ...process.env, GH_TOKEN: env.LABEL_TOKEN },
+  });
   console.log(`Validated ${pr.title}; ${requestLabel} removed`);
 }
 

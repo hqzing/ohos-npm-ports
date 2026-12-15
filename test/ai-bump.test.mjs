@@ -144,6 +144,30 @@ test('AI credentials are scoped to their respective steps', () => {
   assert.match(workflow, /persist-credentials: false/);
 });
 
+test('AI label removal uses a dedicated limited App token', () => {
+  const tokenStep = workflow.slice(workflow.indexOf('id: label-token'), workflow.indexOf('- name: Validate'));
+  assert.match(tokenStep, /permission-contents: read/);
+  assert.match(tokenStep, /permission-pull-requests: write/);
+  assert.doesNotMatch(tokenStep, /permission-contents: write/);
+  const prepare = workflow.slice(workflow.indexOf('- name: Validate'), workflow.indexOf('- name: Repair the port'));
+  assert.match(prepare, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(prepare, /LABEL_TOKEN: \$\{\{ steps\.label-token\.outputs\.token \}\}/);
+  assert.match(script, /GH_TOKEN: env\.LABEL_TOKEN/);
+  assert.ok(workflow.indexOf('id: app-token') > workflow.indexOf('- name: Independently verify'));
+});
+
+test('AI failure reports use a fresh limited App token', () => {
+  const tokenStep = workflow.slice(workflow.indexOf('id: report-token'), workflow.indexOf('- name: Report a failed repair'));
+  assert.match(tokenStep, /if: always\(\) && failure\(\)/);
+  assert.match(tokenStep, /permission-contents: read/);
+  assert.match(tokenStep, /permission-pull-requests: write/);
+  assert.doesNotMatch(tokenStep, /permission-contents: write/);
+  const report = workflow.slice(workflow.indexOf('- name: Report a failed repair'));
+  assert.match(report, /GH_TOKEN: \$\{\{ steps\.report-token\.outputs\.token \}\}/);
+  assert.doesNotMatch(report, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.ok(workflow.indexOf('id: report-token') > workflow.indexOf('- name: Amend and push'));
+});
+
 test('publishing applies the verified patch in a fresh clone', () => {
   assert.match(script, /'clone', '--depth', '2', '--branch', state\.headRef/);
   assert.match(script, /'apply', '--index', '--whitespace=error-all', state\.patch/);
