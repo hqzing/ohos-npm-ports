@@ -21,6 +21,8 @@ RUN curl -fLO https://github.com/Harmonybrew/ohos-zsh/releases/download/5.9/zsh-
     echo 'alias grep="grep --color=auto"' >> /root/.mkshrc && \
     cp /root/.mkshrc /root/.bashrc
 
+# versioned Python 的 python、python3 等兼容别名位于 libexec/bin。
+ENV PATH="/storage/Users/currentUser/.harmonybrew/opt/python@3.14/libexec/bin:${PATH}"
 ENV HOMEBREW_NO_INSTALL_UPGRADE="1"
 
 # 预置时间服务桩，使容器环境更接近真机。
