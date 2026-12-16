@@ -111,6 +111,17 @@ test('duplicate detection checks open PR files in the target port', () => {
   assert.deepEqual(prs.map(({ number }) => number), [1]);
 });
 
+test('AI port preflight rejects ineligible packages before skeleton creation or AI work', () => {
+  const prepare = script.slice(script.indexOf('async function prepare'), script.indexOf('function promptFor'));
+  const duplicate = prepare.indexOf('assertNewUpstream(root, upstream)');
+  const eligibility = prepare.indexOf('checkPortEligibility(upstream)');
+  const create = prepare.indexOf('createPort(root, upstream');
+  assert.ok(duplicate >= 0 && eligibility > duplicate && create > eligibility);
+  assert.match(prepare, /version: eligibility\.version/);
+  assert.match(prepare, /eligibility,/);
+  assert.doesNotMatch(prepare, /downloads|weekly/i);
+});
+
 test('AI port is a maintainer-dispatched workflow with isolated credentials', () => {
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /package:[\s\S]*required: true/);

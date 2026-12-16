@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, relative, sep } from 'node:path';
 import { npmCommand } from './build.mjs';
 import { downloadSha256 } from './bump.mjs';
-import { discoverPorts } from './port.mjs';
+import { discoverPorts, loadPort } from './port.mjs';
 import { parseSemver } from './semver.mjs';
 
 function render({ pkgname, upstream, version, source, sha256 }) {
@@ -51,6 +51,19 @@ function renderTest({ pkgname, upstream }) {
   ].join('\n')}`;
 }
 
+export function assertNewUpstream(root, upstream, pkgname = upstream.replace(/^@/, '').replace('/', '-')) {
+  if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(upstream)) throw new Error(`Invalid upstream npm package: ${upstream}`);
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(pkgname)) throw new Error(`Invalid port name: ${pkgname}`);
+  if (existsSync(join(root, 'ports', pkgname[0], pkgname))) throw new Error(`${pkgname}: port already exists`);
+  for (const dir of discoverPorts(root)) {
+    if (basename(dir).split('@')[0] === pkgname) throw new Error(`${pkgname}: port already exists`);
+    const existing = loadPort(root, dir);
+    if (existing.upstream === upstream) {
+      throw new Error(`${upstream}: upstream package is already ported at ${existing.relative}`);
+    }
+  }
+}
+
 export async function createPort(root, upstream, {
   name = '',
   version = '',
@@ -58,13 +71,9 @@ export async function createPort(root, upstream, {
   execute = execFileSync,
   download = downloadSha256,
 } = {}) {
-  if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(upstream)) throw new Error(`Invalid upstream npm package: ${upstream}`);
   const pkgname = name || upstream.replace(/^@/, '').replace('/', '-');
-  if (!/^[a-z0-9][a-z0-9._-]*$/.test(pkgname)) throw new Error(`Invalid port name: ${pkgname}`);
+  assertNewUpstream(root, upstream, pkgname);
   const directory = join(root, 'ports', pkgname[0], pkgname);
-  if (existsSync(directory) || discoverPorts(root).some((dir) => basename(dir).split('@')[0] === pkgname)) {
-    throw new Error(`${pkgname}: port already exists`);
-  }
 
   let selectedVersion = version;
   let source = `https://registry.npmjs.org/${upstream}/-/${upstream.split('/').at(-1)}-\${version}.tgz`;

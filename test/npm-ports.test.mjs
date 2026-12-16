@@ -99,6 +99,16 @@ test('create derives scoped names and fetches version and source checksum', asyn
   await assert.rejects(createPort(root, '@scope/demo', { execute, download: async () => 'a'.repeat(64) }), /port already exists/);
 });
 
+test('create rejects an existing upstream even under a different short name', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'npm-ports-create-duplicate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const existing = join(root, 'ports/o/original');
+  mkdirSync(existing, { recursive: true });
+  writeFileSync(join(existing, 'NPMBUILD'), 'pkgname="original"\nupstream="demo"\nversion="1.0.0"\nrevision=1\ndist_tag="latest"\npackages=("build/main")\nbuild() { :; }\n');
+  await assert.rejects(createPort(root, 'demo', { name: 'renamed', fetch: false }), /already ported at ports\/o\/original/);
+  assert.equal(existsSync(join(root, 'ports/r/renamed')), false);
+});
+
 test('create supports no-fetch and opens the generated NPMBUILD', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'npm-ports-create-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
