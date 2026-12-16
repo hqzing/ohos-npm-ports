@@ -91,6 +91,8 @@ AI can modify tracked source files in that port, including `test.mjs`, patches, 
 
 Maintainers enter an upstream npm package name, including scoped names, in the `AI port` workflow. The host first uses the same logic as `npm-ports create` to determine the short publish name, target version, source, and SHA-256, and checks actor permissions, existing ports, and duplicate PRs.
 
+Before invoking AI, the workflow rejects an upstream package already represented by any port, a missing or unrecognized open-source license expression, or a source repository that is missing, inaccessible anonymously, or redirects to a login page. These deterministic checks run before skeleton creation and do not use AI. Packages with licenses outside the recognized SPDX expressions require manual review rather than automatic porting.
+
 AI works only inside the target port and must explicitly declare the final NPMBUILD, `test.mjs`, and other source files. The host rejects changes outside that directory and changes to package identity or version, cleans undeclared build outputs, and independently runs `npm-ports lint`, `npm-ports package`, `npm-ports pack --no-build`, and `npm-ports test --no-build`. An AI success claim cannot replace real verification.
 
 Only after verification succeeds does the workflow generate an App Token, apply the patch in a fresh clone of the latest main, push an `automation/port-*` branch with a single normal commit, and create a PR. It stops if main changed, a duplicate PR appeared, or the branch already exists, and never overwrites existing work. Failures are recorded only in the Actions summary and do not create incomplete PRs. The generated PR still requires full CI and human review.

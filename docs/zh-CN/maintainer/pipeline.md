@@ -93,6 +93,8 @@ AI 可以修改该 port 内已有 Git 跟踪的骨架文件，包括 `test.mjs`�
 
 维护者在 `AI port` 工作流中输入上游 npm 包名，支持 scoped 包。宿主先使用 `npm-ports create` 的同一套逻辑确定发布短名、目标版本、源码和 SHA-256，并检查操作者权限、现有 port 和重复 PR。
 
+调用 AI 之前，如果上游包已由任一 port 收录、许可证缺失或不属于可识别的开源许可证表达式、源码仓库缺失或无法匿名访问，工作流会拒绝移植。这些确定性检查在生成骨架之前执行，不使用 AI。许可证不在已识别 SPDX 表达式范围内的包需要人工评审，不会自动移植。
+
 AI 只能在目标 port 内工作，需要显式声明 NPMBUILD、test.mjs 和其他最终源文件。宿主拒绝目录外修改和身份、版本变化，清理未声明的构建产物，独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`。AI 自己声明成功不能代替真实验证。
 
 验证通过后才生成 App Token，在最新 main 的全新克隆中应用补丁，以单个 commit 普通推送 `automation/port-*` 分支并创建 PR。main 已变化、出现重复 PR 或分支已存在时会停止，不覆盖已有工作。失败只记录 Actions summary，不创建半成品 PR。PR 创建后仍需通过完整 CI 和人工评审。

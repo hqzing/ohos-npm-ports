@@ -13,7 +13,8 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPort } from '../../cli/create.mjs';
+import { assertNewUpstream, createPort } from '../../cli/create.mjs';
+import { checkPortEligibility } from './ai-port-eligibility.mjs';
 
 const image = 'ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest';
 
@@ -175,7 +176,10 @@ async function prepare(env = process.env) {
     throw new Error(`The dispatch actor does not have write permission: ${env.GITHUB_ACTOR}`);
   }
 
-  const created = await createPort(root, env.PACKAGE_INPUT ?? '');
+  const upstream = env.PACKAGE_INPUT ?? '';
+  assertNewUpstream(root, upstream);
+  const eligibility = await checkPortEligibility(upstream);
+  const created = await createPort(root, upstream, { version: eligibility.version });
   const portDirectory = relative(root, created.dir).split(sep).join('/');
   const port = JSON.parse(output('cli/npm-ports', ['info', portDirectory, '--json']));
   const state = {
@@ -184,6 +188,7 @@ async function prepare(env = process.env) {
     headSha: output('git', ['rev-parse', 'HEAD']),
     portDirectory,
     port,
+    eligibility,
     branch: `automation/port-${created.pkgname}-${created.version}`.replace(/[^A-Za-z0-9._/-]/g, '-'),
     title: `${created.pkgname}: add port ${created.version}`,
     runUrl: runUrl(env),
@@ -324,7 +329,10 @@ function publish(env = process.env) {
   ]);
   run('git', ['-C', clone, 'push', 'origin', `HEAD:refs/heads/${state.branch}`]);
   if (openPortPrs(state).length > 0) throw new Error('An open PR appeared during publishing; refusing to create a competing PR');
-  const body = `## Summary\n\nAdds an OpenHarmony port recipe and installed-package functional tests for \`${state.port.upstream}@${state.port.version}\`.\n\n${reportBody(state, env)}\n\n## Checklist\n\n- [x] Change is focused on a single topic with no unrelated edits\n- [x] Tests and documentation added or updated for behavior changes (if applicable)\n- [x] Author and license information left unchanged\n\n## PR Type\n\n- [x] New port\n\nThis PR was created by ohos-npm-ports-automation[bot].\n\n[View AI port workflow](${state.runUrl})`;
+  const preflight = state.eligibility
+    ? `Preflight verified the \`${state.eligibility.license}\` license and [public source](${state.eligibility.repository}).\n\n`
+    : '';
+  const body = `## Summary\n\nAdds an OpenHarmony port recipe and installed-package functional tests for \`${state.port.upstream}@${state.port.version}\`.\n\n${preflight}${reportBody(state, env)}\n\n## Checklist\n\n- [x] Change is focused on a single topic with no unrelated edits\n- [x] Tests and documentation added or updated for behavior changes (if applicable)\n- [x] Author and license information left unchanged\n\n## PR Type\n\n- [x] New port\n\nThis PR was created by ohos-npm-ports-automation[bot].\n\n[View AI port workflow](${state.runUrl})`;
   const url = output('gh', [
     'pr', 'create', '--repo', state.repository, '--base', state.base,
     '--head', state.branch, '--title', state.title, '--body', body,
