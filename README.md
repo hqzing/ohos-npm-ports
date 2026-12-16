@@ -10,7 +10,7 @@ ports 既表示“移植软件”，也表示以 ports 模式维护：只保存�
 
 ## 已收录的包
 
-已发布的移植包、版本和接入配置请查看[项目主页](https://ohos-npm-ports.github.io/)，构建脚本和补丁见 [ports/](ports/)。
+已发布的移植包、版本和接入配置请查看[项目主页](https://ohos-node.com/ohos-npm-ports/)，构建脚本和补丁见 [ports/](ports/)。
 
 ## 使用方法
 
