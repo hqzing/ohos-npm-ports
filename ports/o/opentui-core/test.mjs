@@ -1,5 +1,5 @@
 // @test-platforms: openharmony
-// @test-platform-reason: 需要 OpenHarmony 原生槽位和 Bun compile 运行时。
+// @test-platform-reason: Requires native OpenHarmony slots and the Bun compile runtime.
 // @test-setup: true
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
