@@ -204,6 +204,8 @@ function promptFor(state) {
 
 只允许修改 ${state.portDirectory}/ 内的内容，不得修改其他 port、CLI、文档或工作流。中间文件必须放在 NPMBUILD_WORK_DIR。完成后，把需要提交的全部最终源文件按仓库相对路径复制到 /report/new-files/${state.portDirectory}/，至少包括 NPMBUILD 和 test.mjs，也可以包括 patches、槽位和辅助源码。宿主只使用这里显式声明的最终文件，未声明的工作区文件会作为构建产物清理。新增文件必须是普通文件，不能使用符号链接。
 
+所有提交内容不得包含行尾空格。patch 文件中的新增空白行必须只包含“+”字符，不能写成“+ ”（加号后带空格）。复制声明文件前自行检查，宿主会执行“git diff --cached --check”，发现行尾空格会拒绝发布。
+
 实现真实的 OpenHarmony 适配和有意义的安装后功能测试。简单 manifest 修改优先使用现有幂等辅助函数，不要维护包名、版本、revision、description 或 repository 字段。不要执行 git commit 或 git push，不要读取或输出 DEEPSEEK_API_KEY。
 
 完成后必须实际执行并通过：
