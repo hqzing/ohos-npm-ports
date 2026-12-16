@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+pkgname="is-number"
+upstream="is-number"
+version="7.0.0"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="7b75c1057198cf97696909a9bee176c9c5e9bcb5b03bf3ecef2f484defadd51e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  test -f package.json
+  test -s index.js
+  test -s LICENSE
+  test -s README.md
+
+  # is-number is pure JavaScript. The entry must not branch on platform names
+  # or load native addons so the same source stays usable on OpenHarmony.
+  if grep -Eq 'process\.(platform|arch)|os\.(platform|arch)|\.node' index.js; then
+    echo "unexpected platform or native binding reference in index.js" >&2
+    exit 1
+  fi
+  test -z "$(find . -name '*.node' -print -quit)"
+  test ! -e binding.gyp
+  test ! -d prebuilds
+
+  "$NPM_PORTS_NODE" --check index.js
+  "$NPM_PORTS_NODE" - <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.deepEqual(pkg.files, ['index.js']);
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[script], undefined, script);
+}
+assert.equal(pkg.dependencies, undefined);
+assert.equal(pkg.optionalDependencies, undefined);
+const isNumber = require('./index.js');
+for (const value of [0, -0, 1, -1.1, 5e3, 0xff, '0', '012', '-1.1', '0xff', '5e3']) {
+  assert.equal(isNumber(value), true, String(value));
+}
+for (const value of [NaN, Infinity, null, undefined, '', '   ', 'foo', [], [1], {}, new Number(1), new String('1')]) {
+  assert.equal(isNumber(value), false, String(value));
+}
+NODE
+}
+
+package() {
+  cd "$source_dir"
+  test -f package.json
+  test -s index.js
+  "$NPM_PORTS_NODE" --check index.js
+  "$NPM_PORTS_NODE" - "$source_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, process.argv[3]);
+assert.equal(pkg.os, undefined);
+assert.equal(pkg.cpu, undefined);
+for (const file of ['index.js', 'package.json', 'LICENSE', 'README.md']) {
+  assert.ok(existsSync(join(root, file)), file);
+}
+assert.equal(existsSync(join(root, 'binding.gyp')), false);
+assert.equal(existsSync(join(root, 'prebuilds')), false);
+assert.equal(existsSync(join(root, 'node_modules')), false);
+NODE
+}
