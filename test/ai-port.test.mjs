@@ -120,6 +120,8 @@ test('AI port preflight rejects ineligible packages before skeleton creation or 
   assert.match(prepare, /version: eligibility\.version/);
   assert.match(prepare, /eligibility,/);
   assert.doesNotMatch(prepare, /downloads|weekly/i);
+  const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function portWithAI'));
+  assert.doesNotMatch(prompt, /weeklyDownloads|publishedAt|downloads/i);
 });
 
 test('AI port is a maintainer-dispatched workflow with isolated credentials', () => {
