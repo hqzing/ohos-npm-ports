@@ -1,21 +1,21 @@
-## 变更说明
+## Summary
 
-<!-- 说明改了什么、为什么。新增或升级 port 请附上游 changelog 或 release 链接。 -->
+<!-- Describe what changed and why. For a new port or upstream upgrade, include the upstream changelog or release link. -->
 
-## 检查项
+## Checklist
 
-<!-- 仅勾选实际做过的项目，不适用的项目无需勾选。 -->
+<!-- Check only items you actually completed. Leave non-applicable items unchecked. -->
 
-- [ ] 改动聚焦于一个主题，没有混入无关修改
-- [ ] 已为行为变化补充或更新测试和文档（如涉及）
-- [ ] 未修改作者和许可证信息
-- [ ] 已评估本次改动对各支持平台的影响（如涉及）
+- [ ] The change is focused on a single topic with no unrelated edits
+- [ ] Tests and documentation were added or updated for behavior changes (if applicable)
+- [ ] Author and license information was left unchanged
+- [ ] The impact on all supported platforms was evaluated (if applicable)
 
-## PR 类型
+## PR Type
 
-<!-- 可多选。 -->
+<!-- Select all that apply. -->
 
-- [ ] 新增 port
-- [ ] 已有 port 升级上游版本
-- [ ] 已有 port 修订（上游版本不变）
-- [ ] 文档 / CI / 其他非 port 改动
+- [ ] New port
+- [ ] Upstream upgrade of an existing port
+- [ ] Port revision without an upstream version change
+- [ ] Documentation, CI, or other non-port changes
