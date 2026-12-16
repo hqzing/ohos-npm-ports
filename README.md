@@ -1,20 +1,24 @@
+<div align="center">
+<p>English | <a href="README.zh-CN.md">简体中文</a></p>
+</div>
+
 # ohos-npm-ports
 
-## 项目介绍
+## Introduction
 
-ohos-npm-ports 是一个将 npm 三方库移植到 OpenHarmony 平台的项目。
+ohos-npm-ports ports third-party npm libraries to OpenHarmony.
 
-Node.js 已支持 OpenHarmony，但并非所有 npm 包都能直接运行，尤其是包含原生 addon 的包。这类包通常需要额外的编译、补丁或平台二进制适配。本项目为它们提供可安装的移植版本。
+Node.js supports OpenHarmony, but not every npm package works out of the box, especially packages with native addons. These packages often require additional compilation, patches, or platform-specific binary adaptations. This project provides installable ported versions for them.
 
-ports 既表示“移植软件”，也表示以 ports 模式维护：只保存构建脚本和补丁，不保存完整源码。
+The name "ports" refers both to porting software and to the ports maintenance model: the repository stores build scripts and patches rather than complete source trees.
 
-## 已收录的包
+## Available packages
 
-已发布的移植包、版本和接入配置请查看[项目主页](https://ohos-node.com/ohos-npm-ports/)，构建脚本和补丁见 [ports/](ports/)。
+See the [project homepage](https://ohos-node.com/ohos-npm-ports/) for published packages, versions, and installation instructions. Build scripts and patches are available in [ports/](ports/).
 
-## 使用方法
+## Usage
 
-以 `sqlite3` 这个包为例，如果你的项目直接依赖了它，请使用别名的方式将其替换成 `@ohos-npm-ports/sqlite3`
+For a direct dependency such as `sqlite3`, replace it with `@ohos-npm-ports/sqlite3` using an npm alias:
 
 ```json
 {
@@ -24,12 +28,12 @@ ports 既表示“移植软件”，也表示以 ports 模式维护：只保存�
 }
 ```
 
-如果你的项目间接依赖了它，请使用 overrides 字段去进行依赖覆盖，将其替换成 `@ohos-npm-ports/sqlite3`
+For an indirect dependency, use the `overrides` field to replace it with `@ohos-npm-ports/sqlite3`:
 
 ```json5
 {
   "dependencies": {
-    "sqlite-tool": "^0.1.0" // sqlite-tool 依赖 sqlite3，因此这个项目会间接依赖 sqlite3
+    "sqlite-tool": "^0.1.0" // This project depends on sqlite3 indirectly through sqlite-tool.
   },
   "overrides": {
     "sqlite3": "npm:@ohos-npm-ports/sqlite3"
@@ -37,24 +41,22 @@ ports 既表示“移植软件”，也表示以 ports 模式维护：只保存�
 }
 ```
 
-> 提示：如果需要指定版本号，可以写成这种形式：npm:@ohos-npm-ports/sqlite3@5.1.7-7
+> To pin a specific version, use a form such as `npm:@ohos-npm-ports/sqlite3@5.1.7-7`.
 
-## 贡献指南
+## Contributing
 
-请参阅[贡献指南](docs/zh-CN/contributor/contributing.md)。
+See the [contributing guide](docs/en/contributor/contributing.md).
 
-## 项目治理
+## Governance
 
-注意事项：
+Packages in this repository are intended primarily as temporary ports. Once a package is officially accepted upstream, maintainers will remove it from this repository and stop accepting contributions for it.
 
-- 本仓库中的包主要供临时使用，当一个包正式被官方接纳后，维护者会将这个包从本仓库中删去，不再接受贡献。
+For questions or help, contact:
 
-若有问题咨询求助，可联系以下维护者：
+- [hqzing](https://github.com/hqzing): hqzing@outlook.com
 
-- [hqzing](https://github.com/hqzing)：hqzing@outlook.com
+## License
 
-## 许可证
+Code and patches developed by this project are licensed under the BSD Zero Clause License.
 
-本项目自身编写的代码及自研补丁采用 BSD Zero Clause License。
-
-本项目所修改并分发的第三方 npm 包，其版权仍归属于各自的原始作者，并遵循其各自原有的许可证。
+Third-party npm packages modified and distributed by this project remain the property of their respective authors and are governed by their original licenses.
