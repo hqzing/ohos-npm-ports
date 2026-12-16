@@ -281,7 +281,7 @@ export function stageRepair(state, env = process.env) {
   const candidates = [...tracked, ...declaredNewFiles(state, env)];
   if (candidates.length === 0) throw new Error('AI did not change tracked source files or declare new source files');
   run('git', ['add', '-A', '--', ...candidates]);
-  run('git', ['clean', '-fdx', '--', state.portDirectory]);
+  run('git', ['clean', '-ffdx', '--', state.portDirectory]);
   const staged = output('git', ['diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean);
   assertPortPaths(staged, state.portDirectory);
   run('git', ['diff', '--cached', '--check', 'HEAD', '--']);
@@ -302,7 +302,7 @@ function verify(env = process.env) {
     ]);
   } finally {
     restoreOwnership(env);
-    run('git', ['clean', '-fdx', '--', state.portDirectory]);
+    run('git', ['clean', '-ffdx', '--', state.portDirectory]);
   }
   if (output('git', ['diff', '--name-only'])) {
     throw new Error('Independent verification modified tracked files after the repair was staged');

@@ -89,6 +89,37 @@ test('staging keeps tracked and declared source files and removes build outputs'
   }
 });
 
+test('staging removes nested Git build repositories without removing staged sources', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ai-bump-nested-repo-'));
+  const previous = process.cwd();
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q');
+    git('config', 'user.name', 'Test');
+    git('config', 'user.email', 'test@example.com');
+    mkdirSync(dirname(join(root, 'ports/b/bufferutil/NPMBUILD')), { recursive: true });
+    writeFileSync(join(root, 'ports/b/bufferutil/NPMBUILD'), 'version="4.0.9"\n');
+    git('add', '.');
+    git('commit', '-qm', 'initial');
+    writeFileSync(join(root, 'ports/b/bufferutil/NPMBUILD'), 'version="4.1.0"\n');
+    const nested = join(root, 'ports/b/bufferutil/build/src');
+    mkdirSync(nested, { recursive: true });
+    execFileSync('git', ['init', '-q', nested]);
+    writeFileSync(join(nested, 'build-output.txt'), 'generated\n');
+
+    process.chdir(root);
+    stageRepair(
+      { portDirectory: 'ports/b/bufferutil' },
+      { AI_BUMP_REPORT_DIR: join(root, 'report'), GITHUB_WORKSPACE: root },
+    );
+    assert.deepEqual(git('diff', '--cached', '--name-only').split('\n'), ['ports/b/bufferutil/NPMBUILD']);
+    assert.throws(() => execFileSync('test', ['-e', nested]), /Command failed/);
+  } finally {
+    process.chdir(previous);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('AI repair cannot fix a bump by restoring the old version', () => {
   assert.doesNotThrow(() => assertTargetVersion({ version: '4.1.0' }, { version: '4.1.0' }));
   assert.throws(() => assertTargetVersion({ version: '4.1.0' }, { version: '4.0.9' }), /target version/);
