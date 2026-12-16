@@ -178,6 +178,14 @@ test('publishing applies the verified patch in a fresh clone', () => {
   assert.doesNotMatch(publish, /AI_BUMP_PUSH_TOKEN|DEEPSEEK_API_KEY|user\.name=github-actions\[bot\]/);
 });
 
+test('AI prompt forbids trailing whitespace in generated patches', () => {
+  const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function repair'));
+  assert.match(prompt, /不得包含行尾空格/);
+  assert.match(prompt, /新增空白行必须只包含“\+”字符/);
+  assert.match(prompt, /不能写成“\+ ”（加号后带空格）/);
+  assert.match(prompt, /git diff --cached --check/);
+});
+
 test('AI containers configure PATH and use the documented npm-ports command', () => {
   const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function repair'));
   const repair = script.slice(script.indexOf('function repair'), script.indexOf('function stageRepair'));

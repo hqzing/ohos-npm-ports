@@ -236,6 +236,8 @@ function promptFor(state) {
 ${state.failureContext ? `\n以下是当前提交最近完成的失败 CI 信息：\n${state.failureContext}\n` : ''}
 先根据失败信息定位问题，再执行 npm-ports package ${state.portDirectory} 复现构建失败。consumer 失败要重点检查对应平台和 test.mjs 的日志。查看 git diff HEAD^ HEAD 了解本次升级，检查现有补丁和构建参数，必要时对照上游同版本源码与变更。保留已有的 OpenHarmony 适配，不要修改其他 port、CLI、文档或工作流，不要执行 git commit 或 git push，不要读取或输出 DEEPSEEK_API_KEY。
 
+所有提交内容不得包含行尾空格。patch 文件中的新增空白行必须只包含“+”字符，不能写成“+ ”（加号后带空格）。复制声明文件前自行检查，宿主会执行“git diff --cached --check”，发现行尾空格会拒绝发布。
+
 修复后必须实际执行并通过：
 npm-ports lint ${state.portDirectory}
 npm-ports package ${state.portDirectory}

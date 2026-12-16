@@ -167,6 +167,14 @@ test('failure reporting works before the state file exists', async (t) => {
   assert.match(text, /actions\/runs\/42/);
 });
 
+test('AI port prompt forbids trailing whitespace in generated patches', () => {
+  const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function portWithAI'));
+  assert.match(prompt, /不得包含行尾空格/);
+  assert.match(prompt, /新增空白行必须只包含“\+”字符/);
+  assert.match(prompt, /不能写成“\+ ”（加号后带空格）/);
+  assert.match(prompt, /git diff --cached --check/);
+});
+
 test('AI prompt and independent verification require real port checks', () => {
   const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function portWithAI'));
   const verify = script.slice(script.indexOf('function verify'), script.indexOf('function publish'));
