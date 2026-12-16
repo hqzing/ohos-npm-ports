@@ -21,7 +21,7 @@
      else {
          // We're actually running from an installed package.
 -        const platformPackageName = "@typescript/" + expectedPackage;
-+        // [ohos-npm-ports] OpenHarmony: 上游没有 openharmony 平台包，改解析我们的槽位包
++        // [ohos-npm-ports] OpenHarmony: upstream has no OpenHarmony platform package; resolve our slot package instead
 +        const platformPackageName = process.platform === "openharmony"
 +            ? "@ohos-npm-ports/typescript-native-preview-openharmony-arm64"
 +            : "@typescript/" + expectedPackage;

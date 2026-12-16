@@ -1,5 +1,5 @@
 // @test-platforms: openharmony
-// @test-platform-reason: 原生 Prisma 引擎和 CLI 往返需要 OpenHarmony 运行时。
+// @test-platform-reason: Native Prisma engine and CLI round trips require an OpenHarmony runtime.
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

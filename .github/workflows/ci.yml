@@ -48,7 +48,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # 检测变化的文件并截取 ports/<letter>/<port> 目录
+  # Detect changed files and extract ports/<letter>/<port> directories
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
@@ -141,7 +141,7 @@ jobs:
       - name: Record approval for first-time external contributors
         run: echo 'Full builds approved for this first-time external contribution.'
 
-  # 构建输入变了或 npm 上还没有这个版本的 port：构建、私仓验证并上传 artifact；发布由 conclusion 之后的 publish job 负责
+  # Build ports whose inputs changed or whose versions are not yet on npm, validate them in a private registry, and upload artifacts. The publish job after conclusion performs the release
   build:
     needs: [detect-changes, external-build-approval]
     if: >
@@ -161,7 +161,7 @@ jobs:
       volumes:
         - /tmp/node24:/__e/node24:rw,rshared
     steps:
-      # 预置 Node.js。这版 Node.js 仅供 actions/checkout 使用，不会对构建业务产生干扰。
+      # Provide Node.js for actions/checkout only; it does not affect build workloads.
       - name: Setup node for actions
         run: |
           curl -fLO https://github.com/ohos-node/ohos-node/releases/download/v24.2.0/node-v24.2.0-openharmony-arm64.tar.gz
@@ -189,7 +189,7 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # 构建输入没变、版本已在 npm 上的 port 不重建：直接取已发布的 tarball，让 consumer 测的正是用户会装到的包
+  # Do not rebuild ports whose inputs are unchanged and whose versions already exist on npm. Fetch published tarballs so consumers test exactly what users will install
   fetch:
     needs: [detect-changes, external-build-approval]
     if: >
@@ -221,7 +221,7 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # build 和 fetch 全部成功后 consumer 才开始，失败时由 conclusion 直接汇总构建错误
+  # Consumers start only after build and fetch both succeed. On failure, conclusion aggregates the build errors directly
   artifacts:
     needs: [detect-changes, external-build-approval, build, fetch]
     if: >
@@ -504,7 +504,7 @@ jobs:
             console.log("All required build and consumer checks passed");
           '
 
-  # 唯一持有 npm 凭据的 job：conclusion 全绿后，发布本轮已验证的同一批 tarball
+  # The only job with npm credentials: after a green conclusion, publish the exact tarballs verified in this run
   publish:
     needs: [detect-changes, conclusion]
     if: >
@@ -525,7 +525,7 @@ jobs:
           pattern: port-*
           path: .port-artifacts
           github-token: ${{ github.token }}
-      # 凭据只写进文件；下面执行 NPMBUILD 的步骤环境里没有它
+      # Store credentials only in a file; steps executing NPMBUILD do not receive them in their environment
       - name: Write npm credentials
         if: github.repository == 'ohos-node/ohos-npm-ports'
         env:
@@ -533,7 +533,7 @@ jobs:
         run: |
           umask 077
           printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/publish.npmrc"
-      # 依赖先发；任何一个 port 失败就停，重跑时已发布的版本会被跳过
+      # Publish dependencies first and stop on any port failure. Already published versions are skipped on reruns
       - name: Publish verified tarballs
         env:
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/publish.npmrc
