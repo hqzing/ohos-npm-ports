@@ -102,19 +102,46 @@ export function sourceRepositoryUrl(repository, upstream = 'package') {
   return url.href;
 }
 
-async function requestJson(url, upstream, fetchImpl) {
+async function requestJson(url, upstream, fetchImpl, resource = 'npm metadata') {
   let response;
   try {
     response = await fetchImpl(url, { signal: AbortSignal.timeout(30000) });
   } catch (error) {
-    reject('registry', `${upstream}: npm metadata request failed: ${error.message}`);
+    reject('registry', `${upstream}: ${resource} request failed: ${error.message}`);
   }
-  if (!response.ok) reject('registry', `${upstream}: npm metadata request returned HTTP ${response.status}`);
+  if (!response.ok) reject('registry', `${upstream}: ${resource} request returned HTTP ${response.status}`);
   try {
     return await response.json();
   } catch {
-    reject('registry', `${upstream}: npm metadata response was not valid JSON`);
+    reject('registry', `${upstream}: ${resource} response was not valid JSON`);
   }
+}
+
+function recentPublication(packument, version, upstream, now) {
+  const publishedAt = packument.time?.[version];
+  const timestamp = Date.parse(publishedAt ?? '');
+  if (!publishedAt || !Number.isFinite(timestamp)) {
+    reject('activity', `${upstream}: cannot verify the publication date of ${version}`);
+  }
+  const cutoff = new Date(now);
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1);
+  if (timestamp < cutoff.getTime()) {
+    reject('activity', `${upstream}: latest version ${version} was published on ${publishedAt}, more than one year ago; refusing to port`);
+  }
+  return publishedAt;
+}
+
+async function downloadStatistics(upstream, fetchImpl) {
+  const result = await requestJson(
+    `https://api.npmjs.org/downloads/point/last-week/${encodeURIComponent(upstream)}`,
+    upstream,
+    fetchImpl,
+    'npm download statistics',
+  );
+  if (result.package !== upstream || !Number.isInteger(result.downloads) || result.downloads < 0) {
+    reject('registry', `${upstream}: invalid npm weekly download statistics`);
+  }
+  return { count: result.downloads, start: result.start, end: result.end };
 }
 
 async function assertPublicSource(repository, upstream, fetchImpl) {
@@ -123,7 +150,10 @@ async function assertPublicSource(repository, upstream, fetchImpl) {
     response = await fetchImpl(repository, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
     await response.body?.cancel();
   } catch (error) {
-    reject('source', `${upstream}: public source repository check failed: ${error.message}`);
+    reject('registry', `${upstream}: public source repository request failed: ${error.message}`);
+  }
+  if (response.status === 429 || response.status >= 500) {
+    reject('registry', `${upstream}: source repository returned HTTP ${response.status}; retry later`);
   }
   const finalUrl = new URL(response.url || repository);
   const login = /(?:^|\/)(?:login|sign_in|users\/sign_in)(?:\/|$)/.test(finalUrl.pathname);
@@ -135,6 +165,8 @@ async function assertPublicSource(repository, upstream, fetchImpl) {
 export async function checkPortEligibility(upstream, {
   fetch: fetchImpl = fetch,
   includeManifest = false,
+  minimumWeeklyDownloads = 100,
+  now = () => new Date(),
 } = {}) {
   if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(upstream)) reject('input', `Invalid upstream npm package: ${upstream}`);
   const manifest = await requestJson(`https://registry.npmjs.org/${encodeURIComponent(upstream)}/latest`, upstream, fetchImpl);
@@ -143,12 +175,20 @@ export async function checkPortEligibility(upstream, {
   }
   const license = assertOpenSourceLicense(manifest, upstream);
   const repository = sourceRepositoryUrl(manifest.repository, upstream);
+  const packument = await requestJson(`https://registry.npmjs.org/${encodeURIComponent(upstream)}`, upstream, fetchImpl);
+  const publishedAt = recentPublication(packument, manifest.version, upstream, now());
+  const weeklyDownloads = minimumWeeklyDownloads === null ? null : await downloadStatistics(upstream, fetchImpl);
+  if (weeklyDownloads && weeklyDownloads.count < minimumWeeklyDownloads) {
+    reject('downloads', `${upstream}: only ${weeklyDownloads.count} downloads in the preceding seven days; at least ${minimumWeeklyDownloads} required`);
+  }
   await assertPublicSource(repository, upstream, fetchImpl);
   return {
     upstream,
     version: manifest.version,
     license,
     repository,
+    publishedAt,
+    ...(weeklyDownloads ? { weeklyDownloads } : {}),
     ...(includeManifest ? { manifest } : {}),
   };
 }

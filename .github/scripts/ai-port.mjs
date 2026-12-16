@@ -329,9 +329,13 @@ function publish(env = process.env) {
   ]);
   run('git', ['-C', clone, 'push', 'origin', `HEAD:refs/heads/${state.branch}`]);
   if (openPortPrs(state).length > 0) throw new Error('An open PR appeared during publishing; refusing to create a competing PR');
-  const preflight = state.eligibility
-    ? `Preflight verified the \`${state.eligibility.license}\` license and [public source](${state.eligibility.repository}).\n\n`
-    : '';
+  const evidence = state.eligibility ? [
+    `the \`${state.eligibility.license}\` license`,
+    state.eligibility.publishedAt && `a latest-version publication date of ${state.eligibility.publishedAt}`,
+    state.eligibility.weeklyDownloads && `${state.eligibility.weeklyDownloads.count} downloads from ${state.eligibility.weeklyDownloads.start} to ${state.eligibility.weeklyDownloads.end}`,
+    `[public source](${state.eligibility.repository})`,
+  ].filter(Boolean).join(', ') : '';
+  const preflight = evidence ? `Preflight verified ${evidence}.\n\n` : '';
   const body = `## Summary\n\nAdds an OpenHarmony port recipe and installed-package functional tests for \`${state.port.upstream}@${state.port.version}\`.\n\n${preflight}${reportBody(state, env)}\n\n## Checklist\n\n- [x] Change is focused on a single topic with no unrelated edits\n- [x] Tests and documentation added or updated for behavior changes (if applicable)\n- [x] Author and license information left unchanged\n\n## PR Type\n\n- [x] New port\n\nThis PR was created by ohos-npm-ports-automation[bot].\n\n[View AI port workflow](${state.runUrl})`;
   const url = output('gh', [
     'pr', 'create', '--repo', state.repository, '--base', state.base,
