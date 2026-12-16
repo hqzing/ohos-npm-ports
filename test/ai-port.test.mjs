@@ -162,16 +162,16 @@ test('failure reporting works before the state file exists', async (t) => {
     GITHUB_RUN_ID: '42',
   });
   const text = readFileSync(summary, 'utf8');
-  assert.match(text, /AI 移植未完成/);
+  assert.match(text, /AI port incomplete/);
   assert.match(text, /Required Actions secret/);
   assert.match(text, /actions\/runs\/42/);
 });
 
 test('AI port prompt forbids trailing whitespace in generated patches', () => {
   const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function portWithAI'));
-  assert.match(prompt, /不得包含行尾空格/);
-  assert.match(prompt, /新增空白行必须只包含“\+”字符/);
-  assert.match(prompt, /不能写成“\+ ”（加号后带空格）/);
+  assert.match(prompt, /must be free of trailing whitespace/);
+  assert.match(prompt, /an added blank line must contain only "\+"/);
+  assert.match(prompt, /must not be written as "\+ " \(a plus sign followed by a space\)/);
   assert.match(prompt, /git diff --cached --check/);
 });
 
@@ -180,10 +180,22 @@ test('AI prompt and independent verification require real port checks', () => {
   const verify = script.slice(script.indexOf('function verify'), script.indexOf('function publish'));
   for (const command of ['lint', 'package', 'pack', 'test']) assert.match(prompt, new RegExp(`npm-ports ${command}`));
   assert.match(prompt, /\/report\/new-files\/\$\{state\.portDirectory\}/);
-  assert.match(prompt, /中文简述/);
-  assert.match(prompt, /最多 5 个要点/);
-  assert.doesNotMatch(prompt, /从二级标题开始/);
+  assert.match(prompt, /concise English summary/);
+  assert.match(prompt, /at most 5 bullet points/);
+  assert.match(prompt, /no headings/);
   assert.doesNotMatch(prompt, /cli\/npm-ports/);
   assert.match(verify, /npm-ports lint "\$1" && npm-ports package "\$1" && npm-ports pack "\$1" --no-build && npm-ports test "\$1" --no-build/);
   assert.doesNotMatch(script, /'pr', 'comment'/);
+});
+
+test('AI-generated PR content uses the English template', () => {
+  const publish = script.slice(script.indexOf('function publish'), script.indexOf('function finalize'));
+  assert.match(publish, /## Summary/);
+  assert.match(publish, /## Checklist/);
+  assert.match(publish, /## PR Type/);
+  assert.match(publish, /View AI port workflow/);
+  const template = readFileSync('.github/PULL_REQUEST_TEMPLATE.md', 'utf8');
+  assert.match(template, /## Summary/);
+  assert.match(template, /## Checklist/);
+  assert.match(template, /## PR Type/);
 });
