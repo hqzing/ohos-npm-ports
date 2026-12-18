@@ -1,0 +1,15 @@
+--- a/re2.js
++++ b/re2.js
+@@ -1,8 +1,10 @@
+ // @ts-self-types="./re2.d.ts"
+ 'use strict';
+
+-const RE2 = require('./build/Release/re2.node');
+-// const RE2 = require('./build/Debug/re2.node');
++// Resolve the addon by platform, architecture, and Node ABI. OpenHarmony uses
++// the binding compiled from source by this port; other platforms use verified
++// upstream prebuilds bundled under prebuilds/.
++const RE2 = require(`./prebuilds/${process.platform}-${process.arch}/re2-${process.versions.modules}.node`);
+
+ const setAliases = (object, dict) => {
+   for (let [name, alias] of Object.entries(dict)) {

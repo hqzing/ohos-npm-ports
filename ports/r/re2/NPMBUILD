@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+pkgname="re2"
+upstream="re2"
+version="1.27.2"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="30a3aab73eb4a09e10551adfdcbd8d7c386a31638087544e9950d58d1ee34ecd"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prebuild_platforms=(darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64)
+prebuild_abis=(127 137 147)
+
+resource "darwin_arm64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-127.br" \
+  "bedcddfa27371bbeb2cbd276f10faac75f1259ca6ccddef2c7ac5e1d03b6abad"
+resource "darwin_x64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-127.br" \
+  "5f1afd88f106ee2a3fda6243ddc074e469f66af981bb6226afeda708b0c13a59"
+resource "linux_arm64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-127.br" \
+  "459fdb410aab248fcc5c91f3658a4a1e51a43968a1848a5e5aaa42b2c2e32798"
+resource "linux_x64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-127.br" \
+  "004f8d508dc6faed3f74e08aa811ca50d34ae9a1ee1d8700ec095c9b7ba20eb7"
+resource "win32_arm64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-127.br" \
+  "a9e130ef027959618ec48b64e2aac050ee6f54405ab78693769f4cbd224ff839"
+resource "win32_x64_127" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-127.br" \
+  "f723d698a5d7dbabc0c235ad8095cc4caa18495ab7da94216199af234172e4cb"
+resource "darwin_arm64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-137.br" \
+  "91fe05e538e406b07e9a82c81d202c4c49106abb02c328a32eeca41ee72631dd"
+resource "darwin_x64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-137.br" \
+  "392cd4feee72e30980f65773b52d96e2636bd187443fea4617cfac927cea67ad"
+resource "linux_arm64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-137.br" \
+  "6cbc4452e7eaa10e515989a3968719b886de9c5fc0202beb1b3926061dc7ba02"
+resource "linux_x64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-137.br" \
+  "49149e03796494ab91942b8aa3ce2e6898dc8c007cb13a734ef0cb49888af089"
+resource "win32_arm64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-137.br" \
+  "a4bef7ba349a7e3fb17ac1906d971a4421aa3ec6334631ee2bd88f8a58e18098"
+resource "win32_x64_137" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-137.br" \
+  "0c2c398bbf851dd904b99567f9c68bb3fa8a27f1bad628e28ea5ad3be62fc96c"
+resource "darwin_arm64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-147.br" \
+  "43a284655c45144fc71df1e7c14d99b28e2f9f9e7515c91c0558cbcf3ebd32b5"
+resource "darwin_x64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-147.br" \
+  "b4285a8e699bc7b12e1005de108d3a4d75eff3e0d4ff897c2ed52d4534406158"
+resource "linux_arm64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-147.br" \
+  "2977bd8200414b59628a5fbbb47c43c1b9bae9314fd0245d5343a59530b13a9e"
+resource "linux_x64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-147.br" \
+  "c7b26cfbf0c00a061d37e3a2ae8b8940a5b938a994ffd57fc3ea3f080883bc79"
+resource "win32_arm64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-147.br" \
+  "39431cce0fc836f3f2583b6da160ac72afd53b815744a30c100e74813b3428da"
+resource "win32_x64_147" \
+  "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-147.br" \
+  "31542d186be1375ac5f892411ee88f5075d6045a3b534bd6e394e274719bcc42"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-loader-prebuilds.patch"
+  grep -q 'prebuilds/${process.platform}-${process.arch}/re2-${process.versions.modules}.node' re2.js
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+
+  # Node 26 headers require C++20 <source_location>, so use llvm@22 to match
+  # Node's libc++ ABI instead of the older ohos-sdk clang.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$(brew --prefix)/opt/lld@22/bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+
+  node_abi="$(node -p 'process.versions.modules')"
+  test -f build/Release/re2.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/re2.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/re2.node "prebuilds/openharmony-arm64/re2-${node_abi}.node"
+  chmod 0644 "prebuilds/openharmony-arm64/re2-${node_abi}.node"
+
+  # Bundle the verified upstream prebuilds for desktop Node 22/24/26 so the
+  # package keeps working cross-platform without install-time downloads.
+  for abi in "${prebuild_abis[@]}"; do
+    for platform in "${prebuild_platforms[@]}"; do
+      resource_name="${platform//-/_}_${abi}"
+      archive="$NPMBUILD_WORK_DIR/prebuilds/${platform}-${abi}.br"
+      fetch_resource "$resource_name" "$archive"
+      mkdir -p "prebuilds/${platform}"
+      node -e '
+        const { readFileSync, writeFileSync } = require("node:fs");
+        const { brotliDecompressSync } = require("node:zlib");
+        const { createHash } = require("node:crypto");
+        const [source, target, manifest, slot] = process.argv.slice(1);
+        const data = brotliDecompressSync(readFileSync(source));
+        const expected = JSON.parse(readFileSync(manifest, "utf8")).artifactHashes?.[slot];
+        const actual = "sha256:" + createHash("sha256").update(data).digest("hex");
+        if (!expected || actual !== expected) {
+          throw new Error(`re2 prebuild hash mismatch for ${slot}: ${actual}`);
+        }
+        writeFileSync(target, data);
+      ' "$archive" "prebuilds/${platform}/re2-${abi}.node" package.json "${platform}-${abi}"
+    done
+  done
+
+  manifest_set_files package.json 're2.js' 're2.d.ts' 'prebuilds' 'scripts/verify-build.js'
+  manifest_remove_script package.json install prepublishOnly
+  manifest_remove_dependency dependencies package.json install-artifact-from-github nan node-gyp
+
+  rm -rf build node_modules package-lock.json
+
+  node scripts/verify-build.js
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  node --check re2.js
+  node --check scripts/verify-build.js
+  grep -q 'prebuilds/${process.platform}-${process.arch}/re2-${process.versions.modules}.node' re2.js
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.deepEqual(pkg.files, ["re2.js", "re2.d.ts", "prebuilds", "scripts/verify-build.js"]);
+    assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not trigger install-time node-gyp rebuild");
+    assert.ok(!("install" in (pkg.scripts ?? {})), "install script must be removed");
+    assert.ok(!("prepublishOnly" in (pkg.scripts ?? {})), "prepublishOnly script must be removed");
+    for (const name of ["install-artifact-from-github", "nan", "node-gyp"]) {
+      assert.ok(!(name in (pkg.dependencies ?? {})), `unexpected build dependency: ${name}`);
+    }
+  '
+
+  node_abi="$(node -p 'process.versions.modules')"
+  test -f "prebuilds/openharmony-arm64/re2-${node_abi}.node"
+  for platform in "${prebuild_platforms[@]}"; do
+    for abi in "${prebuild_abis[@]}"; do
+      test -f "prebuilds/${platform}/re2-${abi}.node"
+    done
+  done
+
+  node scripts/verify-build.js
+  node -e '
+    const RE2 = require("./re2");
+    const match = new RE2("(?<word>\\w+)").exec("ohos");
+    if (!match || match.groups.word !== "ohos") throw new Error("re2 binding returned wrong result");
+  '
+}
