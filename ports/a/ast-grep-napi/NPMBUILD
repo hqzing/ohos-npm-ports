@@ -39,7 +39,6 @@ build() {
   grep -q '"@ast-grep/napi-linux-arm64-gnu": "'"${version}"'"' package.json
 
   cp "../ast-grep-napi.node" "ast-grep-napi.openharmony-arm64.node"
-  chmod +x "ast-grep-napi.openharmony-arm64.node"
 
   grep -q "process.platform === 'openharmony'" index.js
   grep -q "./ast-grep-napi.openharmony-arm64.node" index.js

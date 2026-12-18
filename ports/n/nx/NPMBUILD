@@ -70,7 +70,6 @@ build() {
   test -f target/release/libnx.so
   cp target/release/libnx.so nx.openharmony-arm64.node
   llvm-strip --strip-all nx.openharmony-arm64.node
-  chmod +x nx.openharmony-arm64.node
   cd "$NPMBUILD_WORK_DIR"
 
   # --- fetch the upstream npm tarball (metadata + carry-over assets + deps) ---

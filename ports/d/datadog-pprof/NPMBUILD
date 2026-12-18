@@ -59,7 +59,6 @@ build() {
 
   cd prebuilds/openharmony-arm64
   llvm-strip --strip-all "dd_pprof.node.abi${node_abi}.node"
-  chmod +x "dd_pprof.node.abi${node_abi}.node"
   cd ../..
 
   # Merge in the other 5 platforms' already-published prebuilt binaries so this

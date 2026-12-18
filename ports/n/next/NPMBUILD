@@ -73,7 +73,6 @@ package() {
   cd "$root_dir"
   llvm-strip --strip-all \
     next-swc-openharmony-arm64/next-swc.openharmony-arm64.node
-  chmod +x next-swc-openharmony-arm64/next-swc.openharmony-arm64.node
 
   cd "$root_dir/next-$version"
   patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"

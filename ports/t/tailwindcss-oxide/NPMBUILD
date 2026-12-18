@@ -65,7 +65,6 @@ build() {
   test -f "$node_file"
 
   llvm-strip --strip-all "$node_file"
-  chmod +x "$node_file"
 
   # --- verify package contents ---
 

@@ -53,7 +53,6 @@ JS
 
   test -f lightningcss.linux-arm64-ohos.node
   llvm-strip --strip-all lightningcss.linux-arm64-ohos.node
-  chmod +x lightningcss.linux-arm64-ohos.node
 
   extract_resource "npm" "$NPMBUILD_WORK_DIR/npm"
   node -e '

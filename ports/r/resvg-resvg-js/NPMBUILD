@@ -55,7 +55,6 @@ build() {
   cp target/release/libresvg_js.so resvgjs.linux-arm64-ohos.node
 
   llvm-strip --strip-all resvgjs.linux-arm64-ohos.node
-  chmod +x resvgjs.linux-arm64-ohos.node
 
   extract_resource "npm" "$NPMBUILD_WORK_DIR/npm"
   node -e '
