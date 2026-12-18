@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+pkgname="argon2"
+upstream="argon2"
+version="0.45.3"
+revision=1
+source="https://registry.npmjs.org/argon2/-/argon2-${version}.tgz"
+sha256="7db46c12e20b4f2e87a773b0fc02f570aa00fd6d05ae92d15e36851b57c56075"
+resource "upstream" \
+  "https://codeload.github.com/ranisalt/node-argon2/tar.gz/refs/tags/v${version}" \
+  "23b7ceb590747cec6b66f8cbc6059f06e0fb2e887344da868697130fa46bd932"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching source
+  # tag as a verified resource so build() can run it against the OHOS addon.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local resolved_path
+
+  cd "$source_dir"
+
+  # Upstream ships desktop prebuilds only. Build the N-API addon from the
+  # bundled Argon2 and C++ sources with the container's OHOS toolchain.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+
+  test -s build/Release/argon2.node
+  llvm-strip --strip-all build/Release/argon2.node
+
+  # node-gyp-build resolves prebuilds/<process.platform>-<process.arch>. Ship
+  # the source-built binding in the OpenHarmony slot with no libc tag so the
+  # loader selects it on OHOS while desktop prebuilds remain untouched.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/argon2.node prebuilds/openharmony-arm64/argon2.node
+  chmod 0644 prebuilds/openharmony-arm64/argon2.node
+
+  # Remove the local build tree so loader checks exercise the packaged prebuild.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/argon2.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  # Run the complete upstream test suite against the freshly built binding.
+  cp "$upstream_dir/test.cjs" test.cjs
+  node --test test.cjs
+  rm -f test.cjs
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local resolved_path
+
+  cd "$source_dir"
+
+  test -s prebuilds/openharmony-arm64/argon2.node
+  test ! -e build
+  test ! -e test.cjs
+
+  # Upstream desktop prebuilds must remain available for non-OHOS consumers.
+  for file in \
+    prebuilds/darwin-arm64/argon2.armv8.glibc.node \
+    prebuilds/freebsd-arm64/argon2.armv8.glibc.node \
+    prebuilds/freebsd-x64/argon2.glibc.node \
+    prebuilds/linux-arm/argon2.armv7.glibc.node \
+    prebuilds/linux-arm/argon2.armv7.musl.node \
+    prebuilds/linux-arm64/argon2.armv8.glibc.node \
+    prebuilds/linux-arm64/argon2.armv8.musl.node \
+    prebuilds/linux-x64/argon2.glibc.node \
+    prebuilds/linux-x64/argon2.musl.node \
+    prebuilds/win32-x64/argon2.glibc.node
+  do
+    test -s "$file"
+  done
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/argon2.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  node --check argon2.cjs
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'argon2.cjs');
+assert.equal(pkg.type, 'commonjs');
+for (const entry of ['argon2.cpp', 'argon2.d.cts', 'binding.gyp', 'prebuilds/**/*.node']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.equal(pkg.scripts?.install, 'cross-env ZERO_AR_DATE=1 node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency missing');
+assert.ok(pkg.dependencies?.['@phc/format'], '@phc/format dependency missing');
+
+(async () => {
+  const argon2 = require('./');
+  const salt = Buffer.alloc(16, 'salt');
+  const expected = '$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$rBWULD5jOGpQy32rLvGcmvQMVqIVNAmrCtekWvUA8bw';
+  const hash = await argon2.hash('password', { salt });
+  assert.equal(hash, expected);
+  assert.equal(await argon2.verify(hash, 'password'), true);
+  assert.equal(await argon2.verify(hash, 'wrong'), false);
+  const raw = await argon2.hash('password', { raw: true, salt, type: argon2.argon2i });
+  assert.equal(raw.toString('hex'), 'd42726a7b1026fe45be573e3a91c04b808c2b9f635c500ce2709c7ac1fa8ad9e');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
