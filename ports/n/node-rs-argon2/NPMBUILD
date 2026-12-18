@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+pkgname="node-rs-argon2"
+upstream="@node-rs/argon2"
+version="2.2.2"
+revision=1
+source="https://registry.npmjs.org/@node-rs/argon2/-/argon2-${version}.tgz"
+sha256="79cf5e485ba6e47c6b1d094984d867a5ae7f114327aa5be5fa6e82f14eee2a46"
+resource "upstream_source" \
+  "https://codeload.github.com/napi-rs/node-rs/tar.gz/refs/tags/@node-rs/argon2@${version}" \
+  "97dba560a7c07ddf1424742f0a3082b5f3ebe2661c7793dc41e29d7e73a03240"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="argon2.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball is the generated JS loader only; build the OpenHarmony
+  # native addon from the matching upstream release tag. The global allocator
+  # crate needs cmake to build mimalloc from its bundled C sources.
+  brew install -y cmake
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the pinned rustup
+  # toolchain file would otherwise select an unavailable toolchain.
+  rm -f rust-toolchain.toml
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # Native Rust build through cargo: napi-rs 3 generates the OpenHarmony loader
+  # branch upstream, so compile the cdylib directly instead of invoking
+  # @napi-rs/cli. Enable the parallel feature that upstream enables for native
+  # targets (the WASI build is the only one that omits it).
+  cargo build --locked --release -p node-rs_argon2 --features parallel -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/libnode_rs_argon2.so
+
+  cp target/release/libnode_rs_argon2.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream index.js already handles process.platform === 'openharmony' and
+  # requires ./argon2.openharmony-arm64.node before any optional platform
+  # package, so ship the binding directly in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./argon2.openharmony-arm64.node')" index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const argon2 = require(process.argv[2]);
+assert.equal(typeof argon2.hashSync, 'function');
+const hash = argon2.hashSync('build-smoke-password', {
+  memoryCost: 4096,
+  timeCost: 1,
+  parallelism: 1,
+});
+assert.match(hash, /^\$argon2id\$v=19\$m=4096,t=1,p=1\$/);
+assert.equal(argon2.verifySync(hash, 'build-smoke-password'), true);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check index.js
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = 'argon2.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(existsSync(join(root, binary)), 'OpenHarmony binding is missing');
+assert.ok(readFileSync(join(root, binary)).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@node-rs/argon2-') && range !== pkg.version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+  }
+}
+JS
+}
