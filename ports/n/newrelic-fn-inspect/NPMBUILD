@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+pkgname="newrelic-fn-inspect"
+upstream="@newrelic/fn-inspect"
+version="5.1.0"
+revision=1
+source="https://registry.npmjs.org/@newrelic/fn-inspect/-/fn-inspect-${version}.tgz"
+sha256="0659abf40517ae234f7d063773f051c27be4c70d626a1bdb905ccc4f18c62695"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream has no OpenHarmony prebuild. Build the Nan/V8 addon from source
+  # against the OHOS node headers and ship it under node-gyp-build's OpenHarmony
+  # prebuild slot so the upstream loader resolves it without a patch.
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+
+  # Node's V8 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang lacks. Use llvm@22, matching the libc++ ABI of the node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$(brew --prefix)/opt/lld@22/bin:$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+
+  test -s build/Release/fninspect.node
+  node_abi="$(node -p 'process.versions.modules')"
+  uv_abi="$(node -p 'process.versions.uv.split(".")[0]')"
+  prebuild_file="prebuilds/openharmony-arm64/@newrelic+fn-inspect.abi${node_abi}.uv${uv_abi}.armv8.glibc.node"
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/fninspect.node "$prebuild_file"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # node-gyp-build prefers build/Release over prebuilds/. Remove the local build
+  # tree so resolution checks reflect the layout that npm actually publishes.
+  rm -rf build
+
+  resolved_path="$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")"
+  [ "$resolved_path" = "$package_dir/$prebuild_file" ]
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f index.js
+  test -f index.d.ts
+  test -f src/addon.cc
+  node --check index.js
+
+  test -f "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test -s "$prebuild_file"
+  test ! -e build
+
+  # Preserve every upstream desktop prebuild for the other consumer platforms.
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-ia32 win32-x64; do
+    test -d "prebuilds/${platform}"
+    [ -n "$(find "prebuilds/${platform}" -maxdepth 1 -type f -name '*.node' -print -quit)" ]
+  done
+
+  # Confirm the OpenHarmony prebuild is a 64-bit little-endian AArch64 ELF.
+  node - "$prebuild_file" <<'JS'
+const fs = require('node:fs');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(process.argv[2], 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+if (!header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) {
+  throw new Error('OpenHarmony prebuild is not an ELF binary');
+}
+if (header[4] !== 2 || header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+  throw new Error('OpenHarmony prebuild is not a 64-bit little-endian AArch64 ELF');
+}
+JS
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.equal(pkg.main, "index.js");
+    assert.equal(pkg.types, "index.d.ts");
+    assert.ok(Array.isArray(pkg.files) && pkg.files.includes("prebuilds/"));
+    assert.equal(pkg.scripts && pkg.scripts.install, "node-gyp-build");
+    assert.ok(pkg.dependencies && pkg.dependencies["node-gyp-build"]);
+  '
+
+  # The upstream node-gyp-build resolver must select the OpenHarmony prebuild.
+  resolved_path="$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")"
+  [ "$resolved_path" = "$package_dir/$prebuild_file" ]
+
+  # Real installed-layout native loading and API smoke checks.
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fnInspect = require(process.argv[2]);
+assert.equal(typeof fnInspect.funcInfo, 'function');
+function sample(value) {
+  return value + 1;
+}
+const info = fnInspect.funcInfo(sample);
+assert.ok(info);
+assert.equal(info.file, '[stdin]');
+assert.equal(info.method, 'sample');
+assert.equal(info.type, 'Function');
+assert.equal(typeof info.lineNumber, 'number');
+assert.equal(typeof info.column, 'number');
+assert.equal(fnInspect.funcInfo(42), null);
+JS
+}
