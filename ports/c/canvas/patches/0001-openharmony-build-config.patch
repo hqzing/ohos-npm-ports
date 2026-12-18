@@ -1,0 +1,25 @@
+diff --git a/binding.gyp b/binding.gyp
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -22,2 +22,3 @@
+       'variables': {
++        'gif_root%': '<!(brew --prefix 2>/dev/null || echo /opt/homebrew)',
+         'with_jpeg%': '<!(node ./util/has_lib.js jpeg)',
+@@ -190,6 +191,6 @@
+               'include_dirs': [
+-                '/opt/homebrew/include'
++                '<(gif_root)/include'
+               ],
+               'libraries': [
+-                '-L/opt/homebrew/lib',
++                '-L<(gif_root)/lib',
+                 '-lgif'
+diff --git a/util/has_lib.js b/util/has_lib.js
+--- a/util/has_lib.js
++++ b/util/has_lib.js
+@@ -15,3 +15,4 @@
+   '/usr/lib/arm-linux-gnueabi',
+-  '/usr/lib/aarch64-linux-gnu'
++  '/usr/lib/aarch64-linux-gnu',
++  process.env.HOMEBREW_PREFIX ? process.env.HOMEBREW_PREFIX + '/lib' : '/opt/homebrew/lib'
+ ]

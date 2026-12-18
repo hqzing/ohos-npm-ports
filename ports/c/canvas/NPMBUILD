@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+pkgname="canvas"
+upstream="canvas"
+version="3.2.5"
+revision=1
+dist_tag="latest"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+source="https://registry.npmjs.org/canvas/-/canvas-${version}.tgz"
+sha256="94c12c0c42c1c776cc175caa7628c67d5437abfd4ee2982506cf9d47e10d20ab"
+resource "darwin_arm64" \
+  "https://github.com/Automattic/node-canvas/releases/download/v${version}/canvas-v${version}-napi-v7-darwin-arm64.tar.gz" \
+  "a3337562eff16f2118083ccdbec44a9f846807def921e6b3c353142c75a1549e"
+resource "darwin_x64" \
+  "https://github.com/Automattic/node-canvas/releases/download/v${version}/canvas-v${version}-napi-v7-darwin-x64.tar.gz" \
+  "cb7858104479fa86af03596d9817f5b7ce968967e6d127600573268c4e3f723e"
+resource "linux_arm64" \
+  "https://github.com/Automattic/node-canvas/releases/download/v${version}/canvas-v${version}-napi-v7-linux-arm64.tar.gz" \
+  "f9f5ef709b9d2675e9f734a3418bb88e8f7b23732c2b7ca9635fccee043faf14"
+resource "linux_x64" \
+  "https://github.com/Automattic/node-canvas/releases/download/v${version}/canvas-v${version}-napi-v7-linux-x64.tar.gz" \
+  "044a8d64e2cfb983380492b5dfa1b4fbfc9fd71545d84f4d76bc49869fd48667"
+resource "win32_x64" \
+  "https://github.com/Automattic/node-canvas/releases/download/v${version}/canvas-v${version}-napi-v7-win32-x64.tar.gz" \
+  "7d14935a02152783a81aa4467ad942111215759b039e4cb639adedf92063f5d7"
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Cairo, Pango, JPEG, GIF and librsvg ship as OHOS arm64 bottles in Harmonybrew.
+  brew install -y cairo pango jpeg-turbo giflib librsvg patchelf
+  # Node v8 headers require C++20 <source_location>; the default OHOS SDK clang
+  # predates it. Use llvm@22, matching the libc++ ABI node itself was built with.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+
+  extract_source "$package_dir"
+
+  # Keep upstream's desktop prebuilds so the package remains usable outside OHOS.
+  extract_resource "darwin_arm64" "$package_dir/prebuilds/darwin-arm64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "darwin_x64" "$package_dir/prebuilds/darwin-x64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "linux_arm64" "$package_dir/prebuilds/linux-arm64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "linux_x64" "$package_dir/prebuilds/linux-x64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-x64" --strip-components=2 --wildcards 'build/Release/*'
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin native_dir file
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build-config.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  manifest_remove_script package.json install
+  manifest_remove_dependency dependencies package.json prebuild-install
+  manifest_add_files package.json prebuilds
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    pkg.gypfile = false;
+    pkg.files = (pkg.files ?? []).filter((file) => file !== "binding.gyp");
+    fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+  '
+
+  grep -q 'prebuilds' lib/bindings.js
+  grep -q 'process.env.HOMEBREW_PREFIX' util/has_lib.js
+
+  export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  npx --yes node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -f build/Release/canvas.node
+
+  # Ship the OpenHarmony binding with its runtime libraries (regular files, no
+  # absolute Harmonybrew paths) so consumers do not need a matching brew prefix.
+  native_dir="prebuilds/openharmony-arm64"
+  mkdir -p "$native_dir"
+  cp build/Release/canvas.node "$native_dir/canvas.node"
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" "$native_dir/canvas.node" "$native_dir" "$brew_prefix"
+  for file in "$native_dir/canvas.node" "$native_dir"/*.so*; do
+    llvm-strip --strip-all "$file"
+    patchelf --set-rpath '$ORIGIN' "$file"
+    chmod 0644 "$file"
+  done
+  rm -rf build
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+  cd "$package_dir"
+
+  node --check lib/bindings.js
+  node --check index.js
+  grep -q 'prebuilds' lib/bindings.js
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64 openharmony-arm64; do
+    test -f "prebuilds/$platform/canvas.node"
+  done
+  test -f prebuilds/openharmony-arm64/libcairo.so.2
+  test -f prebuilds/openharmony-arm64/libpangocairo-1.0.so.0
+  test -f prebuilds/openharmony-arm64/libjpeg.so.8
+  test -f prebuilds/openharmony-arm64/libgif.so.7
+  test -f prebuilds/openharmony-arm64/librsvg-2.so.2
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node -e '
+    const pkg = require("./package.json");
+    if (pkg.scripts && pkg.scripts.install) throw new Error("install script must be removed");
+    if (pkg.dependencies && pkg.dependencies["prebuild-install"]) throw new Error("prebuild-install dependency must be removed");
+    if (!Array.isArray(pkg.files) || !pkg.files.includes("prebuilds")) throw new Error("prebuilds must be published");
+    if (pkg.files.includes("binding.gyp")) throw new Error("binding.gyp must not be published");
+    if (pkg.gypfile !== false) throw new Error("gypfile must be false to disable the implicit node-gyp rebuild");
+  '
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+  node -e '
+    const bindings = require("./lib/bindings");
+    if (typeof bindings.Canvas !== "function") throw new Error("Canvas binding missing");
+    if (typeof bindings.Image !== "function") throw new Error("Image binding missing");
+    for (const name of ["cairoVersion", "jpegVersion", "gifVersion", "rsvgVersion", "pangoVersion", "freetypeVersion"]) {
+      if (typeof bindings[name] !== "string" || bindings[name].length === 0) throw new Error(`missing ${name}`);
+    }
+  '
+}
