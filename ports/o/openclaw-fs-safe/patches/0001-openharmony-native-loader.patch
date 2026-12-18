@@ -1,0 +1,21 @@
+diff --git a/dist/native.js b/dist/native.js
+--- a/dist/native.js
++++ b/dist/native.js
+@@ -193,6 +193,8 @@
+         return "android-arm64";
+     if (platform === "freebsd" && (arch === "x64" || arch === "arm64"))
+         return `freebsd-${arch}`;
++    if (platform === "openharmony" && arch === "arm64")
++        return "openharmony-arm64";
+     if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
+         return `linux-${arch}-${musl ? "musl" : "gnu"}`;
+     }
+@@ -205,6 +207,8 @@
+     return selectedTarget;
+ }
+ function nativePackageForTarget(target) {
++    if (target === "openharmony-arm64")
++        return "@ohos-npm-ports/openclaw-fs-safe-openharmony-arm64";
+     return `@openclaw/fs-safe-${target}`;
+ }
+ function loadBundledBinding() {

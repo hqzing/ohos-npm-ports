@@ -1,0 +1,263 @@
+diff --git a/dist/copy-link.js b/dist/copy-link.js
+--- a/dist/copy-link.js
++++ b/dist/copy-link.js
+@@ -111,7 +111,7 @@
+             }
+             catch (error) {
+                 const unavailable = noReplaceUnavailable(error, "link copy publication", true);
+-                if (!unavailable || isFsSafeNativeRequired() || (process.platform !== "linux" && process.platform !== "android"))
++                if (!unavailable || isFsSafeNativeRequired() || (process.platform !== "linux" && process.platform !== "android" && process.platform !== "openharmony"))
+                     throw error;
+                 // Linux link(2) links the symlink inode itself, never its target.
+                 assertStage();
+diff --git a/dist/copy.js b/dist/copy.js
+--- a/dist/copy.js
++++ b/dist/copy.js
+@@ -123,7 +123,7 @@
+             await copyOwnedTree(original, target, {
+                 signal: options.signal,
+                 concurrency: options.concurrency ?? (process.platform === "win32" ? 4 : 1),
+-                copyFileContents: process.platform === "win32" || process.platform === "linux" || process.platform === "android"
++                copyFileContents: process.platform === "win32" || process.platform === "linux" || process.platform === "android" || process.platform === "openharmony"
+                     ? native?.copyFileContents
+                     : undefined,
+             });
+diff --git a/dist/directory-mode-node.js b/dist/directory-mode-node.js
+--- a/dist/directory-mode-node.js
++++ b/dist/directory-mode-node.js
+@@ -118,7 +118,7 @@
+     if (process.platform === "darwin")
+         return { flags: 0x40000000, proc: false };
+     // Linux x86-64/aarch64 UAPI O_PATH = 010000000. Not a usable fchmod fd.
+-    if (process.platform === "linux" || process.platform === "android")
++    if (process.platform === "linux" || process.platform === "android" || process.platform === "openharmony")
+         return { flags: 0x200000, proc: true };
+     return undefined;
+ }
+diff --git a/dist/entry-publication.js b/dist/entry-publication.js
+--- a/dist/entry-publication.js
++++ b/dist/entry-publication.js
+@@ -171,8 +171,8 @@
+ export function retainEntryForPublication(options) {
+     const closes = [];
+     try {
+-        if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "android" && process.platform !== "win32") {
+-            throw new FsSafeError("unsupported-platform", "entry publication requires macOS, Linux or Windows");
++        if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "android" && process.platform !== "win32" && process.platform !== "openharmony") {
++            throw new FsSafeError("unsupported-platform", "entry publication requires macOS, Linux, OpenHarmony or Windows");
+         }
+         const native = requireNativeBinding();
+         const assertion = options.assertBeforeMutation;
+diff --git a/dist/file-write-lease.js b/dist/file-write-lease.js
+--- a/dist/file-write-lease.js
++++ b/dist/file-write-lease.js
+@@ -2,8 +2,8 @@
+ import { requireNativeBinding } from "./native.js";
+ /** Linux kernel write lease. The caller retains the open fd and SIGIO handling. */
+ export function tryAcquireWriteLease(fd) {
+-    if (process.platform !== "linux") {
+-        throw new FsSafeError("unsupported-platform", "File write leases require Linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony") {
++        throw new FsSafeError("unsupported-platform", "File write leases require Linux or OpenHarmony");
+     }
+     if (!Number.isInteger(fd) || fd < 0 || fd > 0x7fffffff) {
+         throw new FsSafeError("invalid-path", "Expected an open file descriptor");
+diff --git a/dist/native-move-fallback.js b/dist/native-move-fallback.js
+--- a/dist/native-move-fallback.js
++++ b/dist/native-move-fallback.js
+@@ -44,7 +44,7 @@
+             }
+         }
+     }
+-    if (!allowFallback || (process.platform !== "linux" && process.platform !== "android") || !binding.moveNoReplaceFallback || !expected)
++    if (!allowFallback || (process.platform !== "linux" && process.platform !== "android" && process.platform !== "openharmony") || !binding.moveNoReplaceFallback || !expected)
+         throw unavailable;
+     try {
+         binding.moveNoReplaceFallback(...paths, expected.dev, expected.ino);
+diff --git a/dist/native-staged-file.js b/dist/native-staged-file.js
+--- a/dist/native-staged-file.js
++++ b/dist/native-staged-file.js
+@@ -524,8 +524,8 @@
+ export const createNativeStage = NativeStagedFile.create;
+ export const writeNativeStage = NativeStagedFile.write;
+ export async function stageFileInDirectory(options) {
+-    if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin") {
+-        throw new FsSafeError("unsupported-platform", "retained-directory staging requires Linux, Android or macOS");
++    if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin" && process.platform !== "openharmony") {
++        throw new FsSafeError("unsupported-platform", "retained-directory staging requires Linux, Android, macOS or OpenHarmony");
+     }
+     const binding = requireNativeBinding();
+     assertNativeStaging(binding);
+diff --git a/dist/native-staged-symlink.js b/dist/native-staged-symlink.js
+--- a/dist/native-staged-symlink.js
++++ b/dist/native-staged-symlink.js
+@@ -228,8 +228,8 @@
+  * its no-follow descriptor. Admission never creates, adopts by target, or unlinks.
+  */
+ export async function retainSymlinkInDirectory(options) {
+-    if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin") {
+-        throw new FsSafeError("unsupported-platform", "retained symlinks require Linux, Android or macOS");
++    if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin" && process.platform !== "openharmony") {
++        throw new FsSafeError("unsupported-platform", "retained symlinks require Linux, Android, macOS or OpenHarmony");
+     }
+     const native = requireNativeBinding();
+     if ([
+diff --git a/dist/opened-realpath.js b/dist/opened-realpath.js
+--- a/dist/opened-realpath.js
++++ b/dist/opened-realpath.js
+@@ -21,7 +21,7 @@
+ export async function resolveOpenedFileRealPathForFd(fd, handleStat, ioPath) {
+     const statOptions = typeof handleStat.dev === "bigint" || typeof handleStat.ino === "bigint"
+         ? { bigint: true } : undefined;
+-    const fdCandidates = process.platform === "linux" || process.platform === "android"
++    const fdCandidates = process.platform === "linux" || process.platform === "android" || process.platform === "openharmony"
+         ? [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]
+         : [];
+     for (const fdPath of fdCandidates) {
+diff --git a/dist/pinned-write-staged.js b/dist/pinned-write-staged.js
+--- a/dist/pinned-write-staged.js
++++ b/dist/pinned-write-staged.js
+@@ -130,7 +130,7 @@
+         // Keep unreadable modes supported where Node has no read-free file open.
+         const canHandoff = process.platform !== "win32" &&
+             ((params.mode & 0o400) !== 0 ||
+-                ((process.platform === "linux" || process.platform === "android") && (process.arch === "x64" || process.arch === "arm64")));
++                ((process.platform === "linux" || process.platform === "android" || process.platform === "openharmony") && (process.arch === "x64" || process.arch === "arm64")));
+         if (shouldPrepareDrvfsRecovery(params.allowDrvfsRenameRecovery)) {
+             recoveryParent = retainDrvfsParent(parentPath, parentGuard.stat.dev);
+             if (recoveryParent)
+diff --git a/dist/pipe.js b/dist/pipe.js
+--- a/dist/pipe.js
++++ b/dist/pipe.js
+@@ -4,8 +4,8 @@
+ import { requireNativeBinding } from "./native.js";
+ /** Creates a POSIX anonymous pipe with two native-owned, close-on-exec ends. */
+ export function createPipe() {
+-    if (!["linux", "darwin", "freebsd"].includes(process.platform)) {
+-        throw new FsSafeError("unsupported-platform", "anonymous pipes require Linux, Darwin, or FreeBSD");
++    if (!["linux", "darwin", "freebsd", "openharmony"].includes(process.platform)) {
++        throw new FsSafeError("unsupported-platform", "anonymous pipes require Linux, OpenHarmony, Darwin, or FreeBSD");
+     }
+     const native = requireNativeBinding();
+     if (!native.createPipe) {
+diff --git a/dist/private-temp-workspace.js b/dist/private-temp-workspace.js
+--- a/dist/private-temp-workspace.js
++++ b/dist/private-temp-workspace.js
+@@ -42,7 +42,7 @@
+     return `${childPrefix}${suffix}`;
+ }
+ function canCreateTempWorkspaceWithRequestedMode(dirMode) {
+-    return (process.platform === "linux" || process.platform === "android" || process.platform === "darwin") && dirMode !== 0o700 &&
++    return (process.platform === "linux" || process.platform === "android" || process.platform === "darwin" || process.platform === "openharmony") && dirMode !== 0o700 &&
+         (dirMode & 0o700) === 0o700 && (dirMode & 0o7000) === 0 && (dirMode & 0o022) === 0;
+ }
+ function createTempWorkspaceWithRequestedModeSync(childPrefix, dirMode, prepareChildCreation) {
+diff --git a/dist/publication-handle.js b/dist/publication-handle.js
+--- a/dist/publication-handle.js
++++ b/dist/publication-handle.js
+@@ -11,7 +11,7 @@
+         // Restrictive final modes must not be widened just to inspect publication.
+         if (!hasErrorCode(error, "EACCES") || (process.arch !== "x64" && process.arch !== "arm64"))
+             throw error;
+-        const metadataFlag = process.platform === "linux" || process.platform === "android" ? 0x200000 : undefined; // O_PATH
++        const metadataFlag = process.platform === "linux" || process.platform === "android" || process.platform === "openharmony" ? 0x200000 : undefined; // O_PATH
+         if (metadataFlag === undefined)
+             throw error;
+         return fs.open(targetPath, metadataFlag | fsSync.constants.O_NOFOLLOW);
+diff --git a/dist/publish-file.js b/dist/publish-file.js
+--- a/dist/publish-file.js
++++ b/dist/publish-file.js
+@@ -290,7 +290,7 @@
+                 ], sourceExactIdentity, false, "file publication");
+             }
+             catch (error) {
+-                if (isNoReplaceUnavailable(error) && getFsSafeNativeConfig().mode === "auto" && (process.platform === "linux" || process.platform === "android")) {
++                if (isNoReplaceUnavailable(error) && getFsSafeNativeConfig().mode === "auto" && (process.platform === "linux" || process.platform === "android" || process.platform === "openharmony")) {
+                     renamedTarget = await publishRenameFallback({
+                         binding, source, sourcePath, targetPath, identity: sourceExactIdentity, failure,
+                         sourceParent: { fd: sourceNativeParent.handle.fd, basename: sourceNativeParent.basename },
+diff --git a/dist/root-move-noreplace.js b/dist/root-move-noreplace.js
+--- a/dist/root-move-noreplace.js
++++ b/dist/root-move-noreplace.js
+@@ -139,7 +139,7 @@
+                 assertSyncDirectoryGuard(admission.guard);
+         }
+         // Linux auto fallback needs an exact source even without an authority callback.
+-        const sourceStat = overwrite || params.assertBeforeMutation || ((process.platform === "linux" || process.platform === "android") && !params.requireNative)
++        const sourceStat = overwrite || params.assertBeforeMutation || ((process.platform === "linux" || process.platform === "android" || process.platform === "openharmony") && !params.requireNative)
+             ? inspectFileIdentitySync(() => admitMoveSourceStat(fsSync.lstatSync(admittedSourcePath, { bigint: true })), paths.expectedSourceIdentity)
+             : undefined;
+         if (!sourceStat)
+diff --git a/dist/sidecar-lock-filesystem.js b/dist/sidecar-lock-filesystem.js
+--- a/dist/sidecar-lock-filesystem.js
++++ b/dist/sidecar-lock-filesystem.js
+@@ -6,10 +6,10 @@
+ export function sidecarParentDefersUnlink(target, dev, native) {
+     const observe = getFsSafeTestHooks()?.sidecarPublicationFilesystemType;
+     if (!observe) {
+-        if (process.platform !== "linux" && process.platform !== "darwin")
++        if (process.platform !== "linux" && process.platform !== "openharmony" && process.platform !== "darwin")
+             return false;
+         // Linux NFS uses anonymous devices (major zero), never block devices.
+-        if (process.platform === "linux" && (((dev >> 8n) & 0xfffn) !== 0n || ((dev >> 32n) & 0xfffff000n) !== 0n))
++        if ((process.platform === "linux" || process.platform === "openharmony") && (((dev >> 8n) & 0xfffn) !== 0n || ((dev >> 32n) & 0xfffff000n) !== 0n))
+             return false;
+         if (nonNfsDevices.has(dev))
+             return false;
+@@ -17,7 +17,7 @@
+     try {
+         const nfs = observe ? observe(path.dirname(target)) === 0x6969n
+             : native?.binding.isNfsFilesystem ? native.binding.isNfsFilesystem(native.fd)
+-                : process.platform === "linux" ? fs.statfsSync(path.dirname(target), { bigint: true }).type === 0x6969n
++                : (process.platform === "linux" || process.platform === "openharmony") ? fs.statfsSync(path.dirname(target), { bigint: true }).type === 0x6969n
+                     : undefined;
+         // Do not cache failures or infer a portable Darwin filesystem type number.
+         if (nfs === false && !observe)
+diff --git a/dist/temp-workspace-child-admission.js b/dist/temp-workspace-child-admission.js
+--- a/dist/temp-workspace-child-admission.js
++++ b/dist/temp-workspace-child-admission.js
+@@ -5,7 +5,7 @@
+ import { fileIdentityMismatchError, inspectFileIdentitySync } from "./strict-file-identity.js";
+ import { classifyTempWorkspaceOwner, hasTrustedAndroidTempAncestorGroup, warnUnmappedTempWorkspaceAncestor } from "./temp-workspace-ownership.js";
+ import { privateTempDirectoryFix, tempDirectoryMode } from "./temp-directory-diagnostics.js";
+-export const TEMP_WORKSPACE_NUMERIC_IDENTITY_REPLAY = process.platform === "linux" || process.platform === "android" || process.platform === "darwin";
++export const TEMP_WORKSPACE_NUMERIC_IDENTITY_REPLAY = process.platform === "linux" || process.platform === "android" || process.platform === "darwin" || process.platform === "openharmony";
+ export function projectTempWorkspaceNumericIdentity(identity) {
+     const dev = Number(identity.dev);
+     const ino = Number(identity.ino);
+diff --git a/dist/temp-workspace-descriptor.js b/dist/temp-workspace-descriptor.js
+--- a/dist/temp-workspace-descriptor.js
++++ b/dist/temp-workspace-descriptor.js
+@@ -134,7 +134,7 @@
+     }
+     static adoptCreated(dir, fd, searchOnly) {
+         return TempWorkspaceRetainedChild.#adoptCreated(dir, {
+-            fd, access: searchOnly ? "search" : "read", proc: searchOnly && (process.platform === "linux" || process.platform === "android"),
++            fd, access: searchOnly ? "search" : "read", proc: searchOnly && (process.platform === "linux" || process.platform === "android" || process.platform === "openharmony"),
+         });
+     }
+     static #adoptCreated(dir, descriptor) {
+diff --git a/dist/temp-workspace-ownership.js b/dist/temp-workspace-ownership.js
+--- a/dist/temp-workspace-ownership.js
++++ b/dist/temp-workspace-ownership.js
+@@ -30,7 +30,7 @@
+         return "root";
+     if (process.platform === "android" && (stat.uid === 1000 || stat.uid === 1000n))
+         return "android-system";
+-    if (process.platform !== "linux")
++    if (process.platform !== "linux" && process.platform !== "openharmony")
+         return "foreign";
+     try {
+         const overflowUid = unmappedId("uid");
+diff --git a/dist/watch-native.js b/dist/watch-native.js
+--- a/dist/watch-native.js
++++ b/dist/watch-native.js
+@@ -7,7 +7,7 @@
+         return;
+     const binding = getNativeBinding("watchRegister", "watchAdd", "watchUnregister", ...(process.platform === "darwin" ? ["watchConfigure", "watchEntries"] : []));
+     // Bun TSFN teardown remains unqualified; guarded native scans remain usable.
+-    if (binding && !process.versions.bun && !process.versions.deno && ["linux", "darwin", "win32"].includes(process.platform))
++    if (binding && !process.versions.bun && !process.versions.deno && ["linux", "darwin", "win32", "openharmony"].includes(process.platform))
+         return binding;
+     if (mode === "events" || getFsSafeNativeConfig().mode === "require") {
+         throw new FsSafeError("helper-unavailable", "native watch events are unavailable", { details: { operation: "watch" } });
