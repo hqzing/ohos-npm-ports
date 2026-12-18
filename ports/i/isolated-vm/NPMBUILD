@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+pkgname="isolated-vm"
+upstream="isolated-vm"
+version="7.0.3"
+revision=1
+source="https://registry.npmjs.org/isolated-vm/-/isolated-vm-${version}.tgz"
+sha256="f41d62af22e053302360f28db79f259f8d73e68d15c815921a617b88fdba2ed7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # OHOS SDK clang 15 toolchain lacks. Install llvm@22 to match the libc++ ABI
+  # Node itself is built with; it conflicts with ohos-sdk, so unlink first.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+}
+
+build() {
+  local llvm_bin node_abi prebuild resolved_path
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # node-gyp is not an upstream dependency; install the build tool and the
+  # runtime node-gyp-build loader without running upstream lifecycle scripts.
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock --omit=dev node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$(brew --prefix)/opt/lld@22/bin:$PATH"
+  node-gyp rebuild --release --jobs=max --nodedir="$(brew --prefix)"
+  test -s build/Release/isolated_vm.node
+
+  # node-gyp-build resolves prebuilds/<process.platform>-<arch>/; on
+  # OpenHarmony that is openharmony-arm64 and the filename carries the ABI.
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild="prebuilds/openharmony-arm64/isolated-vm.abi${node_abi}.node"
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/isolated_vm.node "$prebuild"
+  chmod 0644 "$prebuild"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild"
+
+  # Remove local build output so the loader check and tests exercise the
+  # packaged prebuilds layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+  resolved_path="$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")"
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/isolated-vm.abi"${node_abi}".node) ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+}
+
+package() {
+  local node_abi resolved_path
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  node_abi="$(node -p 'process.versions.modules')"
+
+  test -s "prebuilds/openharmony-arm64/isolated-vm.abi${node_abi}.node"
+  test ! -e build
+  test -s isolated-vm.js
+  test -s isolated-vm.d.ts
+
+  # Upstream desktop prebuilds must remain available for non-OHOS consumers.
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-x64; do
+    if ! compgen -G "prebuilds/${platform}/isolated-vm.abi*.node" >/dev/null; then
+      echo "missing upstream prebuilds for ${platform}" >&2
+      exit 1
+    fi
+  done
+
+  node --check isolated-vm.js
+  grep -q "require('node-gyp-build')(__dirname).ivm" isolated-vm.js
+
+  # Verify the OpenHarmony prebuild is an AArch64 ELF, the loader selects it,
+  # and the installed entry point actually runs an isolated script.
+  node -e '
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const pkg = require("./package.json");
+    assert.equal(pkg.main, "isolated-vm.js");
+    assert.equal(typeof pkg.dependencies?.["node-gyp-build"], "string");
+    const resolved = require("./node_modules/node-gyp-build").resolve(".");
+    const expected = path.join(
+      process.cwd(),
+      "prebuilds",
+      "openharmony-arm64",
+      `isolated-vm.abi${process.versions.modules}.node`,
+    );
+    assert.equal(path.resolve(resolved), expected);
+    const header = Buffer.alloc(20);
+    const fd = fs.openSync(expected, "r");
+    try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+    assert.equal(header[0], 0x7f);
+    assert.equal(header[1], 0x45);
+    assert.equal(header[2], 0x4c);
+    assert.equal(header[3], 0x46);
+    assert.equal(header[5], 1);
+    assert.equal(header.readUInt16LE(18), 183);
+    const ivm = require("./");
+    const isolate = new ivm.Isolate({ memoryLimit: 32 });
+    try {
+      const context = isolate.createContextSync();
+      assert.equal(context.evalSync("6 * 7"), 42);
+    } finally {
+      isolate.dispose();
+    }
+  '
+}
