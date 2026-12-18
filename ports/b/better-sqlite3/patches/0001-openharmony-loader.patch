@@ -1,0 +1,30 @@
+diff --git a/lib/binding.js b/lib/binding.js
+index e9ba7d4..7d9e5c3 100644
+--- a/lib/binding.js
++++ b/lib/binding.js
+@@ -5,3 +5,3 @@
+-const PREBUILD_PLATFORMS = ['linux', 'darwin', 'win32'];
++const PREBUILD_PLATFORMS = ['linux', 'darwin', 'win32', 'openharmony'];
+ const PREBUILD_ARCHS = ['x64', 'arm64'];
+ let DEFAULT_ADDON;
+diff --git a/lib/openharmony-arm64.js b/lib/openharmony-arm64.js
+new file mode 100644
+index 0000000..c70a9e4
+--- /dev/null
++++ b/lib/openharmony-arm64.js
+@@ -0,0 +1,3 @@
++'use strict';
++module.exports = require('./database')(() => require('../prebuilds/openharmony-arm64.node'), false);
++module.exports.SqliteError = require('./sqlite-error');
+diff --git a/package.json b/package.json
+index 4e0e2e8..f0a3a87 100644
+--- a/package.json
++++ b/package.json
+@@ -19,6 +19,7 @@
+     "./darwin-arm64": "./lib/darwin-arm64.js",
+     "./win32-x64": "./lib/win32-x64.js",
+     "./win32-arm64": "./lib/win32-arm64.js",
++    "./openharmony-arm64": "./lib/openharmony-arm64.js",
+     "./package.json": "./package.json"
+   },
+   "files": [
