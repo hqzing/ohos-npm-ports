@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+pkgname="msgpackr-extract"
+upstream="msgpackr-extract"
+version="3.0.7"
+revision=1
+source="https://registry.npmjs.org/msgpackr-extract/-/msgpackr-extract-${version}.tgz"
+sha256="708ef67533a312610b4448cba75758ec9043d101f8f4cc799ceddcfbf949f922"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Build the addon from source for OpenHarmony with the container's OHOS
+  # toolchain. node-gyp is not an upstream dependency, so install it without
+  # running package scripts.
+  npm install --ignore-scripts --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+
+  # Keep the addon pure N-API (no V8 API) so the binary stays ABI-stable
+  # across Node/OpenHarmony runtime upgrades, matching upstream's napi builds.
+  ENABLE_V8_FUNCTIONS=false node-gyp rebuild --jobs=max
+  test -s build/Release/extract.node
+
+  # Upstream's node-gyp-build-optional-packages loader checks
+  # build/Release, then prebuilds/<platform>-<arch>, then platform packages.
+  # Ship the OpenHarmony N-API binary in that prebuilds slot so OHOS resolves
+  # it without patching index.js. Other platforms use upstream binaries through
+  # aliases that match the normalized main package name.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/extract.node prebuilds/openharmony-arm64/node.napi.glibc.node
+  chmod 0644 prebuilds/openharmony-arm64/node.napi.glibc.node
+
+  # Remove the local build directory so loader checks reflect the published
+  # prebuilds layout rather than node-gyp's temporary build/Release fast path.
+  rm -rf build
+
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/node.napi.glibc.node'
+  for platform in darwin-arm64 darwin-x64 linux-arm linux-arm64 linux-x64 win32-x64; do
+    manifest_remove_dependency optionalDependencies package.json "@msgpackr-extract/msgpackr-extract-${platform}"
+    manifest_set_dependency optionalDependencies package.json "@ohos-npm-ports/msgpackr-extract-${platform}" "npm:@msgpackr-extract/msgpackr-extract-${platform}@${version}"
+  done
+  node --check index.js
+
+  # The loader must resolve the OpenHarmony prebuild from this source tree.
+  resolved_path=$(node -e "console.log(require('node-gyp-build-optional-packages').resolve('.'))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/node.napi.glibc.node) ;;
+  *)
+    echo "node-gyp-build-optional-packages resolved to unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -s prebuilds/openharmony-arm64/node.napi.glibc.node
+  node --check index.js
+
+  # Published files must include the OpenHarmony prebuild and alias every
+  # upstream desktop platform package into the normalized scope.
+  node -e '
+  const pkg = require("./package.json");
+  if (!pkg.files.includes("prebuilds/openharmony-arm64/node.napi.glibc.node")) {
+    throw new Error("OpenHarmony prebuild is missing from package files");
+  }
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm", "linux-arm64", "linux-x64", "win32-x64"];
+  const optional = pkg.optionalDependencies ?? {};
+  if (Object.keys(optional).length !== platforms.length) {
+    throw new Error("unexpected optionalDependencies: " + Object.keys(optional).join(","));
+  }
+  for (const platform of platforms) {
+    const name = `@ohos-npm-ports/msgpackr-extract-${platform}`;
+    const expected = `npm:@msgpackr-extract/msgpackr-extract-${platform}@${process.argv[1]}`;
+    if (optional[name] !== expected) {
+      throw new Error(`optionalDependencies["${name}"] drifted: ${optional[name]}`);
+    }
+  }
+  ' "${version}"
+
+  # Loader resolution and real native loading through the installed entry point.
+  resolved_path=$(node -e "console.log(require('node-gyp-build-optional-packages').resolve('.'))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/node.napi.glibc.node) ;;
+  *)
+    echo "node-gyp-build-optional-packages resolved to unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+  node -e '
+  const assert = require("node:assert/strict");
+  const { extractStrings } = require("./index.js");
+  if (typeof extractStrings !== "function") throw new Error("missing extractStrings export");
+  const bytes = Buffer.from([0xa3, 0x61, 0x62, 0x63]);
+  assert.equal(extractStrings(0, bytes.length, new Uint8Array(bytes).buffer), "abc");
+  '
+}
