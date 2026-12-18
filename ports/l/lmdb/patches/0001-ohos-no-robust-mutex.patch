@@ -1,0 +1,19 @@
+--- a/dependencies/lmdb/libraries/liblmdb/mdb.c
++++ b/dependencies/lmdb/libraries/liblmdb/mdb.c
+@@ -323,6 +323,16 @@
+  * also Robust, but some systems don't support them
+  * either.)
+  */
++/*
++ * OpenHarmony's pthread.h defines PTHREAD_MUTEX_ROBUST but does not declare
++ * pthread_mutexattr_setrobust() or pthread_mutex_consistent(), so LMDB must
++ * not enable robust mutex support on that platform.
++ */
++#if defined(__OHOS__)
++# undef MDB_USE_ROBUST
++# define MDB_USE_ROBUST 0
++#endif
++
+ #ifndef MDB_USE_ROBUST
+ /* Android currently lacks Robust Mutex support. So does glibc < 2.4. */
+ # if defined(MDB_USE_POSIX_MUTEX) && (defined(__ANDROID__) || \

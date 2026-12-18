@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+pkgname="lmdb"
+upstream="lmdb"
+version="3.5.12"
+revision=1
+source="https://registry.npmjs.org/lmdb/-/lmdb-${version}.tgz"
+sha256="4b1d7dfd0a609fb3b5af232aecd0eae426336f7208444d992018d2eb1ac5c60e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  # Build the lmdb native addon from the bundled sources for OpenHarmony.
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # OpenHarmony's pthread.h defines PTHREAD_MUTEX_ROBUST but omits the
+  # pthread_mutexattr_setrobust/pthread_mutex_consistent implementation, so
+  # LMDB must compile without robust mutex support on this platform.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-ohos-no-robust-mutex.patch"
+  grep -q '^#if defined(__OHOS__)$' dependencies/lmdb/libraries/liblmdb/mdb.c
+  grep -q '^# define MDB_USE_ROBUST 0$' dependencies/lmdb/libraries/liblmdb/mdb.c
+
+  # Upstream's N-API prebuilds disable the direct V8 fast-API bindings; the
+  # bundled v8-fast-api-calls.h targets an older V8 ABI than OHOS Node 26.
+  export ENABLE_V8_FUNCTIONS=false
+
+  npm install --ignore-scripts --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:${PATH}"
+  node-gyp rebuild --jobs=max
+
+  test -f build/Release/lmdb.node
+  llvm-strip --strip-all build/Release/lmdb.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/lmdb.node prebuilds/openharmony-arm64/node.napi.node
+  chmod 0644 prebuilds/openharmony-arm64/node.napi.node
+  rm -rf build
+
+  # node-gyp-build-optional-packages resolves prebuilds/<platform>-<arch>
+  # before platform packages, so ship the OHOS binding inside the main package.
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/node.napi.node'
+
+  # Normalize publishes the main package as @ohos-npm-ports/lmdb, which makes
+  # node-gyp-build-optional-packages derive platform package names under that
+  # scope. Keep the upstream platform binaries available through npm aliases.
+  for platform in darwin-arm64 darwin-x64 linux-arm linux-arm64 linux-x64 win32-arm64 win32-x64; do
+    manifest_remove_dependency optionalDependencies package.json "@lmdb/lmdb-${platform}"
+    manifest_set_dependency optionalDependencies package.json "@ohos-npm-ports/lmdb-${platform}" "npm:@lmdb/lmdb-${platform}@${version}"
+  done
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -f prebuilds/openharmony-arm64/node.napi.node
+  test ! -d build
+
+  node --check native.js
+  node --check node-index.js
+  node --check dist/index.cjs
+
+  grep -q '"prebuilds/openharmony-arm64/node.napi.node"' package.json
+
+  # Verify the published loader resolves the shipped OHOS prebuild and that
+  # the native addon actually dlopens with the expected API surface.
+  PREBUILDS_ONLY=1 node - <<'NODE'
+const assert = require('node:assert/strict');
+const load = require('node-gyp-build-optional-packages');
+const addon = load(process.cwd());
+assert.equal(typeof addon.Env, 'function');
+assert.equal(typeof addon.Txn, 'function');
+assert.equal(typeof addon.Dbi, 'function');
+assert.equal(typeof addon.Cursor, 'function');
+assert.match(addon.version.versionString, /^LMDB /);
+NODE
+
+  # Verify all upstream platform aliases follow the scoped platform naming
+  # expected by node-gyp-build-optional-packages after normalization.
+  node -e '
+  const pkg = require("./package.json");
+  const version = process.argv[1];
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
+  const optional = pkg.optionalDependencies ?? {};
+  if (Object.keys(optional).length !== platforms.length) {
+    console.error(`unexpected optionalDependencies: ${Object.keys(optional).join(",")}`);
+    process.exit(1);
+  }
+  for (const platform of platforms) {
+    const name = `@ohos-npm-ports/lmdb-${platform}`;
+    const expected = `npm:@lmdb/lmdb-${platform}@${version}`;
+    if (optional[name] !== expected) {
+      console.error(`${name} = ${optional[name]}, expected ${expected}`);
+      process.exit(1);
+    }
+  }
+  if (pkg.scripts?.install !== "node-gyp-build-optional-packages") {
+    console.error("install script must select the native prebuild");
+    process.exit(1);
+  }
+  ' "${version}"
+}
