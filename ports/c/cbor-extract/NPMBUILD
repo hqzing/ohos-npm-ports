@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+pkgname="cbor-extract"
+upstream="cbor-extract"
+version="2.2.3"
+revision=1
+source="https://registry.npmjs.org/cbor-extract/-/cbor-extract-${version}.tgz"
+sha256="14d607030f21fb6dbbc89c94fb0feec807f74d9b6d4a22c22e1a2077c9539448"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+
+  cd "$package_dir"
+
+  # Build the addon from source for OpenHarmony with the container's OHOS
+  # toolchain. Keep it pure N-API, matching upstream's N-API prebuilds, so the
+  # binary stays ABI-stable across Node/OpenHarmony runtime upgrades.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  ENABLE_V8_FUNCTIONS=false node-gyp rebuild --jobs=max
+  test -s build/Release/extract.node
+
+  # Upstream's node-gyp-build-optional-packages loader resolves
+  # prebuilds/<platform>-<arch> before platform packages. Ship the OpenHarmony
+  # N-API binary in that slot so the loader finds it without patching index.js.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/extract.node prebuilds/openharmony-arm64/node.napi.glibc.node
+  chmod 0644 prebuilds/openharmony-arm64/node.napi.glibc.node
+
+  # Remove the local build directory so loader checks exercise the published
+  # prebuild layout instead of node-gyp's build/Release fast path.
+  rm -rf build
+
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/node.napi.glibc.node'
+
+  # Normalize publishes the main package as @ohos-npm-ports/cbor-extract, so
+  # node-gyp-build-optional-packages derives platform package names under that
+  # scope. Keep upstream desktop binaries resolvable through npm aliases.
+  for platform in darwin-arm64 darwin-x64 linux-arm linux-arm64 linux-x64 win32-x64; do
+    manifest_remove_dependency optionalDependencies package.json "@cbor-extract/cbor-extract-${platform}"
+    manifest_set_dependency optionalDependencies package.json "@ohos-npm-ports/cbor-extract-${platform}" "npm:@cbor-extract/cbor-extract-${platform}@${version}"
+  done
+
+  node --check index.js
+  grep -q "require('node-gyp-build-optional-packages')(__dirname)" index.js
+
+  # The loader must select the OpenHarmony prebuild and the addon must load.
+  PREBUILDS_ONLY=1 node -e '
+  const assert = require("node:assert/strict");
+  const path = require("node:path");
+  const load = require("node-gyp-build-optional-packages");
+  const resolved = load.path(process.cwd());
+  if (!resolved || path.relative(process.cwd(), resolved) !== path.join("prebuilds", "openharmony-arm64", "node.napi.glibc.node")) {
+    throw new Error("loader resolved unexpected prebuild: " + resolved);
+  }
+  const addon = load(process.cwd());
+  assert.equal(typeof addon.extractStrings, "function");
+  assert.match(Function.prototype.toString.call(addon.extractStrings), /\[native code\]/);
+  const source = Buffer.concat([Buffer.from([0x63]), Buffer.from("abc")]);
+  assert.equal(addon.extractStrings(1, source.length, 3, source), "abc");
+  '
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/node.napi.glibc.node
+  test ! -d build
+  node --check index.js
+  grep -q "require('node-gyp-build-optional-packages')(__dirname)" index.js
+
+  # Verify the published layout, manifest aliases, and AArch64 ELF format.
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const pkg = require("./package.json");
+  assert.equal(pkg.main, "./index.js");
+  if (!Array.isArray(pkg.files) || !pkg.files.includes("prebuilds/openharmony-arm64/node.napi.glibc.node")) {
+    throw new Error("OpenHarmony prebuild is missing from package files");
+  }
+  if (pkg.scripts?.install !== "node-gyp-build-optional-packages") {
+    throw new Error("install script must remain node-gyp-build-optional-packages");
+  }
+  if (!pkg.dependencies?.["node-gyp-build-optional-packages"]) {
+    throw new Error("node-gyp-build-optional-packages dependency is missing");
+  }
+  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm", "linux-arm64", "linux-x64", "win32-x64"];
+  const optional = pkg.optionalDependencies ?? {};
+  if (Object.keys(optional).length !== platforms.length) {
+    throw new Error("unexpected optionalDependencies: " + Object.keys(optional).join(","));
+  }
+  for (const platform of platforms) {
+    const name = `@ohos-npm-ports/cbor-extract-${platform}`;
+    const expected = `npm:@cbor-extract/cbor-extract-${platform}@${process.argv[1]}`;
+    assert.equal(optional[name], expected, `optionalDependencies["${name}"] drifted: ${optional[name]}`);
+  }
+  const addonFile = "prebuilds/openharmony-arm64/node.napi.glibc.node";
+  const stat = fs.lstatSync(addonFile);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony prebuild must be a regular file");
+  assert.equal(stat.mode & 0o111, 0, "the native addon must not be executable");
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(addonFile, "r");
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, "OpenHarmony prebuild must be a 64-bit ELF");
+  assert.equal(header[5], 1, "OpenHarmony prebuild must be little-endian");
+  assert.equal(header.readUInt16LE(18), 183, "OpenHarmony prebuild must target AArch64");
+  ' "${version}"
+
+  # Loader resolution and real native loading through the installed entry point.
+  PREBUILDS_ONLY=1 node -e '
+  const assert = require("node:assert/strict");
+  const path = require("node:path");
+  const load = require("node-gyp-build-optional-packages");
+  const resolved = load.path(process.cwd());
+  assert.equal(path.relative(process.cwd(), resolved), path.join("prebuilds", "openharmony-arm64", "node.napi.glibc.node"));
+  const addon = require("./");
+  assert.equal(typeof addon.extractStrings, "function");
+  assert.match(Function.prototype.toString.call(addon.extractStrings), /\[native code\]/);
+  const source = Buffer.concat([Buffer.from([0x63]), Buffer.from("abc")]);
+  assert.equal(addon.extractStrings(1, source.length, 3, source), "abc");
+  '
+}
