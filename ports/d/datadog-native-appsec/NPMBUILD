@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+pkgname="datadog-native-appsec"
+upstream="@datadog/native-appsec"
+version="12.0.2"
+revision=1
+dist_tag="latest"
+
+source="https://registry.npmjs.org/@datadog/native-appsec/-/native-appsec-12.0.2.tgz"
+sha256="8dc621ea5e1a88df84e6c5c982acd4991fef8f6f52933e586d26fbe1ed016346"
+libddwaf_version="2.2.1"
+bump_libddwaf_version="libddwaf_version"
+resource "upstream_source" \
+  "https://github.com/DataDog/dd-native-appsec-js/archive/refs/tags/v${version}.tar.gz" \
+  "74f7e716571d974342e3a996fc792baa9d346c61656feeab698f9dcfaec71017"
+resource "libddwaf_source" \
+  "https://github.com/DataDog/libddwaf/archive/refs/tags/${libddwaf_version}.tar.gz" \
+  "1c2dfd1b9d19bae061dda5a869d7aaaa0209f3f355dc17fd7f723fe5a4e07432"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+libddwaf_source_dir="$build_dir/libddwaf-source"
+libddwaf_build_dir="$build_dir/libddwaf-build"
+
+prepare() {
+  # libddwaf requires C++20 headers that the SDK's clang 15 lacks; use the
+  # same llvm@22 toolchain as the node runtime. llvm@22 conflicts with
+  # ohos-sdk's unversioned clang symlinks, so unlink ohos-sdk first.
+  brew unlink ohos-sdk || true
+  brew install -y cmake llvm@22 lld@22
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "libddwaf_source" "$libddwaf_source_dir"
+}
+
+build() {
+  local llvm_bin lld_bin
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  lld_bin="$(brew --prefix)/opt/lld@22/bin"
+  export PATH="$llvm_bin:$lld_bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+
+  node -e '
+const assert = require("node:assert/strict");
+const pkg = require(process.argv[1]);
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.libddwaf_version, process.argv[3]);
+' "$source_dir/package.json" "$version" "$libddwaf_version"
+
+  # Build libddwaf from source for aarch64-unknown-linux-ohos instead of
+  # reusing any prebuilt library from another platform.
+  cmake -S "$libddwaf_source_dir" -B "$libddwaf_build_dir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$llvm_bin/clang" \
+    -DCMAKE_CXX_COMPILER="$llvm_bin/clang++" \
+    -DGIT_COMMIT=0000000000000000000000000000000000000000 \
+    -DLIBDDWAF_BUILD_SHARED=ON \
+    -DLIBDDWAF_BUILD_STATIC=OFF \
+    -DLIBDDWAF_TESTING=OFF
+  cmake --build "$libddwaf_build_dir" --parallel "${JOBS:-4}"
+  test -s "$libddwaf_build_dir/libddwaf.so"
+
+  # Upstream scripts/lib.js only knows linux/darwin/win32. PLATFORM=linux
+  # selects its linux-aarch64 include/library layout for this OpenHarmony
+  # build; the compiler itself still targets aarch64-unknown-linux-ohos.
+  mkdir -p \
+    "$source_dir/libddwaf/libddwaf-${libddwaf_version}-linux-aarch64/include" \
+    "$source_dir/libddwaf/libddwaf-${libddwaf_version}-linux-aarch64/lib"
+  cp "$libddwaf_source_dir/include/ddwaf.h" \
+    "$source_dir/libddwaf/libddwaf-${libddwaf_version}-linux-aarch64/include/ddwaf.h"
+  cp "$libddwaf_build_dir/libddwaf.so" \
+    "$source_dir/libddwaf/libddwaf-${libddwaf_version}-linux-aarch64/lib/libddwaf.so"
+
+  cd "$source_dir"
+  export PLATFORM=linux
+  npm install --ignore-scripts --no-audit --no-fund --no-save node-gyp
+  "$source_dir/node_modules/.bin/node-gyp" rebuild \
+    --jobs="${JOBS:-4}" --nodedir="$(brew --prefix)"
+  node scripts/postrebuild
+  test -s build/Release/appsec.node
+  test -s build/Release/libddwaf.so
+
+  # Run the upstream native binding suite against the source-built addon.
+  npm test
+
+  mkdir -p "$package_dir/prebuilds/openharmony-arm64"
+  cp build/Release/appsec.node "$package_dir/prebuilds/openharmony-arm64/node-napi.node"
+  cp "$libddwaf_build_dir/libddwaf.so" "$package_dir/prebuilds/openharmony-arm64/libddwaf.so"
+}
+
+package() {
+  cd "$package_dir"
+
+  # The OpenHarmony prebuild and its co-located libddwaf.so must exist, while
+  # upstream's other platform prebuilds remain untouched.
+  test -s prebuilds/openharmony-arm64/node-napi.node
+  test -s prebuilds/openharmony-arm64/libddwaf.so
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linuxglibc-arm64 linuxglibc-x64 \
+    linuxmusl-arm64 linuxmusl-x64 \
+    win32-x64; do
+    test -s "prebuilds/${platform}/node-napi.node"
+  done
+
+  node --check index.js
+  node -e '
+const assert = require("node:assert/strict");
+const pkg = require("./package.json");
+assert.equal(pkg.gypfile, false);
+assert.ok(pkg.files.includes("prebuilds/**/*"));
+for (const name of ["preinstall", "install", "postinstall"]) {
+  assert.equal(pkg.scripts?.[name], undefined);
+}
+'
+
+  # node-gyp-build must select the OpenHarmony prebuild from this layout.
+  node -e '
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const resolve = require(process.argv[1]);
+const resolved = resolve.path(process.argv[2]);
+assert.equal(
+  path.relative(process.argv[2], resolved).split(path.sep).join("/"),
+  "prebuilds/openharmony-arm64/node-napi.node"
+);
+' "$source_dir/node_modules/node-gyp-build" "$package_dir"
+}
