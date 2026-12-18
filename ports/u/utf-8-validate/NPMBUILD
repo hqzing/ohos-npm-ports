@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+pkgname="utf-8-validate"
+upstream="utf-8-validate"
+version="6.1.0"
+revision=1
+source="https://registry.npmjs.org/utf-8-validate/-/utf-8-validate-6.1.0.tgz"
+sha256="e1789c0348467209d361358d49b555788c11bf6f4bb448285f9b4731f16c56dc"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # The upstream package ships prebuilds for desktop platforms and uses
+  # node-gyp-build, which resolves prebuilds/<process.platform>-<arch>/.
+  # On OpenHarmony that lookup expects prebuilds/openharmony-arm64, so build
+  # the N-API addon from source for the container's OHOS/arm64 target.
+  npm install --ignore-scripts --no-audit --no-fund
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+
+  test -f build/Release/validation.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/validation.node prebuilds/openharmony-arm64/utf-8-validate.node
+
+  # node-gyp-build prefers build/Release over prebuilds/. Remove the local
+  # build tree so the checks below exercise the layout that npm publishes.
+  rm -rf build
+
+  resolved_path=$(node -p "require('./node_modules/node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/utf-8-validate.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  node -e '
+  const validate = require("./");
+  if (typeof validate !== "function") throw new Error("export is not a function");
+  if (!/\[native code\]/.test(Function.prototype.toString.call(validate))) {
+    throw new Error("fallback implementation loaded instead of the native addon");
+  }
+  if (!validate(Buffer.from("OpenHarmony"))) throw new Error("valid UTF-8 rejected");
+  if (validate(Buffer.from([0xed, 0xa0, 0x80]))) throw new Error("surrogate accepted");
+'
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -f prebuilds/openharmony-arm64/utf-8-validate.node
+  test -s prebuilds/openharmony-arm64/utf-8-validate.node
+  test ! -e build
+
+  # Upstream desktop prebuilds must remain available for non-OHOS consumers.
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-ia32 win32-x64; do
+    test -f "prebuilds/${platform}/utf-8-validate.node"
+  done
+
+  node -e '
+  const pkg = require("./package.json");
+  if (pkg.main !== "index.js") throw new Error("main must remain index.js");
+  if (!Array.isArray(pkg.files) || !pkg.files.includes("prebuilds/")) {
+    throw new Error("prebuilds/ must be included in the published files");
+  }
+  if (!pkg.scripts || pkg.scripts.install !== "node-gyp-build") {
+    throw new Error("install script must remain node-gyp-build");
+  }
+  if (!pkg.dependencies || !pkg.dependencies["node-gyp-build"]) {
+    throw new Error("node-gyp-build dependency is missing");
+  }
+'
+
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  test -f fallback.js
+  node --check index.js
+  node --check fallback.js
+
+  node -e '
+  const validate = require("./");
+  const native = require("./prebuilds/openharmony-arm64/utf-8-validate.node");
+  if (validate !== native) throw new Error("loader did not select the OpenHarmony prebuild");
+  if (!validate(Buffer.from("OpenHarmony"))) throw new Error("valid UTF-8 rejected");
+  if (validate(Buffer.from([0xc0, 0xaf]))) throw new Error("overlong UTF-8 accepted");
+'
+}
