@@ -9,6 +9,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { registryConfig } from './consumer-registry.mjs';
+import { normalizeReportForComparison } from './consumer-test-runner.mjs';
 import { testSpec, closure } from './consumer-test.mjs';
 import { installedPackage } from './installed-package.mjs';
 
@@ -293,7 +294,7 @@ try {
       group(`${label} / ${mode}: port tests`);
       const reports = await portTests(project, testSpecs, mode, entry.portDir);
       endGroup();
-      results.push(Object.fromEntries(Object.entries(reports).map(([key, report]) => [key, report.result])));
+      results.push(Object.fromEntries(Object.entries(reports).map(([key, report]) => [key, normalizeReportForComparison(report.result)])));
     }
     if (results.length === 2) assert.deepEqual(results[0], results[1], `Override results differ from upstream: ${label}`);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `PASS ${label} / ${entry.project} on ${process.platform}/${process.arch}\n`);
