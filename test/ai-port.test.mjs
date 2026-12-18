@@ -185,6 +185,8 @@ test('AI port prompt forbids trailing whitespace in generated patches', () => {
   assert.match(prompt, /must be free of trailing whitespace/);
   assert.match(prompt, /an added blank line must contain only "\+"/);
   assert.match(prompt, /must not be written as "\+ " \(a plus sign followed by a space\)/);
+  assert.match(prompt, /Do not introduce blank lines at the end of any file/);
+  assert.match(prompt, /final hunk must end with its last content line/);
   assert.match(prompt, /git diff --cached --check/);
 });
 
