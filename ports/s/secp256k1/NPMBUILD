@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+pkgname="secp256k1"
+upstream="secp256k1"
+version="5.0.2"
+revision=1
+source="https://registry.npmjs.org/secp256k1/-/secp256k1-5.0.2.tgz"
+sha256="06b47f284331838bffc67512d38b35230fc22d1b84798ecf5e00a2a4d18e88a0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # The upstream package ships prebuilds only for desktop platforms. On
+  # OpenHarmony (process.platform=openharmony, arch=arm64) node-gyp-build
+  # would otherwise try to compile during install or fall back to elliptic.js.
+  # Build the N-API addon from the bundled libsecp256k1 sources with the
+  # container's OpenHarmony toolchain and publish it in the loader's prebuild
+  # layout so installed consumers load the native implementation directly.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+
+  test -s build/Release/addon.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/addon.node prebuilds/openharmony-arm64/secp256k1.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/secp256k1.node
+  chmod 0644 prebuilds/openharmony-arm64/secp256k1.node
+
+  # node-gyp-build prefers build/Release over prebuilds/. Remove the local build
+  # tree so checks below exercise the layout that is actually published.
+  rm -rf build
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -s prebuilds/openharmony-arm64/secp256k1.node
+  test ! -L prebuilds/openharmony-arm64/secp256k1.node
+  test ! -e build
+
+  # Keep the upstream desktop prebuilds for baseline consumers on other hosts.
+  for prebuild in \
+    prebuilds/darwin-arm64/secp256k1.node \
+    prebuilds/linux-x64/secp256k1.glibc.node \
+    prebuilds/linux-x64/secp256k1.musl.node \
+    prebuilds/win32-x64/secp256k1.node; do
+    test -s "$prebuild"
+  done
+
+  node --check index.js
+  node --check bindings.js
+  node --check elliptic.js
+  node --check lib/index.js
+  node --check lib/elliptic.js
+  node --check lib/uint8array.js
+
+  # Confirm the OpenHarmony prebuild is a 64-bit AArch64 ELF shared object.
+  node -e '
+  const fs = require("node:fs");
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync("prebuilds/openharmony-arm64/secp256k1.node", "r");
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+    throw new Error("OpenHarmony prebuild is not ELF");
+  }
+  if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+    throw new Error("OpenHarmony prebuild is not a 64-bit AArch64 ELF");
+  }
+  '
+
+  node -e '
+  const pkg = require("./package.json");
+  if (pkg.main !== "./index.js") throw new Error("main must remain ./index.js");
+  if (pkg.gypfile !== true) throw new Error("gypfile must remain true for source fallback builds");
+  if (!pkg.scripts || pkg.scripts.install !== "node-gyp-build || exit 0") {
+    throw new Error("install script must remain the upstream node-gyp-build hook");
+  }
+  for (const dependency of ["elliptic", "node-addon-api", "node-gyp-build"]) {
+    if (!pkg.dependencies || !pkg.dependencies[dependency]) {
+      throw new Error(`missing runtime dependency: ${dependency}`);
+    }
+  }
+  '
+
+  # The installed loader must resolve the OpenHarmony prebuild from this tree.
+  resolved_path=$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/secp256k1.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  # Verify index.js selects native bindings and the addon exposes the API.
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const secp256k1 = require("./");
+const bindings = require("./bindings");
+const prebuild = require("./prebuilds/openharmony-arm64/secp256k1.node");
+const loader = require("./node_modules/node-gyp-build");
+assert.equal(
+  path.resolve(loader.resolve(".")),
+  path.resolve("prebuilds/openharmony-arm64/secp256k1.node"),
+);
+assert.equal(loader("."), prebuild, "loader must load the packaged OpenHarmony prebuild");
+assert.equal(typeof prebuild.Secp256k1, "function");
+assert.equal(secp256k1, bindings, "index.js fell back to elliptic.js instead of native bindings");
+const key = Buffer.alloc(32);
+key[31] = 1;
+const message = Buffer.alloc(32, 7);
+const publicKey = secp256k1.publicKeyCreate(key);
+assert.equal(
+  Buffer.from(publicKey).toString("hex"),
+  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+);
+const { signature } = secp256k1.ecdsaSign(message, key);
+assert.equal(secp256k1.ecdsaVerify(signature, message, publicKey), true);
+NODE
+
+  rm -rf node_modules
+}
