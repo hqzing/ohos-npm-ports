@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+pkgname="reflink-reflink"
+upstream="@reflink/reflink"
+version="0.1.20"
+revision=1
+source="https://registry.npmjs.org/@reflink/reflink/-/reflink-${version}.tgz"
+sha256="4af567157fec23f9270117596b806b73ba8a7457eb03b4981f1687d70e254391"
+resource "upstream" \
+  "https://codeload.github.com/pnpm/reflink/tar.gz/refs/tags/v${version}" \
+  "0e21d41aa2ec67de47709f8815d1df21a5b5861150ec44d850631b6eb532ff37"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+  cd "$source_dir"
+  # This container's rustc host triple is already aarch64-unknown-linux-ohos,
+  # so cargo builds the N-API cdylib directly for OpenHarmony. Upstream's
+  # rust-toolchain pins an old toolchain that is not installed here.
+  rm -f rust-toolchain
+  cargo build --release --locked
+  test -s target/release/libreflink.so
+
+  cd "$package_dir"
+  # Upstream's generated N-API loader has no openharmony branch. Teach it to
+  # load the bundled openharmony-arm64 binding while desktop platforms keep
+  # using the upstream platform packages.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "case 'openharmony':" binding.js
+  grep -q "reflink.openharmony-arm64.node" binding.js
+  node --check binding.js
+
+  cp "$source_dir/target/release/libreflink.so" reflink.openharmony-arm64.node
+  llvm-strip --strip-all reflink.openharmony-arm64.node
+  chmod 0644 reflink.openharmony-arm64.node
+  test -s reflink.openharmony-arm64.node
+
+  manifest_add_files package.json 'reflink.openharmony-arm64.node'
+  # Avoid exposing the upstream pnpm packageManager pin to OpenHarmony users;
+  # this package ships a prebuilt native binding and runs no package scripts.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -s reflink.openharmony-arm64.node
+  node --check index.js
+  node --check binding.js
+
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  if (pkg.main !== "index.js") throw new Error("main must remain index.js");
+  if (!Array.isArray(pkg.files) || !pkg.files.includes("reflink.openharmony-arm64.node")) {
+    throw new Error("OpenHarmony native binding is missing from package files");
+  }
+  if ("packageManager" in pkg) {
+    throw new Error("packageManager must be removed from the published manifest");
+  }
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync("reflink.openharmony-arm64.node", "r");
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+    throw new Error("OpenHarmony binding is not ELF");
+  }
+  if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+    throw new Error("OpenHarmony binding is not a 64-bit AArch64 ELF");
+  }
+  '
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const binding = require("./binding.js");
+assert.equal(typeof binding.reflinkFileSync, "function");
+assert.equal(typeof binding.reflinkFile, "function");
+const { reflinkFileSync } = require("./index.js");
+assert.equal(typeof reflinkFileSync, "function");
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reflink-build-"));
+try {
+  const missing = path.join(dir, "missing");
+  const dest = path.join(dir, "dest");
+  assert.throws(() => reflinkFileSync(missing, dest), (error) => {
+    assert.equal(error.code, "ENOENT");
+    assert.equal(error.errno, os.constants.errno.ENOENT);
+    return true;
+  });
+  assert.equal(fs.existsSync(dest), false);
+} finally {
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+NODE
+}
