@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+pkgname="takumi-rs-core"
+upstream="@takumi-rs/core"
+version="2.23.2"
+revision=1
+source="https://registry.npmjs.org/@takumi-rs/core/-/core-${version}.tgz"
+sha256="687568f8ff168ef5bbb437998b2f868852f481a7ac8a920793a98b569785c832"
+resource "source_tag" \
+  "https://codeload.github.com/kane50613/takumi/tar.gz/refs/tags/takumi@${version}" \
+  "72126d568a5d85c6e6ce16b594112246e40dc6ffb53c20bd7cc1a4f14d3e466f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  # napi-rs turns Rust panics into catchable JavaScript errors, which requires
+  # unwinding even though the upstream workspace release profile aborts.
+  export CARGO_PROFILE_RELEASE_PANIC=unwind
+  cargo build --locked --release -p takumi-napi -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -f target/release/libtakumi_napi.so
+  # The upstream loader already has an OpenHarmony branch that first probes the
+  # package-local core.openharmony-arm64.node before optional platform packages.
+  grep -q 'core.openharmony-arm64.node' "$package_dir/dist/export.mjs"
+  grep -q 'core.openharmony-arm64.node' "$package_dir/dist/export.cjs"
+}
+
+package() {
+  cd "$package_dir"
+  cp "$source_dir/target/release/libtakumi_napi.so" core.openharmony-arm64.node
+  llvm-strip --strip-all core.openharmony-arm64.node
+
+  manifest_add_files package.json 'core.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly
+
+  # Local registry publishing in CI cannot generate npm provenance.
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig && pkg.publishConfig.provenance) {
+  pkg.publishConfig.provenance = false;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+
+  node --check dist/export.cjs
+  node --check dist/export.mjs
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const loader = fs.readFileSync('dist/export.mjs', 'utf8');
+assert.ok(pkg.files.includes('core.openharmony-arm64.node'));
+assert.ok(fs.statSync('core.openharmony-arm64.node').size > 0);
+assert.equal(pkg.dependencies['@takumi-rs/helpers'], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@takumi-rs/core-')) assert.equal(range, version, name);
+}
+assert.match(loader, /process\.platform === "openharmony"/);
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+assert.notEqual(pkg.publishConfig?.provenance, true);
+JS
+}
