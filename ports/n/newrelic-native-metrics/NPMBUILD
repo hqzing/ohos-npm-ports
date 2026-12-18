@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+pkgname="newrelic-native-metrics"
+upstream="@newrelic/native-metrics"
+version="13.1.0"
+revision=1
+source="https://registry.npmjs.org/@newrelic/native-metrics/-/native-metrics-${version}.tgz"
+sha256="dba8446690c54276dd0680d271fa018a9a8228ca99ffb7e6d708090d1ca247fe"
+resource "upstream" \
+  "https://codeload.github.com/newrelic/node-native-metrics/tar.gz/refs/tags/v${version}" \
+  "d8b80dd961ee977d85b0089cbec66487250a620923d96ffed6ebcffed8eecdeb"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local brew_prefix llvm_bin node_abi prebuild_prefix prebuild_name
+
+  # Node 26's V8 headers require C++20 <source_location>, which the default
+  # ohos-sdk clang 15 lacks. Use llvm@22, matching the libc++ ABI of the
+  # container's OpenHarmony Node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+  # Husky hooks are irrelevant to a published port package.
+  manifest_remove_script package.json prepare
+
+  # Install runtime dependencies plus node-gyp without running lifecycle hooks.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$NPMBUILD_WORK_DIR/tools"
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$(pwd)/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/native_metrics.node
+
+  # node-gyp-build resolves prebuilds/<platform>-<arch>/<name>.abi<abi>...node.
+  # Build the OpenHarmony arm64 addon and stage it with prebuildify-compatible
+  # tags, keeping every upstream desktop prebuild intact.
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild_prefix="$(node -p 'require("./package.json").name.replaceAll("/", "+")')"
+  prebuild_name="${prebuild_prefix}.abi${node_abi}.uv1.armv8.glibc.node"
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/native_metrics.node "prebuilds/openharmony-arm64/${prebuild_name}"
+  "$llvm_bin/llvm-strip" --strip-all "prebuilds/openharmony-arm64/${prebuild_name}"
+  chmod 0644 "prebuilds/openharmony-arm64/${prebuild_name}"
+
+  # Remove local build outputs so all subsequent checks exercise the published
+  # prebuild layout selected by node-gyp-build.
+  rm -rf build
+
+  grep -qF "require('node-gyp-build')(__dirname)" index.js
+  test -s "prebuilds/openharmony-arm64/${prebuild_name}"
+
+  # Run the upstream unit suite against the packaged OpenHarmony prebuild.
+  test -f "$upstream_dir/tests/unit/gc-metrics.test.js"
+  test -f "$upstream_dir/tests/unit/loop-metrics.test.js"
+  mkdir -p tests/unit
+  cp "$upstream_dir/tests/unit/gc-metrics.test.js" "$upstream_dir/tests/unit/loop-metrics.test.js" tests/unit/
+  node --expose-gc --test tests/unit/*.test.js
+  rm -rf tests
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi prebuild_prefix prebuild_name prebuild_path resolved_path abi
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild_prefix="$(node -p 'require("./package.json").name.replaceAll("/", "+")')"
+  prebuild_name="${prebuild_prefix}.abi${node_abi}.uv1.armv8.glibc.node"
+  prebuild_path="prebuilds/openharmony-arm64/${prebuild_name}"
+
+  test -s "$prebuild_path"
+  test ! -e build
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Preserve the complete upstream prebuild matrix for non-OHOS consumers.
+  for abi in 127 137 147; do
+    test -s "prebuilds/darwin-arm64/${prebuild_prefix}.abi${abi}.uv1.armv8.glibc.node"
+    test -s "prebuilds/linux-arm64/${prebuild_prefix}.abi${abi}.uv1.armv8.glibc.node"
+    test -s "prebuilds/linux-x64/${prebuild_prefix}.abi${abi}.uv1.glibc.node"
+    test -s "prebuilds/win32-x64/${prebuild_prefix}.abi${abi}.uv1.glibc.node"
+  done
+  test -s "prebuilds/win32-ia32/${prebuild_prefix}.abi127.uv1.glibc.node"
+
+  node --check index.js
+  grep -qF "require('node-gyp-build')(__dirname)" index.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require(`${process.argv[2]}/package.json`);
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/**/*'), 'prebuilds must be published');
+assert.equal(pkg.scripts?.install, 'node-gyp-build', 'install script must remain node-gyp-build');
+assert.equal(pkg.scripts?.prepare, undefined, 'prepare script must be removed');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency missing');
+NODE
+
+  # node-gyp-build must resolve the packaged OpenHarmony prebuild, not a build/
+  # output or a desktop binary.
+  resolved_path=$(node -e '
+    const loader = require("./node_modules/node-gyp-build");
+    process.stdout.write(loader.path(process.cwd()));
+  ')
+  [ "$resolved_path" = "${package_dir}/${prebuild_path}" ] || {
+    echo "node-gyp-build resolved unexpected path: ${resolved_path}" >&2
+    exit 1
+  }
+
+  # Verify the native addon dlopens and exposes the expected API surface.
+  node - "$package_dir" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const getMetricEmitter = require(process.argv[2]);
+const native = require(`${process.argv[2]}/${process.argv[3]}`);
+assert.equal(typeof getMetricEmitter, 'function');
+assert.equal(typeof native.GCBinder, 'function');
+assert.equal(typeof native.LoopChecker, 'function');
+const emitter = getMetricEmitter();
+assert.equal(emitter.gcEnabled, true);
+assert.equal(emitter.loopEnabled, true);
+assert.equal(typeof emitter.getGCMetrics, 'function');
+assert.equal(typeof emitter.getLoopMetrics, 'function');
+const loop = emitter.getLoopMetrics();
+for (const key of ['total', 'min', 'max', 'sumOfSquares', 'count']) {
+  assert.equal(typeof loop.usage[key], 'number', `missing loop metric ${key}`);
+}
+emitter.unbind();
+NODE
+}
