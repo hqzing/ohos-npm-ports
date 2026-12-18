@@ -9,7 +9,7 @@ import { chooseTag, packPort, publishPort, runLifecycle, normalizePackages } fro
 import { bumpPorts, updatePortText } from '../cli/bump.mjs';
 import { bumpPr } from '../cli/bump-pr.mjs';
 import { createPort } from '../cli/create.mjs';
-import { executeConsumerTest } from '../cli/consumer-test-runner.mjs';
+import { executeConsumerTest, normalizeReportForComparison } from '../cli/consumer-test-runner.mjs';
 import { lintPort, lintPublishedNames } from '../cli/lint.mjs';
 import { loadPort } from '../cli/port.mjs';
 import { distTagVersion, publishedIntegrity } from '../cli/registry.mjs';
@@ -247,6 +247,13 @@ export default async function test(context) {
   const result = await executeConsumerTest({ file, mode: 'overrides', version: '1.2.3', revision: 4, projectDir, report });
   assert.deepEqual(result.result, { answer: 42, mode: 'overrides', version: '1.2.3', revision: 4 });
   assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), result);
+});
+
+test('consumer comparison ignores identity fields but preserves functional results', () => {
+  const baseline = normalizeReportForComparison({ name: 'lmdb', version: '3.5.12', crud: true, transaction: true });
+  const override = normalizeReportForComparison({ name: '@ohos-npm-ports/lmdb', version: '3.5.12-1', crud: true, transaction: true });
+  assert.deepEqual(baseline, override);
+  assert.deepEqual(baseline, { crud: true, transaction: true });
 });
 
 test('lifecycle preserves early-exit pipeline behavior', (t) => {

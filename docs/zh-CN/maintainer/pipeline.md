@@ -75,7 +75,7 @@ manifest 记录 `sourceSha`、`portDir` 和每个包的名称、版本、文件�
 
 通用安装验证不再要求 `test.mjs`：`consumer-install` 在 Windows x64、Linux x64/arm64 和 macOS arm64 上形成矩阵，`consumer-install-openharmony` 在 ci-runner 中运行。它们根据构建矩阵自动选择 port，下载本轮 artifact，在各平台的临时 Verdaccio 中发布并安装主包，按 os/cpu 检查槽位、所有应安装的包、版本和 bin，再执行 npm ci。全量 dispatch 覆盖所有 port，普通变更覆盖受影响 port，artifact replay 同样启用，不需要任何 port 专属入口。
 
-`test.mjs` 只承担额外的功能验证。每个 primary port 继续在五个平台执行真实工程或 API 测试，普通 OS 比较 baseline 和 overrides，OpenHarmony 验证 overrides。合并槽位与主包来自同一 manifest，不把 `test.mjs` 缺失解释为未做安装验证。
+`test.mjs` 只承担额外的功能验证。每个 primary port 继续在五个平台执行真实工程或 API 测试，普通 OS 比较 baseline 和 overrides，OpenHarmony 验证 overrides。比较时忽略包名和版本号字段，身份由独立检查保证，避免身份元数据导致功能结果误判为不一致。合并槽位与主包来自同一 manifest，不把 `test.mjs` 缺失解释为未做安装验证。
 
 `conclusion` 同时汇总变更检测、首次外部审批、构建、通用安装和原有功能测试结果，任一必需结果失败都会使总检查失败，供分支保护使用。`publish` 排在 `conclusion` 之后，不属于它的汇总范围，PR 上不会运行。
 

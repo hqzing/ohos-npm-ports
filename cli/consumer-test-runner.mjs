@@ -29,6 +29,11 @@ export function run(command, args = [], options = {}) {
   return normalized;
 }
 
+export function normalizeReportForComparison(report) {
+  const { name, version, ...result } = report;
+  return result;
+}
+
 export async function executeConsumerTest({
   file,
   phase = 'test',
