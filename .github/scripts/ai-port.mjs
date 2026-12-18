@@ -211,7 +211,7 @@ The basic skeleton has already been generated. Read docs/en/contributor/port-spe
 
 Modify only files inside ${state.portDirectory}/. Do not modify other ports, the CLI, documentation, or workflows. Keep intermediate files in NPMBUILD_WORK_DIR. When finished, copy every final source file to /report/new-files/${state.portDirectory}/ using repository-relative paths, including at least NPMBUILD and test.mjs, and optionally patches, slots, and helper source files. The host uses only the final files declared there; undeclared worktree files are treated as build outputs. New files must be regular files, not symbolic links.
 
-Every committed file must be free of trailing whitespace. In a patch file, an added blank line must contain only "+" and must not be written as "+ " (a plus sign followed by a space). Check this before copying declared files. The host runs "git diff --cached --check" and rejects trailing whitespace.
+Every committed file must be free of trailing whitespace. In a patch file, an added blank line must contain only "+" and must not be written as "+ " (a plus sign followed by a space). Do not introduce blank lines at the end of any file. In a patch, the final hunk must end with its last content line, not an added line containing only "+". Check this before copying declared files. The host runs "git diff --cached --check" and rejects trailing whitespace.
 
 Implement genuine OpenHarmony adaptations and meaningful installed-package functional tests. Prefer the existing idempotent helpers for simple manifest changes. Do not maintain package name, version, revision, description, or repository fields manually. Do not run git commit or git push, and do not read or print DEEPSEEK_API_KEY.
 

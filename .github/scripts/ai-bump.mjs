@@ -237,7 +237,7 @@ Modify only source files already tracked by Git inside ${state.portDirectory}/. 
 ${state.failureContext ? `\nLatest completed failed CI for the current commit:\n${state.failureContext}\n` : ''}
 Analyze the failure first, then run npm-ports package ${state.portDirectory} to reproduce it. For consumer failures, inspect the logs for the relevant platform and test.mjs. Review git diff HEAD^ HEAD to understand the upgrade, inspect existing patches and build arguments, and compare against upstream source and changes at the same version when needed. Preserve existing OpenHarmony adaptations. Do not modify other ports, the CLI, documentation, or workflows. Do not run git commit or git push, and do not read or print DEEPSEEK_API_KEY.
 
-Every committed file must be free of trailing whitespace. In a patch file, an added blank line must contain only "+" and must not be written as "+ " (a plus sign followed by a space). Check this before copying declared files. The host runs "git diff --cached --check" and rejects trailing whitespace.
+Every committed file must be free of trailing whitespace. In a patch file, an added blank line must contain only "+" and must not be written as "+ " (a plus sign followed by a space). Do not introduce blank lines at the end of any file. In a patch, the final hunk must end with its last content line, not an added line containing only "+". Check this before copying declared files. The host runs "git diff --cached --check" and rejects trailing whitespace.
 
 After fixing the issue, run and pass all of these commands:
 npm-ports lint ${state.portDirectory}
