@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+pkgname="noxcturnal"
+upstream="noxcturnal"
+version="0.2.3"
+revision=1
+dist_tag="latest"
+hermes_commit="17b37301da5da4a2cd55d78f9697c46c0fd96123"
+
+source="https://github.com/expo/noxcturnal/archive/refs/tags/noxcturnal@${version}.tar.gz"
+sha256="2cc43891e7c14ddd1495eb901ff4a48cc0b4b05de9329bf579866cb9cb4c704c"
+resource "npm" \
+  "https://registry.npmjs.org/noxcturnal/-/noxcturnal-${version}.tgz" \
+  "14bfa00c50ea11942b207f552254045345198bebe6a68fe8e4587318cd361d30"
+resource "hermes" \
+  "https://codeload.github.com/facebook/hermes/tar.gz/${hermes_commit}" \
+  "ada0451ceb5199eb6a90afc2125d73eb2712a5eec6dfa6df7c2365bb3c380f28"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="noxcturnal.openharmony-arm64.node"
+
+prepare() {
+  # The upstream napi-rs package publishes per-platform binary subpackages but
+  # has no OpenHarmony target. Build the Rust cdylib from source on this OHOS
+  # host, including the default Hermes Flow parser and React Compiler features.
+  brew install -y cmake ninja
+  extract_source "$source_dir"
+  extract_resource "hermes" "$source_dir/crates/hermes-parser-sys/hermes"
+  extract_resource "npm" "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the rustup toolchain
+  # file would otherwise select an unavailable pinned toolchain.
+  rm -f rust-toolchain.toml
+  test -f crates/hermes-parser-sys/hermes/include/hermes/AST/ESTree.def
+  patch -p1 <"$work_dir/patches/0001-handle-clang-lib-prefix.patch"
+  grep -q 'strip_prefix("-l:")' crates/hermes-parser-sys/build.rs
+  cargo build --release --locked
+  test -f target/release/libnoxcturnal.so
+
+  cp target/release/libnoxcturnal.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # The upstream loader resolves the local noxcturnal.<platform>-<arch>.node
+  # path before consulting the optional platform package.
+  manifest_add_files package.json "$native_binary"
+  node - "$package_dir/$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const binding = require(process.argv[2]);
+assert.equal(binding.classify('fixture.js', 'const value = 1').syntax, 'js');
+assert.equal(binding.classify('fixture.ts', 'const value: number = 1').syntax, 'ts');
+const transformed = binding.nativePreflightTransform(
+  'const value = { ...input };',
+  'fixture.js',
+  { objectRestSpread: true },
+);
+assert.equal(transformed.status, 'complete');
+assert.ok(transformed.code.includes('value'));
+const flow = binding.nativeFlowErase('// @flow\nconst value: number = 1;', 'fixture.js');
+assert.equal(flow.status, 'erased');
+assert.equal(flow.code, '// @flow\nconst value = 1;');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check dist/noxcturnal.js
+  node --check dist/noxcturnal.mjs
+  PACKAGE_DIR="$package_dir" node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = resolve(process.env.PACKAGE_DIR);
+const binary = 'noxcturnal.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, './dist/noxcturnal.js');
+assert.equal(pkg.module, './dist/noxcturnal.mjs');
+assert.equal(pkg.types, './dist/noxcturnal.d.ts');
+assert.ok(pkg.files.includes(binary), 'package.json files must include the OHOS binding');
+assert.ok(existsSync(join(root, binary)), 'OHOS binding is missing');
+
+const require = createRequire(import.meta.url);
+const cjs = require(root);
+const esm = await import(pathToFileURL(join(root, 'dist/noxcturnal.mjs')).href);
+for (const api of [cjs, esm]) {
+  assert.equal(typeof api.classify, 'function');
+  assert.equal(typeof api.transform, 'function');
+  assert.equal(api.classify('fixture.ts', 'const value: number = 1').syntax, 'ts');
+}
+if (process.platform === 'openharmony') {
+  const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+  assert.ok(
+    loaded.includes(join(root, binary)),
+    `OpenHarmony loader did not select the packaged binding: ${loaded.join(', ')}`,
+  );
+}
+
+const pipeline = cjs.defineNativePipeline({
+  phases: [{ name: 'parameters', native: { transforms: { parameters: true } } }],
+});
+const result = cjs.transform(
+  'function read(value = 3) { return value; } globalThis.result = read();',
+  'fixture.js',
+  pipeline,
+);
+assert.equal(result.status, 'complete');
+const context = {};
+new Function('globalThis', result.code)(context);
+assert.equal(context.result, 3);
+
+const flow = cjs.transform(
+  '// @flow\nconst value: number = 1;\nglobalThis.result = value;',
+  'fixture.js',
+  cjs.defineNativePipeline({ phases: [] }),
+);
+assert.equal(flow.status, 'complete');
+assert.ok(!flow.code.includes(': number'));
+new Function('globalThis', flow.code)(context);
+assert.equal(context.result, 1);
+JS
+}

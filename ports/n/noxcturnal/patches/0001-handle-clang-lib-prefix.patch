@@ -1,0 +1,52 @@
+--- a/crates/hermes-parser-sys/build.rs
++++ b/crates/hermes-parser-sys/build.rs
+@@ -57,26 +57,43 @@
+ /// the C++ half and nothing else.
+ fn link_cxx_runtime(install: &Path) {
+     let share = install.join("share");
+-    for directory in read_list(&share.join("cxx-link-directories.txt")) {
++    let directories = read_list(&share.join("cxx-link-directories.txt"));
++    for directory in &directories {
+         println!("cargo::rustc-link-search=native={directory}");
+     }
++    let mut linked = std::collections::HashSet::new();
+     for library in read_list(&share.join("cxx-link-libraries.txt")) {
+         if build_support::is_rust_runtime(&library) {
+             continue;
+         }
+         // Some toolchains report a full archive path rather than a `-l` name.
+         // `rustc-link-arg` does not propagate out of a dependency's build
+-        // script, so split the path instead of passing it through.
+-        let path = Path::new(&library);
++        // script, so split the path instead of passing it through. Clang on
++        // OpenHarmony also reports GNU `-l:filename` entries, which rustc's
++        // link-lib syntax cannot parse directly; resolve them against the
++        // driver's own search directories first.
++        let resolved = match library.strip_prefix("-l:") {
++            Some(filename) => directories
++                .iter()
++                .map(|directory| Path::new(directory).join(filename))
++                .find(|candidate| candidate.is_file()),
++            None => None,
++        };
++        if library.starts_with("-l:") && resolved.is_none() {
++            continue;
++        }
++        let path = resolved.as_deref().unwrap_or(Path::new(&library));
+         if path.is_absolute() {
+             let (Some(parent), Some(stem)) = (path.parent(), path.file_stem()) else {
+                 continue;
+             };
+             let stem = stem.to_string_lossy();
+             let name = stem.strip_prefix("lib").unwrap_or(&stem);
+-            println!("cargo::rustc-link-search=native={}", parent.display());
+-            println!("cargo::rustc-link-lib=static={name}");
+-        } else {
++            if linked.insert(name.to_string()) {
++                println!("cargo::rustc-link-search=native={}", parent.display());
++                println!("cargo::rustc-link-lib=static={name}");
++            }
++        } else if linked.insert(library.clone()) {
+             println!("cargo::rustc-link-lib={library}");
+         }
+     }
