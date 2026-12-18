@@ -1,0 +1,22 @@
+--- a/lib/util.js
++++ b/lib/util.js
+@@ -1,6 +1,19 @@
+ 'use strict';
+
++const { existsSync } = require('fs');
++const { join } = require('path');
++
+ function loadBindings() {
++  const prebuilt = join(
++    __dirname,
++    '..',
++    'prebuilds',
++    `${process.platform}-${process.arch}`,
++    'kerberos.node'
++  );
++  if (existsSync(prebuilt)) {
++    return require(prebuilt);
++  }
+   try {
+     return require('../build/Release/kerberos.node');
+   } catch {

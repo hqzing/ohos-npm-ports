@@ -1,0 +1,59 @@
+--- a/src/unix/kerberos_gss.cc
++++ b/src/unix/kerberos_gss.cc
+@@ -14,6 +14,10 @@
+  * limitations under the License.
+  **/
+
++#if defined(__OHOS__) && !defined(_GNU_SOURCE)
++#define _GNU_SOURCE
++#endif
++
+ #include "kerberos_gss.h"
+
+ #include "base64.h"
+@@ -65,7 +69,35 @@
+   DLOpenHandle& operator=(DLOpenHandle&) = delete;
+ };
+
+-#ifndef __FreeBSD__
++#if defined(__OHOS__)
++std::string get_addon_directory() {
++    Dl_info info {};
++    if (dladdr(reinterpret_cast<const void*>(&get_addon_directory), &info) == 0 ||
++        info.dli_fname == nullptr) {
++        return std::string();
++    }
++    std::string filename(info.dli_fname);
++    const auto slash = filename.find_last_of('/');
++    return slash == std::string::npos ? std::string() : filename.substr(0, slash);
++}
++
++void* open_kerberos_library(const char* lib) {
++    static const std::string directory = get_addon_directory();
++    if (!directory.empty()) {
++        std::string bundled = directory + "/" + lib;
++        if (void* handle = dlopen(bundled.c_str(), KERBEROS_RTLD_FLAGS)) {
++            return handle;
++        }
++    }
++    return dlopen(lib, KERBEROS_RTLD_FLAGS);
++}
++#else
++void* open_kerberos_library(const char* lib) {
++    return dlopen(lib, KERBEROS_RTLD_FLAGS);
++}
++#endif
++
++#if !defined(__FreeBSD__) && !defined(__OHOS__)
+ #define DYLIBS(V) \
+     V(gssapi, "libgssapi_krb5.so.2") \
+     V(krb5, "libkrb5.so.3") \
+@@ -79,7 +111,7 @@
+
+ #define LIBRARY_HANDLE_GETTER(name, lib) \
+     static const DLOpenHandle& name ## _handle() { \
+-        static const DLOpenHandle h{dlopen(lib, KERBEROS_RTLD_FLAGS), lib}; \
++        static const DLOpenHandle h{open_kerberos_library(lib), lib}; \
+         return h; \
+     } \
+     static void* name ## _symbol(const char* symbol) { \

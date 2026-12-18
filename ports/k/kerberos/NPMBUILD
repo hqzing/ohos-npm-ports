@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+pkgname="kerberos"
+upstream="kerberos"
+version="7.1.0"
+revision=1
+source="https://registry.npmjs.org/kerberos/-/kerberos-7.1.0.tgz"
+sha256="ec25e700b7b9d757a642f5e105b1fc07812ef29ae5db109c66ec6e40b089f688"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+resource "darwin" \
+  "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-darwin-arm64.tar.gz" \
+  "e4d1356d9a2ac2af9105da16255e2e2fc6593272030f4dea745cf958d7845a9f"
+resource "linux_arm64" \
+  "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-linux-arm64.tar.gz" \
+  "730e04bc18efb06b587ccc55d2020da25918b4b46fac329af6acb6d4b7b770b3"
+resource "linux_x64" \
+  "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-linux-x64.tar.gz" \
+  "75a9d7a3b54ba88f10573f0b9ce8c14af8ae863ac0993c8e087137c4cfcc97ea"
+resource "win32_arm64" \
+  "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-win32-arm64.tar.gz" \
+  "24593117a7ef616123d33443a6a52bb055b61e66438229c6ff580b734ed59546"
+resource "win32_x64" \
+  "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-win32-x64.tar.gz" \
+  "a43c420737a59c972b7ce8d4944b92afc277fad8261092de002d8678635d7ce3"
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Harmonybrew provides the OpenHarmony krb5 runtime and binary patching tool.
+  brew install -y krb5 patchelf
+  extract_source "$package_dir"
+
+  # Keep the verified upstream desktop prebuilds so the package remains usable
+  # outside OpenHarmony without install-time downloads.
+  extract_resource "darwin" "$package_dir/prebuilds/darwin-arm64" --strip-components=2 --wildcards 'build/Release/*'
+  mkdir -p "$package_dir/prebuilds/darwin-x64"
+  cp "$package_dir/prebuilds/darwin-arm64/kerberos.node" "$package_dir/prebuilds/darwin-x64/kerberos.node"
+  extract_resource "linux_arm64" "$package_dir/prebuilds/linux-arm64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "linux_x64" "$package_dir/prebuilds/linux-x64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "win32_arm64" "$package_dir/prebuilds/win32-arm64" --strip-components=2 --wildcards 'build/Release/*'
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-x64" --strip-components=2 --wildcards 'build/Release/*'
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix
+  brew_prefix="$(brew --prefix)"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-gss-runtime.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q '^#if defined(__OHOS__)$' src/unix/kerberos_gss.cc
+  grep -q 'libcom_err.so.3' src/unix/kerberos_gss.cc
+  grep -q 'prebuilds' lib/util.js
+
+  # Build the N-API addon from source for aarch64-unknown-linux-ohos.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export CXXFLAGS="$(pkg-config --cflags krb5)"
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/kerberos.node
+
+  # Ship the addon with its krb5 runtime libraries as regular files so that
+  # consumers do not depend on the build machine's library search path.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/kerberos.node prebuilds/openharmony-arm64/kerberos.node
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    prebuilds/openharmony-arm64/kerberos.node \
+    prebuilds/openharmony-arm64 \
+    "$brew_prefix"
+  for file in prebuilds/openharmony-arm64/*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    llvm-strip --strip-all "$file"
+    chmod 0644 "$file"
+  done
+
+  # Remove local build outputs so loader checks exercise the published layout.
+  rm -rf build node_modules package-lock.json
+
+  # The package is prebuilt for its supported platforms; no install-time
+  # download or node-gyp rebuild is needed.
+  manifest_remove_script package.json install prepare
+  manifest_remove_dependency dependencies package.json prebuild-install node-addon-api
+  manifest_add_files package.json prebuilds
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    pkg.gypfile = false;
+    pkg.files = (pkg.files || []).filter((file) => file !== "binding.gyp");
+    fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+  '
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/kerberos.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  node --check lib/index.js
+  node --check lib/util.js
+  grep -q 'prebuilds' lib/util.js
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.equal(pkg.version, process.argv[1]);
+    assert.equal(pkg.gypfile, false);
+    assert.ok(Array.isArray(pkg.files) && pkg.files.includes("prebuilds"));
+    assert.ok(!pkg.files.includes("binding.gyp"));
+    for (const name of ["preinstall", "install", "postinstall", "prepare"]) {
+      assert.equal(pkg.scripts?.[name], undefined, "unexpected lifecycle script: " + name);
+    }
+    for (const name of ["prebuild-install", "node-addon-api"]) {
+      assert.equal(pkg.dependencies?.[name], undefined, "unexpected dependency: " + name);
+    }
+  ' "${version}"
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const kerberos = require('./');
+const { loadBindings } = require('./lib/util');
+const binding = loadBindings();
+const expected = path.join(
+  process.cwd(),
+  'prebuilds',
+  `${process.platform}-${process.arch}`,
+  'kerberos.node'
+);
+if (!fs.existsSync(expected)) throw new Error('missing packaged prebuild: ' + expected);
+assert.equal(binding, require(expected), 'loader must select the packaged prebuild');
+assert.equal(binding.definedNapiVersion(), '9');
+assert.match(String(binding.definedNapiVersion), /\[native code\]/);
+
+const maps = fs.readFileSync('/proc/self/maps', 'utf8').split('\n');
+for (const library of [
+  'libgssapi_krb5.so.2',
+  'libkrb5.so.3',
+  'libk5crypto.so.3',
+  'libkrb5support.so.0',
+  'libcom_err.so.3',
+]) {
+  const bundled = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', library);
+  assert.ok(fs.existsSync(bundled), 'missing bundled library: ' + library);
+  assert.ok(maps.some((line) => line.includes(bundled)), 'bundled library was not loaded: ' + library);
+}
+
+(async () => {
+  const client = await kerberos.initializeClient('host@localhost');
+  assert.equal(client instanceof binding.KerberosClient, true);
+  assert.equal(client.contextComplete, false);
+  assert.equal(client.username, null);
+  assert.equal(client.response, null);
+  assert.equal(client.responseConf, 0);
+
+  const server = await kerberos.initializeServer('');
+  assert.equal(server instanceof binding.KerberosServer, true);
+  assert.equal(server.contextComplete, false);
+  assert.equal(server.username, null);
+  assert.equal(server.response, null);
+  assert.equal(server.targetName, null);
+  await assert.rejects(() => server.step(''), /challenge/i);
+  await assert.rejects(
+    () => kerberos.principalDetails('host', 'kerberos-port-test.invalid'),
+    Error
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
