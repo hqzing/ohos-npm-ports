@@ -1,0 +1,112 @@
+--- a/util/configure.js
++++ b/util/configure.js
+@@ -21,9 +21,26 @@
+   let opts = '--install-deps --source-deps-only --disable-lz4-ext --enable-static --enable-strip --disable-gssapi';
+   if (process.env['CKJS_LINKING'] === 'dynamic')
+     opts = '';
++  const env = { ...process.env };
++  if (process.platform === 'openharmony') {
++    const homebrew = process.env.KAFKA_HOMEBREW_PREFIX || process.env.HOMEBREW_PREFIX || '/usr/local';
++    // OpenHarmony does not provide librdkafka dependencies in its sysroot;
++    // link the static libraries from Harmonybrew so the addon is self-contained.
++    const zlibPrefix = process.env.KAFKA_ZLIB_PREFIX;
++    if (!zlibPrefix) {
++      throw new Error('KAFKA_ZLIB_PREFIX must point to the PIC zlib installation');
++    }
++    env.STATIC_LIB_zlib = path.join(zlibPrefix, 'lib', 'libz.a');
++    env.STATIC_LIB_libcrypto = path.join(homebrew, 'lib', 'libcrypto.a');
++    env.STATIC_LIB_libssl = path.join(homebrew, 'lib', 'libssl.a');
++    env.STATIC_LIB_libzstd = path.join(homebrew, 'lib', 'libzstd.a');
++    const pkgConfigPath = process.env.PKG_CONFIG_PATH || path.join(homebrew, 'lib', 'pkgconfig');
++    opts = `--disable-lz4-ext --disable-gssapi --disable-curl --enable-static --enable-strip --LDFLAGS="-L${homebrew}/lib" --pkg-config-path="${pkgConfigPath}"`;
++  }
+   childProcess.execSync(`./configure ${opts} --prefix=${releaseDir} --libdir=${releaseDir}`, {
+     cwd: baseDir,
+-    stdio: [0,1,2]
++    stdio: [0,1,2],
++    env
+   });
+   process.exit(0);
+ } catch (e) {
+--- a/deps/librdkafka.gyp
++++ b/deps/librdkafka.gyp
+@@ -17,7 +17,7 @@
+                 "action_name": "configure",
+                 "inputs": [],
+                 "outputs": [
+-                  "librdkafka/config.h",
++                  "<(module_root_dir)/deps/librdkafka/config.h",
+                 ],
+                 "action": [
+                   "node", "../util/configure"
+@@ -26,10 +26,10 @@
+               {
+                 "action_name": "build_dependencies",
+                 "inputs": [
+-                  "librdkafka/config.h",
++                  "<(module_root_dir)/deps/librdkafka/config.h",
+                 ],
+                 "outputs": [
+-                  "deps/librdkafka/src/librdkafka.so",
++                  "<(module_root_dir)/deps/librdkafka/src/librdkafka.so",
+                 ],
+                 "action": [
+                   "make", "-j", "-C", "librdkafka", "libs", "install-subdirs"
+@@ -43,22 +43,22 @@
+                           'OS=="mac"',
+                           {
+                             'outputs': [
+-                              'deps/librdkafka/src-cpp/librdkafka++.dylib',
+-                              'deps/librdkafka/src-cpp/librdkafka++.1.dylib',
+-                              'deps/librdkafka/src/librdkafka.dylib',
+-                              'deps/librdkafka/src/librdkafka.1.dylib',
+-                              'deps/librdkafka/src-cpp/librdkafka++.a',
+-                              'deps/librdkafka/src/librdkafka.a',
++                              '<(module_root_dir)/build/deps/librdkafka++.dylib',
++                              '<(module_root_dir)/build/deps/librdkafka++.1.dylib',
++                              '<(module_root_dir)/build/deps/librdkafka.dylib',
++                              '<(module_root_dir)/build/deps/librdkafka.1.dylib',
++                              '<(module_root_dir)/build/deps/librdkafka++.a',
++                              '<(module_root_dir)/build/deps/librdkafka.a',
+                             ]
+                           },
+                           {
+                             'outputs': [
+-                              'deps/librdkafka/src-cpp/librdkafka++.so',
+-                              'deps/librdkafka/src-cpp/librdkafka++.so.1',
+-                              'deps/librdkafka/src/librdkafka.so',
+-                              'deps/librdkafka/src/librdkafka.so.1',
+-                              'deps/librdkafka/src-cpp/librdkafka++.a',
+-                              'deps/librdkafka/src/librdkafka.a',
++                              '<(module_root_dir)/build/deps/librdkafka++.so',
++                              '<(module_root_dir)/build/deps/librdkafka++.so.1',
++                              '<(module_root_dir)/build/deps/librdkafka.so',
++                              '<(module_root_dir)/build/deps/librdkafka.so.1',
++                              '<(module_root_dir)/build/deps/librdkafka++.a',
++                              '<(module_root_dir)/build/deps/librdkafka.a',
+                             ],
+                           },
+                         ],
+@@ -66,8 +66,8 @@
+                     },
+                     {
+                       'outputs': [
+-                        'deps/librdkafka/src-cpp/librdkafka++.a',
+-                        'deps/librdkafka/src/librdkafka-static.a',
++                        '<(module_root_dir)/build/deps/librdkafka++.a',
++                        '<(module_root_dir)/build/deps/librdkafka-static.a',
+                       ],
+                     }
+                   ],
+--- a/deps/librdkafka/lds-gen.py
++++ b/deps/librdkafka/lds-gen.py
+@@ -58,7 +58,8 @@
+
+     # Special symbols not covered by above matches or not exposed in
+     # the public header files.
+-    funcs.append('rd_ut_coverage_check')
++    # rd_ut_coverage_check is only compiled with --enable-devel (ENABLE_CODECOV);
++    # lld rejects version scripts that export symbols missing from the objects.
+
+     print('# Automatically generated by lds-gen.py - DO NOT EDIT')
+     print('{\n global:')

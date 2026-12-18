@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+pkgname="confluentinc-kafka-javascript"
+upstream="@confluentinc/kafka-javascript"
+version="1.11.1"
+revision=1
+source="https://registry.npmjs.org/@confluentinc/kafka-javascript/-/kafka-javascript-${version}.tgz"
+sha256="9cd471605c9704625581c3b71d56d0d2af20793ef0d51a9a79549b654332716b"
+dist_tag="latest"
+zlib_version="1.3.2"
+
+packages=("build/${pkgname}-${version}")
+
+resource "zlib" \
+  "https://zlib.net/fossils/zlib-${zlib_version}.tar.gz" \
+  "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+resource "darwin_arm64_127" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v127-darwin-unknown-arm64.tar.gz" \
+  "933878adda5c9e0f9ce2ce62ee8a3bced4916a8bcc92fd15df5276bd90a86e8d"
+resource "darwin_x64_127" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v127-darwin-unknown-x64.tar.gz" \
+  "2b81e61c2314a50bde6131a3556bf2fa85ab8b72dd2375ddbca873bbc11233e1"
+resource "linux_glibc_arm64_127" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v127-linux-glibc-arm64.tar.gz" \
+  "6edf05af7b9f19c7daf3465b979aa4ac02fdac7ce35355d4a52c5decf7702c52"
+resource "linux_glibc_x64_127" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v127-linux-glibc-x64.tar.gz" \
+  "5eda3c2454034a88ed65f1dd365975ca4c44dc7efa16f16ceb52a35f467cbd80"
+resource "win32_x64_127" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v127-win32-unknown-x64.tar.gz" \
+  "3bb63046b388f5a1e050c3af14eb12ae338e1adaff7154efdf35af601ab1b274"
+resource "darwin_arm64_137" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v137-darwin-unknown-arm64.tar.gz" \
+  "58c2ecbf084e91bfa34d5b94c5844d05442758091b09d1b1b328c72ad58b818a"
+resource "darwin_x64_137" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v137-darwin-unknown-x64.tar.gz" \
+  "18508566c94700efbb1b11d5a417c22da8375c587702c35a06f29762e1bf89dd"
+resource "linux_glibc_arm64_137" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v137-linux-glibc-arm64.tar.gz" \
+  "759f986eba4ff552d22dcdb90ed60584afc2f298f9d86417960f334154f4032a"
+resource "linux_glibc_x64_137" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v137-linux-glibc-x64.tar.gz" \
+  "e78016b964d54295c1f8d18891b6823c047e4b978355c622e16c004463de4c50"
+resource "win32_x64_137" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v137-win32-unknown-x64.tar.gz" \
+  "23acf248954c32c34b888b671985eab1caefbe189d9a68620fa575387f483c1b"
+resource "darwin_arm64_147" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v147-darwin-unknown-arm64.tar.gz" \
+  "df6cca0d189dfc60a2ef8557d61e5ca535339f53ae6756b8c8831dc2b1c3d717"
+resource "darwin_x64_147" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v147-darwin-unknown-x64.tar.gz" \
+  "bbaa318fcddbd33d7e812ebb599ba4f63632e22fd40843eadba2a3307805324f"
+resource "linux_glibc_arm64_147" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v147-linux-glibc-arm64.tar.gz" \
+  "12703f9efc649abdb3a29f1ae57448942350049490a2c356d8f36642ffcb87fa"
+resource "linux_glibc_x64_147" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v147-linux-glibc-x64.tar.gz" \
+  "8d279b6cee306baf878b8cfc8f91aacd98b53f272947904404ad93e5d7f2b8c9"
+resource "win32_x64_147" \
+  "https://github.com/confluentinc/confluent-kafka-javascript/releases/download/v${version}/confluent-kafka-javascript-v${version}-node-v147-win32-unknown-x64.tar.gz" \
+  "0c251d331d104fe1b1b871350f2251a7f760471dc34eda2eb526e5caaedb8c1e"
+
+prebuild_abis=(127 137 147)
+prebuild_platforms=(darwin-arm64 darwin-x64 linux-glibc-arm64 linux-glibc-x64 win32-x64)
+
+prepare() {
+  local homebrew_prefix
+  homebrew_prefix="$(brew --prefix)"
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "zlib" "$NPMBUILD_WORK_DIR/zlib-${zlib_version}"
+  test -f "$NPMBUILD_WORK_DIR/zlib-${zlib_version}/zlib.h"
+  test -f "$homebrew_prefix/lib/libcrypto.a"
+  test -f "$homebrew_prefix/lib/libssl.a"
+  test -f "$homebrew_prefix/lib/libzstd.a"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local zlib_src="$NPMBUILD_WORK_DIR/zlib-${zlib_version}"
+  local zlib_prefix="$NPMBUILD_WORK_DIR/ohos-zlib"
+  local pkgconfig_dir="$NPMBUILD_WORK_DIR/ohos-pkgconfig"
+  local homebrew_prefix llvm_bin node_abi node_gyp_js platform platform_dir abi resource_name extract_dir
+  homebrew_prefix="$(brew --prefix)"
+  llvm_bin="$homebrew_prefix/opt/llvm@22/bin"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-librdkafka-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q '<(module_root_dir)/deps/librdkafka/config.h' deps/librdkafka.gyp
+  grep -q 'KAFKA_ZLIB_PREFIX' util/configure.js
+  grep -q 'prebuilds' librdkafka.js
+  node --check util/configure.js
+  node --check librdkafka.js
+
+  rm -rf "$zlib_prefix" "$pkgconfig_dir" "$NPMBUILD_WORK_DIR/prebuild-extract"
+  cd "$zlib_src"
+  CC="$llvm_bin/clang" CFLAGS="-fPIC -O2" ./configure --static --prefix="$zlib_prefix"
+  make -j"$(nproc)"
+  make install
+  test -f "$zlib_prefix/lib/libz.a"
+  mkdir -p "$pkgconfig_dir"
+  cat >"$pkgconfig_dir/zlib.pc" <<EOF
+prefix=$zlib_prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: zlib
+Description: zlib compression library
+Version=${zlib_version}
+Libs: -L\${libdir} -lz
+Cflags: -I\${includedir}
+EOF
+
+  cd "$package_dir"
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export KAFKA_ZLIB_PREFIX="$zlib_prefix"
+  export KAFKA_HOMEBREW_PREFIX="$homebrew_prefix"
+  export PKG_CONFIG_PATH="$pkgconfig_dir:$homebrew_prefix/lib/pkgconfig"
+  export PATH="$llvm_bin:$homebrew_prefix/opt/lld@22/bin:$homebrew_prefix/bin:$PATH"
+  node_gyp_js="$(npm root -g)/npm/node_modules/node-gyp/bin/node-gyp.js"
+  test -f "$node_gyp_js"
+  node "$node_gyp_js" rebuild --nodedir="$homebrew_prefix" --jobs=max
+  test -f build/Release/confluent-kafka-javascript.node
+
+  node_abi="$(node -p 'process.versions.modules')"
+  mkdir -p prebuilds/openharmony-arm64
+  "$llvm_bin/llvm-strip" --strip-all build/Release/confluent-kafka-javascript.node
+  install -m 0644 build/Release/confluent-kafka-javascript.node \
+    "prebuilds/openharmony-arm64/confluent-kafka-javascript-${node_abi}.node"
+
+  for abi in "${prebuild_abis[@]}"; do
+    for platform in "${prebuild_platforms[@]}"; do
+      resource_name="${platform//-/_}_${abi}"
+      platform_dir="${platform/-glibc/}"
+      extract_dir="$NPMBUILD_WORK_DIR/prebuild-extract/${resource_name}"
+      if [[ "$platform" == "win32-x64" ]]; then
+        extract_resource "$resource_name" "$extract_dir" \
+          --strip-components=1 --wildcards 'Release/confluent-kafka-javascript.node' 'Release/*.dll'
+      else
+        extract_resource "$resource_name" "$extract_dir" \
+          --strip-components=1 --wildcards 'Release/confluent-kafka-javascript.node'
+      fi
+      mkdir -p "prebuilds/${platform_dir}"
+      install -m 0644 "$extract_dir/confluent-kafka-javascript.node" \
+        "prebuilds/${platform_dir}/confluent-kafka-javascript-${abi}.node"
+      if [[ "$platform" == "win32-x64" ]]; then
+        install -m 0644 "$extract_dir"/*.dll "prebuilds/${platform_dir}/"
+      fi
+    done
+  done
+  rm -rf "$NPMBUILD_WORK_DIR/prebuild-extract" build node_modules package-lock.json
+
+  manifest_remove_script package.json install install-from-source prepack
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp nan tar
+  manifest_set_files package.json lib librdkafka.js index.d.ts types prebuilds \
+    LICENSE.txt LICENSE.kafkajs LICENSE.node-rdkafka README.md
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    delete pkg.binary;
+    fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+  '
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi platform platform_dir abi library
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+
+  test ! -d build
+  test ! -d node_modules
+  node --check librdkafka.js
+  node --check lib/index.js
+  node --check lib/rdkafka.js
+  test -f "prebuilds/openharmony-arm64/confluent-kafka-javascript-${node_abi}.node"
+  for abi in "${prebuild_abis[@]}"; do
+    for platform in "${prebuild_platforms[@]}"; do
+      platform_dir="${platform/-glibc/}"
+      test -s "prebuilds/${platform_dir}/confluent-kafka-javascript-${abi}.node"
+      if [[ "$platform" == "win32-x64" ]]; then
+        for library in libcrypto-3-x64.dll libcurl.dll librdkafka.dll librdkafkacpp.dll libssl-3-x64.dll msvcp140.dll vcruntime140.dll z.dll zstd.dll; do
+          test -s "prebuilds/${platform_dir}/${library}"
+        done
+      fi
+    done
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node -e '
+    const fs = require("fs");
+    const header = Buffer.alloc(20);
+    const fd = fs.openSync(process.argv[1], "r");
+    try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+    if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+      throw new Error("OpenHarmony prebuild is not ELF");
+    }
+    if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+      throw new Error("OpenHarmony prebuild is not a 64-bit AArch64 ELF");
+    }
+  ' "prebuilds/openharmony-arm64/confluent-kafka-javascript-${node_abi}.node"
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.ok(pkg.files.includes("lib"), "lib must be published");
+    assert.ok(pkg.files.includes("librdkafka.js"), "librdkafka.js must be published");
+    assert.ok(pkg.files.includes("types"), "types must be published");
+    assert.ok(pkg.files.includes("prebuilds"), "prebuilds must be published");
+    assert.ok(!pkg.scripts || !pkg.scripts.install, "install script must be removed");
+    assert.ok(!pkg.scripts || !pkg.scripts["install-from-source"], "install-from-source script must be removed");
+    assert.ok(!pkg.scripts || !pkg.scripts.prepack, "prepack script must be removed");
+    assert.ok(!("binary" in pkg), "node-pre-gyp binary metadata must be removed");
+    for (const name of ["@mapbox/node-pre-gyp", "nan", "tar"]) {
+      assert.ok(!(name in (pkg.dependencies || {})), `unexpected build dependency: ${name}`);
+    }
+    const kafka = require("./librdkafka");
+    assert.equal(kafka.librdkafkaVersion, pkg.librdkafka);
+    const features = kafka.features().split(",");
+    for (const feature of ["gzip", "snappy", "ssl", "sasl", "lz4", "zstd"]) {
+      assert.ok(features.includes(feature), `missing librdkafka feature: ${feature}`);
+    }
+    const sdk = require("./");
+    assert.equal(typeof sdk.Producer, "function");
+    assert.equal(typeof sdk.KafkaConsumer, "function");
+    assert.equal(typeof sdk.AdminClient.create, "function");
+    assert.equal(typeof sdk.AdminClient.createFrom, "function");
+    assert.equal(typeof sdk.KafkaJS.Kafka, "function");
+    assert.equal(sdk.librdkafkaVersion, pkg.librdkafka);
+  '
+}
