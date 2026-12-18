@@ -1,0 +1,42 @@
+--- /dev/null
++++ b/binding.gyp
+@@ -0,0 +1,39 @@
++{
++  "targets": [
++    {
++      "target_name": "addon",
++      "sources": [
++        "src/context.cc",
++        "src/incoming_msg.cc",
++        "src/module.cc",
++        "src/observer.cc",
++        "src/outgoing_msg.cc",
++        "src/proxy.cc",
++        "src/socket.cc"
++      ],
++      "include_dirs": [
++        "<!@(node -p \"require('node-addon-api').include\")",
++        "<!(node -p \"process.env.LIBZMQ_DIR\")/include"
++      ],
++      "defines": [
++        "NAPI_CPP_EXCEPTIONS",
++        "ZMQ_BUILD_DRAFT_API",
++        "ZMQ_STATIC",
++        "V8_COMPRESS_POINTERS",
++        "V8_31BIT_SMIS_ON_64BIT_ARCH",
++        "V8_REVERSE_JSARGS",
++        "BUILDING_NODE_EXTENSION"
++      ],
++      "cflags_cc": [
++        "-std=c++20",
++        "-fexceptions"
++      ],
++      "libraries": [
++        "<!(node -p \"process.env.LIBZMQ_DIR\")/lib/libzmq.a",
++        "<!(node -p \"process.env.LIBSODIUM_DIR\")/lib/libsodium.a",
++        "-lpthread",
++        "-lm"
++      ]
++    }
++  ]
++}

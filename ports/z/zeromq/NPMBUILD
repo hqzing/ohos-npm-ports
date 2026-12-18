@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+pkgname="zeromq"
+upstream="zeromq"
+version="6.8.0"
+revision=1
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="404f865b2b33a8ed47b46a36de8cc8b55671ceb7e41af14576d75960587be5ec"
+
+# zeromq.js 6.8.0 pins libzmq 4.3.5 in vcpkg.json. Build that exact libzmq
+# release from source for OpenHarmony with DRAFT and CURVE support enabled.
+libzmq_version="4.3.5"
+resource "libzmq_source" \
+  "https://github.com/zeromq/libzmq/releases/download/v${libzmq_version}/zeromq-${libzmq_version}.tar.gz" \
+  "6653ef5910f17954861fe72332e68b03ca6e4d9c7160eb3a8de5a5a913bfab43"
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+libzmq_source_dir="$work_dir/libzmq-${libzmq_version}"
+libzmq_build_dir="$work_dir/libzmq-build"
+libzmq_install_dir="$work_dir/libzmq-install"
+compile_dir="$work_dir/compile"
+tools_dir="$work_dir/tools"
+addon_rel="build/openharmony/arm64/node/addon.node"
+
+prepare() {
+  # Node 26 headers require C++20 headers not present in the SDK clang 15;
+  # llvm@22 matches the toolchain used to build the OpenHarmony node runtime.
+  # libsodium is linked statically into the addon for CURVE support.
+  brew unlink ohos-sdk || true
+  brew install -y cmake ninja llvm@22 lld@22 libsodium
+  extract_source "$package_dir"
+  extract_resource "libzmq_source" "$libzmq_source_dir"
+  test -f "$package_dir/package.json"
+  test -f "$libzmq_source_dir/CMakeLists.txt"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin sodium_prefix jobs
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  sodium_prefix="$(brew --prefix libsodium)"
+  jobs="${JOBS:-$(nproc)}"
+  export PATH="$llvm_bin:$lld_bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PKG_CONFIG_PATH="$sodium_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+  # The upstream CMakeLists uses vcpkg and FetchContent. Build the pinned
+  # libzmq source directly instead, producing a PIC static archive for OHOS.
+  rm -rf "$libzmq_build_dir" "$libzmq_install_dir"
+  cmake -S "$libzmq_source_dir" -B "$libzmq_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$libzmq_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_PREFIX_PATH="$sodium_prefix" \
+    -DSODIUM_LIBRARIES="$sodium_prefix/lib/libsodium.a" \
+    -DSODIUM_INCLUDE_DIRS="$sodium_prefix/include" \
+    -DBUILD_SHARED=OFF \
+    -DBUILD_STATIC=ON \
+    -DBUILD_TESTS=OFF \
+    -DWITH_DOCS=OFF \
+    -DENABLE_DRAFTS=ON \
+    -DENABLE_CURVE=ON \
+    -DWITH_LIBSODIUM=ON \
+    -DWITH_LIBSODIUM_STATIC=ON \
+    -DWITH_LIBBSD=OFF \
+    -DENABLE_CPACK=OFF
+  cmake --build "$libzmq_build_dir" --parallel "$jobs"
+  cmake --install "$libzmq_build_dir"
+  test -s "$libzmq_install_dir/lib/libzmq.a"
+  test -f "$libzmq_install_dir/include/zmq.h"
+  grep -q '^#define ZMQ_HAVE_CURVE' "$libzmq_build_dir/platform.hpp"
+  grep -q '^#define ZMQ_USE_LIBSODIUM' "$libzmq_build_dir/platform.hpp"
+  grep -q 'ZMQ_BUILD_DRAFT_API' "$libzmq_install_dir/lib/pkgconfig/libzmq.pc"
+
+  # Build the addon in a disposable copy so the upstream build/ directory
+  # with its desktop prebuilds and cmake-ts manifest stays untouched.
+  rm -rf "$compile_dir"
+  mkdir -p "$compile_dir"
+  cp -R "$package_dir/." "$compile_dir/"
+  cd "$compile_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-add-node-gyp-build.patch"
+  test -f binding.gyp
+  grep -q 'NAPI_CPP_EXCEPTIONS' binding.gyp
+  grep -q 'ZMQ_BUILD_DRAFT_API' binding.gyp
+  npm install --ignore-scripts --omit=dev --legacy-peer-deps --no-audit --no-fund --no-package-lock
+  test -f node_modules/node-addon-api/napi.h
+  # Upstream pins node-gyp 10 through package.json overrides, which lacks
+  # OpenHarmony support; install node-gyp as an isolated build tool instead.
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock node-gyp
+  export LIBZMQ_DIR="$libzmq_install_dir"
+  export LIBSODIUM_DIR="$sodium_prefix"
+  "$tools_dir/node_modules/.bin/node-gyp" rebuild --jobs="$jobs" --nodedir="$brew_prefix"
+  test -s build/Release/addon.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/addon.node
+  mkdir -p "$package_dir/${addon_rel%/*}"
+  cp build/Release/addon.node "$package_dir/$addon_rel"
+  chmod 0644 "$package_dir/$addon_rel"
+
+  cd "$package_dir"
+  # The prebuilt OpenHarmony addon is loaded by cmake-ts, which determines
+  # os/arch/libc from process and reports libc 'unknown' on openharmony.
+  manifest_remove_script package.json install
+  node - "$addon_rel" <<'NODE'
+const fs = require('node:fs');
+const addonRel = process.argv[2];
+const manifestPath = 'build/manifest.json';
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const manifestValue = addonRel.replace(/^build\//, '');
+const config = {
+  name: '',
+  cross: false,
+  os: process.platform,
+  arch: process.arch,
+  runtime: 'node',
+  nodeAPI: 'node-addon-api',
+  runtimeVersion: process.versions.node,
+  buildType: 'Release',
+  dev: false,
+  addonSubdirectory: '',
+  packageDirectory: '',
+  projectName: 'addon',
+  targetDirectory: 'build',
+  stagingDirectory: 'staging',
+  CMakeOptions: [],
+  additionalDefines: [],
+  abi: Number(process.versions.modules),
+  libc: 'unknown',
+};
+manifest[JSON.stringify(config)] = manifestValue;
+fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+const pkgPath = 'package.json';
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const addon = require(path.resolve(addonRel));
+assert.match(addon.version, /^4\.3\.\d+$/);
+assert.equal(addon.capability.draft, true);
+assert.equal(addon.capability.curve, true);
+assert.equal(addon.capability.ipc, true);
+assert.equal(typeof addon.curveKeyPair, 'function');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -f "$addon_rel"
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+  test ! -e binding.gyp
+
+  node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addonRel = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.main, 'lib/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('build'));
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const manifest = JSON.parse(fs.readFileSync('build/manifest.json', 'utf8'));
+const entries = Object.entries(manifest).map(([key, value]) => ({ config: JSON.parse(key), value }));
+const openharmony = entries.filter(({ config }) => config.os === 'openharmony');
+assert.equal(openharmony.length, 1);
+assert.equal(openharmony[0].config.arch, 'arm64');
+assert.equal(openharmony[0].config.libc, 'unknown');
+assert.equal(openharmony[0].value, addonRel.replace(/^build\//, ''));
+for (const { config, value } of entries) {
+  if (config.os === 'openharmony') continue;
+  assert.ok(fs.existsSync(`build/${value.replaceAll('\\', '/')}`), `missing upstream prebuild: ${value}`);
+}
+NODE
+
+  NODE_PATH="$compile_dir/node_modules" node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const loaded = require('./lib/load-addon').default;
+const direct = require(path.resolve(addonRel));
+assert.equal(loaded, direct);
+assert.ok(Object.keys(require.cache).some((file) => file.endsWith(addonRel)));
+assert.match(loaded.version, /^4\.3\.\d+$/);
+assert.equal(loaded.capability.draft, true);
+assert.equal(loaded.capability.curve, true);
+assert.equal(loaded.capability.ipc, true);
+const zmq = require('.');
+assert.equal(zmq.version, loaded.version);
+assert.equal(typeof zmq.Request, 'function');
+assert.equal(typeof zmq.Reply, 'function');
+assert.equal(typeof zmq.curveKeyPair, 'function');
+NODE
+
+  node --check lib/index.js
+  node --check lib/load-addon.js
+  node --check lib/native.js
+  node --check lib/draft.js
+}
