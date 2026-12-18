@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter"
+upstream="tree-sitter"
+version="0.25.1"
+revision=1
+source="https://registry.npmjs.org/tree-sitter/-/tree-sitter-0.25.1.tgz"
+sha256="07aeba8dd71630e7e72b2d4ca3bd2680c3471824100cc5ebff44e78a6ed0b6d3"
+resource "upstream" \
+  "https://codeload.github.com/tree-sitter/node-tree-sitter/tar.gz/refs/tags/v${version}" \
+  "cd4afb58989e52e984681abaff558685162f08dee08ce37443727996313c6550"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers need C++20 <source_location>, which the image's default
+  # clang 15 libc++ lacks. Build with the same llvm@22 toolchain as node.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching tag so
+  # build() can run the complete upstream tests against the OpenHarmony addon.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local brew_prefix llvm_bin grammar_dir
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  grep -q "OS == 'linux' or OS == 'openharmony'" binding.gyp
+
+  # Use the upstream lockfile from the verified source tag for reproducible
+  # grammar test dependencies.
+  cp "$upstream_dir/package-lock.json" package-lock.json
+  npm ci --ignore-scripts --include=dev --no-audit --no-fund
+  export PATH="$source_dir/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/tree_sitter_runtime_binding.node
+
+  # node-gyp-build resolves prebuilds/<platform>-<arch>/tree-sitter.node on
+  # OpenHarmony, so ship the source-built N-API addon there.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_runtime_binding.node prebuilds/openharmony-arm64/tree-sitter.node
+  "$llvm_bin/llvm-strip" --strip-all prebuilds/openharmony-arm64/tree-sitter.node
+  chmod 0644 prebuilds/openharmony-arm64/tree-sitter.node
+  # Remove the local build directory so subsequent checks load the packaged
+  # prebuild instead of build/Release.
+  rm -rf build
+
+  # Build the grammar devDependencies for OpenHarmony as well; their npm
+  # tarballs only include desktop prebuilds.
+  for grammar_dir in node_modules/tree-sitter-*; do
+    (
+      cd "$grammar_dir"
+      node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+    )
+  done
+
+  # Run the complete upstream test suite from the tagged source archive.
+  cp -R "$upstream_dir/test" test
+  node -e '
+const { spawnSync } = require("node:child_process");
+const files = require("glob").sync("test/**/*.js");
+if (files.length === 0) throw new Error("upstream tests are missing");
+const result = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit" });
+if (result.status !== 0) process.exit(result.status ?? 1);
+'
+  rm -rf test
+
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/tree-sitter.node'
+  node --check index.js
+
+  # Verify loader resolution, ELF target, and real native addon loading.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tree-sitter.node');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const Parser = require('./');
+assert.equal(typeof Parser, 'function');
+const parser = new Parser();
+assert.equal(parser.getLanguage(), null);
+assert.throws(() => parser.setLanguage({}), /Invalid language/);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+  cd "$package_dir"
+
+  test -f prebuilds/openharmony-arm64/tree-sitter.node
+  test ! -d build
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -f "prebuilds/${platform}/tree-sitter.node"
+  done
+
+  grep -q '"prebuilds/openharmony-arm64/tree-sitter.node"' package.json
+  node --check index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/*'));
+assert.ok(pkg.files.includes('prebuilds/openharmony-arm64/tree-sitter.node'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.dependencies?.['node-addon-api']);
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tree-sitter.node');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const Parser = require('./');
+const parser = new Parser();
+assert.equal(parser.getLanguage(), null);
+assert.throws(() => parser.setLanguage(undefined), /Invalid language/);
+NODE
+
+  rm -rf node_modules package-lock.json
+}

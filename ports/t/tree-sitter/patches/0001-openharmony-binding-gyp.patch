@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -42,7 +42,7 @@
+             },
+           },
+         }],
+-        ["OS == 'linux'", {
++        ["OS == 'linux' or OS == 'openharmony'", {
+           "cflags_cc": [
+             "-std=<(cxxstd)",
+             "-fvisibility=hidden",
