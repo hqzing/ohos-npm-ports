@@ -1,0 +1,29 @@
+--- a/lib/index.js	2026-12-18 13:35:44.604874901 +0000
++++ b/lib/index.js	2026-12-18 13:35:44.638384290 +0000
+@@ -4,15 +4,19 @@
+
+ function load() {
+   try {
+-    return require('../build/Release/zstd.node');
++    return require(`../prebuilds/${process.platform}-${process.arch}/zstd.node`);
+   } catch {
+-    // Webpack will fail when just returning the require, so we need to wrap
+-    // in a try/catch and rethrow.
+-    /* eslint no-useless-catch: 0 */
+     try {
+-      return require('../build/Debug/zstd.node');
+-    } catch (error) {
+-      throw error;
++      return require('../build/Release/zstd.node');
++    } catch {
++      // Webpack will fail when just returning the require, so we need to wrap
++      // in a try/catch and rethrow.
++      /* eslint no-useless-catch: 0 */
++      try {
++        return require('../build/Debug/zstd.node');
++      } catch (error) {
++        throw error;
++      }
+     }
+   }
+ }

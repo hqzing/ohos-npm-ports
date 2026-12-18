@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+pkgname="mongodb-js-zstd"
+upstream="@mongodb-js/zstd"
+version="7.0.1"
+revision=1
+source="https://registry.npmjs.org/@mongodb-js/zstd/-/zstd-${version}.tgz"
+sha256="9959b3608f8721e07aa467d655250239c88626d12b197a9882514b3082718c74"
+zstd_version="1.5.6"
+dist_tag="latest"
+
+resource "zstd" \
+  "https://github.com/facebook/zstd/releases/download/v${zstd_version}/zstd-${zstd_version}.tar.gz" \
+  "8c29e06cf42aacc1eafc4077ae2ec6c6fcb96a626157e0593d5e82a34fd403c1"
+resource "darwin_arm64" \
+  "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-darwin-arm64.tar.gz" \
+  "b8aa544fdcf46e6a1facf888a130d8beea29b7a5484ced2364144d7f47ddac8c"
+resource "darwin_x64" \
+  "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-darwin-x64.tar.gz" \
+  "e72dcf737f60dc6c1ff95538e1db3d8d518bac8f78514f5db2c0f4f35acec454"
+resource "linux_arm64" \
+  "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-linux-arm64.tar.gz" \
+  "8dd2a579cd53a717eb0577e7584bee14c26acfd0d59e147b7b52682eaa2ac0c3"
+resource "linux_x64" \
+  "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-linux-x64.tar.gz" \
+  "cea2e6320dbc9c708c5e0598468441f848fb40d55e0a7fbf5ce8203e0f03031c"
+resource "win32_x64" \
+  "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-win32-x64.tar.gz" \
+  "0ddb151ea4d0f5af6da5cea1e5bd5defea1d4a44704f23e70dd82529541f1f11"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_source "$package_dir"
+  extract_resource "zstd" "$package_dir/deps/zstd"
+  # Bundle verified upstream desktop prebuilds so the package remains usable
+  # outside OpenHarmony; each tarball contains build/Release/zstd.node.
+  extract_resource "darwin_arm64" "$package_dir/prebuilds/darwin-arm64" --strip-components=2
+  extract_resource "darwin_x64" "$package_dir/prebuilds/darwin-x64" --strip-components=2
+  extract_resource "linux_arm64" "$package_dir/prebuilds/linux-arm64" --strip-components=2
+  extract_resource "linux_x64" "$package_dir/prebuilds/linux-x64" --strip-components=2
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-x64" --strip-components=2
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local make_jobs
+  local node_prefix
+  cd "$package_dir"
+
+  # Confirm the pinned zstd resource matches the version requested by upstream.
+  node -e '
+  const pkg = require("./package.json");
+  if (pkg["mongodb:zstd_version"] !== process.argv[1]) {
+    throw new Error(`zstd ${process.argv[1]} does not match package.json ${pkg["mongodb:zstd_version"]}`);
+  }
+  ' "$zstd_version"
+
+  # Upstream downloads zstd inside its install script. Build the pinned zstd
+  # static library for the OHOS/AArch64 target here instead, with -fPIC so it
+  # can be linked into the Node addon shared object.
+  make_jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  make -C deps/zstd/lib -j"$make_jobs" libzstd.a CFLAGS="-O3 -DNDEBUG -fPIC"
+  test -f deps/zstd/lib/libzstd.a
+  mkdir -p deps/zstd/out/lib
+  cp deps/zstd/lib/libzstd.a deps/zstd/out/lib/libzstd.a
+
+  # Resolve the packaged platform prebuild before the upstream local build
+  # paths, which are not published.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "prebuilds" lib/index.js
+  node --check lib/index.js
+
+  # Build the N-API addon against the installed Node/OHOS toolchain.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/zstd.node
+
+  # Verify the freshly linked addon before moving it into the prebuilds layout.
+  node -e '
+  const assert = require("node:assert/strict");
+  const zstd = require("./");
+  assert.equal(zstd.getDefinedNapiVersion(), "9");
+  (async () => {
+    const data = Buffer.from("OpenHarmony zstd build check ".repeat(256));
+    const compressed = await zstd.compress(data, 9);
+    assert.ok(compressed.length < data.length);
+    assert.ok((await zstd.decompress(compressed)).equals(data));
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+  '
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/zstd.node prebuilds/openharmony-arm64/zstd.node
+  chmod 0644 prebuilds/openharmony-arm64/zstd.node
+
+  # Drop build-only files so the published package has no install-time build
+  # inputs and no extra AArch64 ELF files for the pack signer to scan.
+  rm -rf build deps node_modules package-lock.json
+
+  # Publish only runtime files; removing the install/prepare scripts and
+  # build-only dependencies prevents downloads or compilation on install.
+  manifest_set_files package.json 'index.d.ts' 'lib/index.js' prebuilds
+  manifest_remove_script package.json install prepare
+  manifest_remove_dependency dependencies package.json node-addon-api prebuild-install
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const pkg = require("./package.json");
+  assert.equal(pkg.main, "lib/index.js");
+  assert.equal(pkg.types, "index.d.ts");
+  assert.deepEqual(pkg.files, ["index.d.ts", "lib/index.js", "prebuilds"]);
+  assert.ok(!pkg.scripts?.install, "install script must be removed");
+  assert.ok(!pkg.scripts?.prepare, "prepare script must be removed");
+  assert.ok(!pkg.dependencies?.["node-addon-api"], "node-addon-api must not be a runtime dependency");
+  assert.ok(!pkg.dependencies?.["prebuild-install"], "prebuild-install must not be a runtime dependency");
+  '
+  node -e '
+  const assert = require("node:assert/strict");
+  const zstd = require("./");
+  (async () => {
+    const data = Buffer.from("loader check ".repeat(512));
+    assert.ok((await zstd.decompress(await zstd.compress(data, 3))).equals(data));
+  })().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+  '
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+  cd "$package_dir"
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64 openharmony-arm64; do
+    test -f "prebuilds/${platform}/zstd.node"
+    test -s "prebuilds/${platform}/zstd.node"
+  done
+  test ! -e build
+  test ! -e deps
+  test ! -e node_modules
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check lib/index.js
+  grep -q "prebuilds" lib/index.js
+  grep -q "../build/Release/zstd.node" lib/index.js
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const pkg = require("./package.json");
+  assert.equal(pkg.main, "lib/index.js");
+  assert.equal(pkg.types, "index.d.ts");
+  assert.deepEqual(pkg.files, ["index.d.ts", "lib/index.js", "prebuilds"]);
+  assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not trigger install-time node-gyp rebuild");
+  assert.ok(!pkg.scripts?.install, "install script must be removed");
+  assert.ok(!pkg.scripts?.prepare, "prepare script must be removed");
+  assert.ok(!pkg.dependencies?.["node-addon-api"], "node-addon-api must not be a runtime dependency");
+  assert.ok(!pkg.dependencies?.["prebuild-install"], "prebuild-install must not be a runtime dependency");
+  '
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+
+function elfMachine(path) {
+  const header = readFileSync(path).subarray(0, 20);
+  assert.equal(header[0], 0x7f, path);
+  assert.equal(header[1], 0x45, path);
+  assert.equal(header[2], 0x4c, path);
+  assert.equal(header[3], 0x46, path);
+  assert.equal(header[4], 2, `${path} must be a 64-bit ELF`);
+  assert.equal(header[5], 1, `${path} must be little-endian`);
+  return header.readUInt16LE(18);
+}
+
+assert.equal(elfMachine('prebuilds/openharmony-arm64/zstd.node'), 183);
+assert.equal(elfMachine('prebuilds/linux-arm64/zstd.node'), 183);
+assert.equal(elfMachine('prebuilds/linux-x64/zstd.node'), 62);
+assert.equal(readFileSync('prebuilds/darwin-arm64/zstd.node').readUInt32BE(0), 0xcafebabe);
+assert.equal(readFileSync('prebuilds/darwin-x64/zstd.node').readUInt32BE(0), 0xcafebabe);
+const windows = readFileSync('prebuilds/win32-x64/zstd.node');
+assert.equal(windows[0], 0x4d);
+assert.equal(windows[1], 0x5a);
+
+const addonPath = require.resolve('./prebuilds/openharmony-arm64/zstd.node');
+assert.ok(addonPath.endsWith('/prebuilds/openharmony-arm64/zstd.node'));
+
+const zstd = require('./');
+assert.equal(typeof zstd.compress, 'function');
+assert.equal(typeof zstd.decompress, 'function');
+assert.equal(zstd.getDefinedNapiVersion(), '9');
+(async () => {
+  const data = Buffer.from('OpenHarmony package check '.repeat(1024));
+  const compressed = await zstd.compress(data, 9);
+  assert.ok(compressed.length < data.length);
+  assert.ok((await zstd.decompress(compressed)).equals(data));
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
