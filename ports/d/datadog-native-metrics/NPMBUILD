@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+pkgname="datadog-native-metrics"
+upstream="@datadog/native-metrics"
+version="4.0.0"
+revision=1
+source="https://registry.npmjs.org/@datadog/native-metrics/-/native-metrics-${version}.tgz"
+sha256="2ffb437eaa6643ae1b7cdea30c3e7827d94f2f6f2f94824c046c23b9ab78d9d0"
+resource "source_archive" \
+  "https://github.com/DataDog/dd-native-metrics-js/archive/refs/tags/v${version}.tar.gz" \
+  "7c4ecb3ef7ff3ad4faca83b16650cc5a3726a6f029397c3f5823883b46bc9777"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+source_dir="${build_dir}/source"
+
+prepare() {
+  # The npm archive keeps the published manifest and all upstream platform prebuilds.
+  extract_source "${package_dir}"
+  # The npm archive ships binaries only; compile OpenHarmony from the matching source tag.
+  extract_resource "source_archive" "${source_dir}"
+}
+
+build() {
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # image's default clang 15 lacks. Build with the same llvm@22 toolchain as node.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="${llvm_bin}/clang"
+  export CXX="${llvm_bin}/clang++"
+  export PATH="${llvm_bin}:$(brew --prefix)/opt/lld@22/bin:${PATH}"
+
+  cd "${source_dir}"
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="${source_dir}/node_modules/.bin:${PATH}"
+  node-gyp rebuild --jobs=max --nodedir="$(brew --prefix)"
+
+  test -s "${source_dir}/build/Release/metrics.node"
+
+  node - "${source_dir}/build/Release/metrics.node" <<'NODE'
+const assert = require('node:assert/strict');
+const metrics = require(process.argv[2]);
+for (const method of ['start', 'stop', 'stats']) {
+  assert.equal(typeof metrics[method], 'function', `missing ${method}`);
+}
+metrics.start();
+setImmediate(() => {
+  try {
+    const stats = metrics.stats();
+    assert.ok(stats.cpu.user >= 0 && stats.cpu.system >= 0);
+    assert.ok(stats.heap.spaces.length > 0);
+    assert.ok(stats.eventLoop.count > 0);
+    assert.equal(typeof stats.gc.all.count, 'number');
+    metrics.stop();
+  } catch (error) {
+    console.error(error);
+    process.exit(1);
+  }
+});
+NODE
+}
+
+package() {
+  cd "${package_dir}"
+  mkdir -p prebuilds/openharmony-arm64
+  cp "${source_dir}/build/Release/metrics.node" prebuilds/openharmony-arm64/node-napi.node
+  chmod 0644 prebuilds/openharmony-arm64/node-napi.node
+
+  # Preserve every upstream prebuild and publish the OpenHarmony NAPI addon.
+  for platform in darwin-arm64 darwin-x64 linuxglibc-arm linuxglibc-arm64 linuxglibc-x64 linuxmusl-arm64 linuxmusl-x64 win32-x64; do
+    test -s "prebuilds/${platform}/node-napi.node"
+  done
+  test -s prebuilds/openharmony-arm64/node-napi.node
+
+  node -e '
+const assert = require("node:assert/strict");
+const pkg = require("./package.json");
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.main, "index.js");
+for (const hook of ["preinstall", "install", "postinstall"]) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+'
+  grep -qF "require('node-gyp-build')(__dirname)" index.js
+  node --check index.js
+
+  # node-gyp-build v3 looks up prebuilds/<platform>-<arch>/node-napi.node first.
+  resolved_path=$(node - "${source_dir}/node_modules/node-gyp-build" "${package_dir}" <<'NODE'
+const loader = require(process.argv[2]);
+process.stdout.write(loader.path(process.argv[3]));
+NODE
+)
+  [ "${resolved_path}" = "${package_dir}/prebuilds/openharmony-arm64/node-napi.node" ]
+
+  NODE_PATH="${source_dir}/node_modules" node - "${package_dir}" <<'NODE'
+const assert = require('node:assert/strict');
+const metrics = require(process.argv[2]);
+for (const method of ['start', 'stop', 'stats']) {
+  assert.equal(typeof metrics[method], 'function', `missing ${method}`);
+}
+const stats = metrics.stats();
+assert.ok(Array.isArray(stats.heap.spaces));
+assert.ok(stats.heap.spaces.length > 0);
+assert.equal(typeof stats.cpu.user, 'number');
+NODE
+}
