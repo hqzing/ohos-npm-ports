@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="oxlint-tsgolint"
 upstream="oxlint-tsgolint"
-version="7.0.2009"
+version="7.1.2000"
 revision=1
 source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
-sha256="7ee9f43d794ff851744af68c6de84076d542a5bef6849a185e639cbac45a231f"
+sha256="18a533be8f8f505d82e82c202f32d8d5739674434346f1445fcb76afef96d5a9"
 dist_tag="latest"
 
 packages=(
@@ -20,9 +20,9 @@ prepare() {
   # ohos-npm-ports: @ohos-npm-ports/oxlint-tsgolint ${version}
   #
   # 构建方式：
-  #   1. clone tsgolint v7.0.2003（含 typescript-go submodule），按上游 justfile
+  #   1. clone tsgolint v7.1.2000（含 typescript submodule），按上游 justfile
   #      的方式打 patches/0*.patch，go build 出静态二进制
-  #   2. 下载官方 oxlint-tsgolint@7.0.2003 tarball，钉住 sha256
+  #   2. 下载官方 oxlint-tsgolint@7.1.2000 tarball，钉住 sha256
   #   3. 打两个 patch：改写 manifest + 给 loader 加 openharmony 分支
   #   4. 二进制与槽位包 manifest 一起塞进
   #      @oxlint-tsgolint/openharmony-arm64/
@@ -49,21 +49,21 @@ prepare() {
   git -C tsgolint-src config user.name port
   git -C tsgolint-src submodule update --init --depth 1
   # git am 跑在 submodule 里，它有自己一份 git config
-  git -C tsgolint-src/typescript-go config user.email port@example.com
-  git -C tsgolint-src/typescript-go config user.name port
+  git -C tsgolint-src/typescript config user.email port@example.com
+  git -C tsgolint-src/typescript config user.name port
 
   extract_source "${stage_dir}/src"
 }
 
 build() {
-  echo "=== build: typescript-go 补丁 + go build ==="
+  echo "=== build: typescript 补丁 + go build ==="
   cd "${stage_dir}/tsgolint-src"
 
-  cd typescript-go
+  cd typescript
   git am --3way --no-gpg-sign ../patches/0*.patch
   cd ..
   mkdir -p internal/collections
-  find ./typescript-go/internal/collections -type f ! -name '*_test.go' \
+  find ./typescript/tsc/internal/collections -type f ! -name '*_test.go' \
     -exec cp {} internal/collections/ \;
 
   # CI 环境的临时目录指向容器内不存在的设备路径，go 的 work dir 会失败；
