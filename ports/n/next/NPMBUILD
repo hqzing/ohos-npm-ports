@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="next"
 upstream="next"
-version="16.5.0"
+version="16.5.3"
 revision=1
 source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
-sha256="cc337bb2eae1608acb525cfec24572e20747b649ce7f2e655dd29685f742b5fc"
+sha256="3d2ed912ca104dbcd90d0ee96913fab550f58d49d3c068c1b2603ac6e877b0f1"
 resource "upstream" \
   "https://codeload.github.com/vercel/next.js/tar.gz/refs/tags/v${version}" \
-  "2a88babc01a8c81746671548bca93b493966f8e73b12ab3559c226d9e4650b36"
+  "c3450a218285bbbd3ec651e96e4ac3698cb3765ef7739a4676ab63f9f618178f"
 dist_tag="latest"
 
 packages=(
