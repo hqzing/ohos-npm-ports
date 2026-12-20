@@ -22,23 +22,29 @@
  }
  
  /// Create or validate a process-shared lock directory in a stable location
-@@ -47,12 +56,18 @@
+@@ -51,7 +60,7 @@
      Ok(PathBuf::from("/tmp"))
  }
  
 -#[cfg(all(unix, not(target_os = "android")))]
 +#[cfg(all(unix, not(any(target_os = "android", target_env = "ohos"))))]
- fn user_lock_root() -> io::Result<PathBuf> {
-     Ok(xdg_runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"))
+ #[expect(
+     clippy::unnecessary_wraps,
+     reason = "the Windows twin reads the local app data directory, which can fail"
+@@ -61,6 +70,16 @@
          .unwrap_or_else(|| PathBuf::from("/tmp")))
  }
  
 +#[cfg(target_env = "ohos")]
++#[expect(
++    clippy::unnecessary_wraps,
++    reason = "the Windows twin reads the local app data directory, which can fail"
++)]
 +fn user_lock_root() -> io::Result<PathBuf> {
 +    Ok(xdg_runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"))
 +        .unwrap_or_else(|| PathBuf::from(OHOS_TEMP_DIR)))
 +}
 +
  #[cfg(target_os = "android")]
- fn user_lock_root() -> io::Result<PathBuf> {
-     Ok(xdg_runtime_dir(std::env::var_os("XDG_RUNTIME_DIR"))
+ #[expect(
+     clippy::unnecessary_wraps,
