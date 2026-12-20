@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="nw"
 upstream="nw"
-version="0.121.0"
+version="0.122.0"
 revision=1
 source="https://registry.npmjs.org/nw/-/nw-${version}.tgz"
-sha256="268b1a4e41944620cda403099777baf232d2d76bc619cf9cf80479cc9de67e11"
+sha256="93ddfbea1875cf04aff0fbe5245f986044e1a1a520f79d11c6b7e1f16f0de3ca"
 dist_tag="latest"
 
 packages=(
