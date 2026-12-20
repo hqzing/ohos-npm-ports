@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 pkgname="turbo"
 upstream="turbo"
-version="2.11.14"
+version="2.11.17"
 revision=1
 dist_tag="latest"
 
 packages=(
   "build/turbo-${version}"
 )
-ghostty_commit=5147c0a503cdeed7615cce245cdd815ed7a6b692
+ghostty_version=1.1.0
 rust_nightly=2026-07-03
 source="https://codeload.github.com/vercel/turborepo/tar.gz/refs/tags/v${version}"
-sha256="72e1653aa662ad4e0efcadc1e0fa32ae71fcb68488e7b0eab7e213be69f1db99"
+sha256="59fc21f3b554be1f63c569132cf964f6f69dc555bd4179a6b7efa7704433da65"
 resource "zig" \
   "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz" \
   "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"
@@ -19,8 +19,8 @@ resource "rust_nightly" \
   "https://static.rust-lang.org/dist/${rust_nightly}/rust-nightly-aarch64-unknown-linux-ohos.tar.gz" \
   "3191de904f37ab70d64fe7b125b7d0f77ed5f6570ca409582f6966d1672174d9"
 resource "ghostty" \
-  "https://codeload.github.com/ghostty-org/ghostty/tar.gz/${ghostty_commit}" \
-  "71c5b5d2ad2a2351dba79725c428a3065b51addc533ca8ec88114f1a9cfa7b10"
+  "https://release.files.ghostty.org/libghostty-vt/${ghostty_version}/libghostty-vt-${ghostty_version}.tar.gz" \
+  "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570"
 
 build() {
   # Source build of turbo for OpenHarmony (no prebuilt binaries): the Rust CLI
@@ -69,14 +69,26 @@ build() {
   # Tarballs avoid a full git clone; cargo still resolves its own git dependencies.
   extract_source "$NPMBUILD_WORK_DIR/turborepo-${version}"
 
-  # libghostty-vt-sys's build.rs git-clones ghostty at this pinned commit;
-  # pre-seed via GHOSTTY_SOURCE_DIR.
+  # Build the official libghostty-vt release for OpenHarmony and expose its
+  # install prefix to the external libghostty-vt-sys crate through GHOSTTY_DIR.
   extract_resource "ghostty" "$NPMBUILD_WORK_DIR/ghostty-src"
-  export ghostty_source_dir="$NPMBUILD_WORK_DIR/ghostty-src"
+  ghostty_prefix="$NPMBUILD_WORK_DIR/ghostty-install"
+  cd "$NPMBUILD_WORK_DIR/ghostty-src"
+  zig build \
+    -Demit-lib-vt=true \
+    -Doptimize=ReleaseFast \
+    -Dcpu=baseline \
+    -Demit-xcframework=false \
+    -Dapp-runtime=none \
+    -Dtarget=aarch64-linux-musl \
+    --prefix "$ghostty_prefix" \
+    --cache-dir "$NPMBUILD_WORK_DIR/zig-cache"
+  test -s "$ghostty_prefix/lib/libghostty-vt.a"
+  export GHOSTTY_DIR="$ghostty_prefix"
+  export LIBGHOSTTY_VT_SYS_CPU=baseline
 
   cd "$NPMBUILD_WORK_DIR/turborepo-${version}"
   patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-wrapper.patch"
-  patch -p1 <"$NPMBUILD_DIR/patches/0005-libghostty-vt-sys-ohos-zig-target.patch"
 
   # Vendor the three crates that need OHOS fixes (same pattern bun-pty uses for
   # portable-pty), then wire up [patch.crates-io] + Cargo.lock via 0003/0004.

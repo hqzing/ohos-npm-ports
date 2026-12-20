@@ -1,11 +1,12 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -212,2 +212,8 @@
- [patch.crates-io]
-+# OHOS port: nix 0.26.2 predates *-unknown-linux-ohos support; fold ohos into its musl cfgs.
+@@ -261,3 +261,9 @@
+ # Schema generation
+ schemars = "0.8.16"
+ ts-rs = { version = "11.1.0", features = ["serde-compat"] }
++
++# OHOS port: replace crates that lack OpenHarmony support with local adaptations.
++[patch.crates-io]
 +nix = { path = "vendor/nix" }
-+# OHOS port: OHOS musl has no qsort_r; extend zstd's __ANDROID__ carve-outs to __OHOS__.
 +zstd-sys = { path = "vendor/zstd-sys" }
-+# OHOS port: upstream forces the CMake builder on ohos, which drops the aarch64 assembly.
 +aws-lc-sys = { path = "vendor/aws-lc-sys" }
- # Keep the native Ghostty pin, bindings, and platform build patches together.
