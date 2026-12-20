@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import childProcess from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -33,10 +34,11 @@ export default async function test({ helper, importPackage, requirePackage, reso
     assert.equal(pkg.version, `${version}-${revision}`);
     const packageRoot = dirname(resolvePackage('tsrs/package.json'));
     const platform = await import(pathToFileURL(join(packageRoot, 'lib/platform.js')).href);
-    assert.equal(platform.getPlatformPackageName('openharmony', 'arm64'), '@tsrs/openharmony-arm64');
-    assert.equal(platform.getPlatformPackageName('darwin', 'arm64'), '@tsrs/darwin-arm64');
-    assert.equal(platform.getPlatformPackageName('win32', 'x64'), '@tsrs/win32-x64');
-    assert.match(platform.getPlatformPackageName('linux', 'arm64'), /^@tsrs\/linux-arm64-(gnu|musl)$/);
+    const platformModules = { fs, childProcess };
+    assert.equal(platform.getPlatformPackageName(platformModules, 'openharmony', 'arm64'), '@tsrs/openharmony-arm64');
+    assert.equal(platform.getPlatformPackageName(platformModules, 'darwin', 'arm64'), '@tsrs/darwin-arm64');
+    assert.equal(platform.getPlatformPackageName(platformModules, 'win32', 'x64'), '@tsrs/win32-x64');
+    assert.match(platform.getPlatformPackageName(platformModules, 'linux', 'arm64'), /^@tsrs\/linux-arm64-(gnu|musl)$/);
     if (process.platform === 'openharmony') {
       const nativeFile = resolvePackage('@tsrs/openharmony-arm64/package.json');
       assert.equal(requirePackage('@tsrs/openharmony-arm64/package.json').version, pkg.version);

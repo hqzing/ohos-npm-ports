@@ -10,7 +10,9 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const root = require("tsrs");
-assert.match(root.version, /^\d+\.\d+\.\d+.*-ts/);
+const pkg = require("tsrs/package.json");
+assert.equal(root.version, pkg.version);
+assert.match(root.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 assert.match(root.typescriptCommit, /^[0-9a-f]{40}$/);
 
 const sync = await import("tsrs/sync");

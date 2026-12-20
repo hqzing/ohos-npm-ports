@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -18,10 +18,11 @@ const binary = path.join(path.dirname(nativeFile), 'tsrs');
 assert(fs.existsSync(binary));
 assert(fs.existsSync(path.join(path.dirname(nativeFile), 'lib.es5.d.ts')));
 const { getPlatformPackageName } = await import(pathToFileURL(path.join(path.dirname(pkgFile), 'lib/platform.js')));
-assert.equal(getPlatformPackageName('openharmony', 'arm64'), '@tsrs/openharmony-arm64');
-assert.equal(getPlatformPackageName('darwin', 'arm64'), '@tsrs/darwin-arm64');
-assert.equal(getPlatformPackageName('win32', 'x64'), '@tsrs/win32-x64');
-assert.match(getPlatformPackageName('linux', 'arm64'), /^@tsrs\/linux-arm64-(gnu|musl)$/);
+const platformModules = { fs, childProcess };
+assert.equal(getPlatformPackageName(platformModules, 'openharmony', 'arm64'), '@tsrs/openharmony-arm64');
+assert.equal(getPlatformPackageName(platformModules, 'darwin', 'arm64'), '@tsrs/darwin-arm64');
+assert.equal(getPlatformPackageName(platformModules, 'win32', 'x64'), '@tsrs/win32-x64');
+assert.match(getPlatformPackageName(platformModules, 'linux', 'arm64'), /^@tsrs\/linux-arm64-(gnu|musl)$/);
 const project = path.join(root, 'fixture');
 fs.mkdirSync(project, { recursive: true });
 fs.writeFileSync(path.join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, files: ['index.ts'] }));
