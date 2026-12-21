@@ -1,0 +1,16 @@
+--- a/lib/resolve-bindings.js
++++ b/lib/resolve-bindings.js
+@@ -24,2 +24,3 @@ function getDefaultBindings (options = {}) {
+     platform === 'android' ||
++    platform === 'openharmony' ||
+     process.env.BLUETOOTH_HCI_SOCKET_UART_PORT ||
+--- a/package.json
++++ b/package.json
+@@ -12,6 +12,7 @@
+     "linux",
+     "android",
+     "freebsd",
++    "openharmony",
+     "win32"
+   ],
+   "scripts": {

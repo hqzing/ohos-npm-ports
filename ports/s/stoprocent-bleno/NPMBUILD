@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+pkgname="stoprocent-bleno"
+upstream="@stoprocent/bleno"
+version="0.13.1"
+revision=1
+source="https://registry.npmjs.org/@stoprocent/bleno/-/bleno-0.13.1.tgz"
+sha256="2b5c1e864dcc159dcdd3989958ff39d02b2a0f3ff0f00d0cdcac49b2a7983bdf"
+hci_socket_version="2.3.0"
+resource "hci_socket" \
+  "https://registry.npmjs.org/@stoprocent/bluetooth-hci-socket/-/bluetooth-hci-socket-${hci_socket_version}.tgz" \
+  "e0c0d8422c000b5c93ef975d2b03109034dce1d6aab47ee9b9a826eb7b08d7dd"
+dist_tag="latest"
+
+slot_name="${pkgname}-hci-socket"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/hci-socket/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-hci-support.patch"
+  grep -q "platform === 'openharmony'" lib/resolve-bindings.js
+  grep -q '"openharmony"' package.json
+  manifest_remove_script package.json install
+  node --check index.js
+  node --check lib/resolve-bindings.js
+
+  # Run the complete upstream unit test suite against the patched package.
+  local test_tools_dir="$NPMBUILD_WORK_DIR/test-tools"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev --omit=optional
+  rm -rf "$test_tools_dir"
+  npm install --prefix "$test_tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save mocha@10.7.0 should@13.2.3
+  NODE_PATH="$package_dir/node_modules:$test_tools_dir/node_modules" \
+    "$test_tools_dir/node_modules/.bin/mocha" --recursive "test/*.test.js" --exit
+  rm -rf "$test_tools_dir"
+
+  # Verify the patched default binding selects the HCI bindings on OpenHarmony
+  # without requiring a Bluetooth adapter or the optional native dependency.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const root = process.argv[2];
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === '@stoprocent/bluetooth-hci-socket') {
+    return { loadDriver: () => class FakeBluetoothHciSocket {} };
+  }
+  return originalLoad.call(this, request, parent, isMain);
+};
+const bleno = require(root);
+assert.equal(typeof bleno.startAdvertising, 'function');
+assert.equal(typeof bleno.withBindings, 'function');
+assert.ok(bleno._bindings && bleno._bindings._hci, 'default binding must be the HCI binding');
+NODE
+
+  rm -rf node_modules package-lock.json
+  rm -f binding.gyp
+  manifest_set_dependency optionalDependencies package.json '@stoprocent/bluetooth-hci-socket' "npm:${slot_package}@${version}"
+  grep -q "npm:${slot_package}@${version}" package.json
+
+  # No Node addon is built for OpenHarmony; disable npm's implicit node-gyp
+  # rebuild triggered by binding.gyp while retaining upstream prebuilds.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"gypfile": false' package.json
+}
+
+package() {
+  cd "$package_dir"
+  test ! -e node_modules
+  test ! -e build
+  test ! -e binding.gyp
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check lib/resolve-bindings.js
+  node --check lib/bleno.js
+  grep -q "platform === 'openharmony'" lib/resolve-bindings.js
+
+  node - "$package_dir" "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.js');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.optionalDependencies?.['@stoprocent/bluetooth-hci-socket'], `npm:${slotPackage}@${version}`);
+assert.ok(pkg.dependencies?.debug);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+for (const file of [
+  'index.js',
+  'index.d.ts',
+  'lib/resolve-bindings.js',
+  'test/bleno.test.js',
+  'test/characteristic.test.js',
+  'test/descriptor.test.js',
+]) {
+  assert.ok(fs.existsSync(path.join(root, file)), `missing package file: ${file}`);
+}
+NODE
+}
+
+slot_hci_socket_prepare() {
+  extract_resource "hci_socket" "$slot_package_dir"
+}
+
+slot_hci_socket_build() {
+  cd "$slot_package_dir"
+
+  patch -p1 <"$NPMBUILD_SLOT_DIR/patches/0001-openharmony-native-driver.patch"
+  grep -q "platform === 'openharmony'" index.js
+  node --check index.js
+  node --check lib/native.js
+
+  # Repackage the pinned HCI socket dependency as a slot package sharing this
+  # port's version while preserving its upstream runtime dependencies.
+  node - "$slot_package_dir/package.json" "$version" <<'NODE'
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.version = version;
+pkg.os = [...new Set([...(pkg.os ?? []), 'openharmony'])];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"openharmony"' package.json
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev --omit=optional node-gyp@13.2.0
+  ./node_modules/.bin/node-gyp rebuild --jobs=max --nodedir="$(brew --prefix node)"
+  test -s build/Release/bluetooth_hci_socket.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/bluetooth_hci_socket.node prebuilds/openharmony-arm64/@stoprocent+bluetooth-hci-socket.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/@stoprocent+bluetooth-hci-socket.node
+  chmod 0644 prebuilds/openharmony-arm64/@stoprocent+bluetooth-hci-socket.node
+
+  # Remove local build output so loader verification exercises the published prebuild.
+  rm -rf build
+
+  node - "$slot_package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const hci = require(root);
+const NativeDriver = hci.loadDriver('native');
+assert.equal(typeof NativeDriver, 'function');
+const socket = new NativeDriver();
+assert.equal(typeof socket.bindRaw, 'function');
+assert.equal(typeof socket.isDevUp, 'function');
+const prebuild = path.join(root, 'prebuilds', 'openharmony-arm64', '@stoprocent+bluetooth-hci-socket.node');
+const shared = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return file; }
+});
+assert.ok(shared.includes(fs.realpathSync(prebuild)), `node-gyp-build did not select ${prebuild}`);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+slot_hci_socket_package() {
+  cd "$slot_package_dir"
+  test ! -e node_modules
+  test ! -e build
+  if find . -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check lib/native.js
+  grep -q "platform === 'openharmony'" index.js
+
+  node - "$slot_package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.dependencies?.['node-addon-api']);
+for (const dir of ['openharmony-arm64', 'linux-x64', 'linux-arm64', 'darwin-x64+arm64', 'win32-x64']) {
+  assert.ok(fs.existsSync(path.join(root, 'prebuilds', dir)), `missing prebuild directory: ${dir}`);
+}
+const prebuild = path.join(root, 'prebuilds', 'openharmony-arm64', '@stoprocent+bluetooth-hci-socket.node');
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = require(prebuild);
+assert.equal(typeof addon.BluetoothHciSocket, 'function');
+const instance = new addon.BluetoothHciSocket();
+assert.equal(typeof instance.bindRaw, 'function');
+assert.equal(typeof instance.getDeviceList, 'function');
+NODE
+}
