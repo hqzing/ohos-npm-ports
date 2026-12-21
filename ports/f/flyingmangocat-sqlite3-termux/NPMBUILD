@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+pkgname="flyingmangocat-sqlite3-termux"
+upstream="@flyingmangocat/sqlite3-termux"
+version="5.1.6-termux.1"
+revision=1
+# The fork pins a custom npm prerelease without a matching GitHub tag; review
+# the base node-sqlite3 source tag and prebuilt matrix before upgrading.
+bump=false
+source="https://registry.npmjs.org/@flyingmangocat/sqlite3-termux/-/sqlite3-termux-${version}.tgz"
+sha256="fc85654db402c61bbcfbdfb7de2201476ee7e4b376c30f48feacacff6d160c48"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+resource "upstream" \
+  "https://codeload.github.com/TryGhost/node-sqlite3/tar.gz/refs/tags/v${version%%-*}" \
+  "b077c6cd80b8005987e8580a964f2e3159b37883d14fd26ae38d224d191772cd"
+resource "darwin_arm64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-darwin-unknown-arm64.tar.gz" \
+  "2e6d219ba28115aca02961a4395a958c5bcc870017c955662f8c1ed56817ab05"
+resource "darwin_x64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-darwin-unknown-x64.tar.gz" \
+  "91121cc5fff303f112f4119264c311f20cc8730a828f8cf78b99709940ab93bb"
+resource "linux_arm64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-linux-glibc-arm64.tar.gz" \
+  "4cfa941ac72e76eac65bb1e6e4668fd5c94c2179c8680c4a445f77644e819d08"
+resource "linux_x64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-linux-glibc-x64.tar.gz" \
+  "d31475a48731bda50747d4187f46f028565e84086473b55e165e9e4447430164"
+resource "linuxmusl_arm64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-linux-musl-arm64.tar.gz" \
+  "9df23d372739ab24fd23b4c708c38aeabe61a95ef29f7830627989b6d59209b7"
+resource "linuxmusl_x64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-linux-musl-x64.tar.gz" \
+  "2318660e9a49080b81a349b113793a73a2bcc8b6905d9e07d1e8c235e14968e3"
+resource "win32_ia32" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-win32-unknown-ia32.tar.gz" \
+  "19ecb7431faa0b3deae7721c7fba69ec78c4a9143f4e75f09f7d066de1607d87"
+resource "win32_x64" \
+  "https://github.com/TryGhost/node-sqlite3/releases/download/v${version%%-*}/napi-v6-win32-unknown-x64.tar.gz" \
+  "25572c1f2743059c274d7009c7c308d23f948f48ca41049c1c86ad73d13d9b0c"
+
+source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version%%-*}"
+prebuilt_dir="$NPMBUILD_WORK_DIR/prebuilts"
+node_gyp_version="13.2.0"
+
+prepare() {
+  extract_source "$source_dir"
+  # The npm tarball omits the upstream test suite; fetch the matching
+  # node-sqlite3 source tag as a verified resource so build() can run it.
+  extract_resource "upstream" "$upstream_dir"
+  for platform in \
+    darwin_arm64 darwin_x64 linux_arm64 linux_x64 \
+    linuxmusl_arm64 linuxmusl_x64 win32_ia32 win32_x64; do
+    extract_resource "$platform" "$prebuilt_dir/$platform"
+  done
+}
+
+build() {
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-node-gyp-build.patch"
+  grep -q '"target_name": "node_sqlite3"' binding.gyp
+  grep -q 'NAPI_VERSION=6' binding.gyp
+  grep -q "require('node-gyp-build')(__dirname + '/..')" lib/sqlite3-binding.js
+  grep -q '((sqlite3_destructor_type)-1)' src/statement.cc
+  node --check lib/sqlite3-binding.js
+
+  # Replace install-time node-pre-gyp downloads with a packaged prebuilds
+  # layout resolved by node-gyp-build on every supported platform.
+  manifest_remove_dependency dependencies package.json '@mapbox/node-pre-gyp'
+  manifest_set_dependency dependencies package.json node-gyp-build '^4.8.4'
+  manifest_set_dependency peerDependencies package.json node-gyp "$node_gyp_version"
+  manifest_set_dependency optionalDependencies package.json node-gyp "$node_gyp_version"
+  manifest_remove_script package.json build build:debug pack
+  manifest_add_files package.json prebuilds/
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+pkg.scripts.install = 'node-gyp-build';
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # Install build tooling without lifecycle scripts, then compile the N-API
+  # addon from the bundled SQLite amalgamation with the OpenHarmony toolchain.
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  test -x node_modules/.bin/node-gyp
+  test "$(node -p "require('node-gyp/package.json').version")" = "$node_gyp_version"
+  node_modules/.bin/node-gyp rebuild --nodedir="$(node -p 'process.config.variables.node_prefix')" --jobs=max
+  test -s build/Release/node_sqlite3.node
+
+  # Keep the verified upstream desktop prebuilds and add the source-built
+  # OpenHarmony binding in the node-gyp-build layout.
+  mkdir -p prebuilds/darwin-arm64 prebuilds/darwin-x64 prebuilds/linux-arm64 prebuilds/linux-x64 \
+    prebuilds/win32-ia32 prebuilds/win32-x64 prebuilds/openharmony-arm64
+  cp "$prebuilt_dir/darwin_arm64/node_sqlite3.node" prebuilds/darwin-arm64/node_sqlite3.node
+  cp "$prebuilt_dir/darwin_x64/node_sqlite3.node" prebuilds/darwin-x64/node_sqlite3.node
+  cp "$prebuilt_dir/linux_arm64/node_sqlite3.node" prebuilds/linux-arm64/node_sqlite3.glibc.node
+  cp "$prebuilt_dir/linuxmusl_arm64/node_sqlite3.node" prebuilds/linux-arm64/node_sqlite3.musl.node
+  cp "$prebuilt_dir/linux_x64/node_sqlite3.node" prebuilds/linux-x64/node_sqlite3.glibc.node
+  cp "$prebuilt_dir/linuxmusl_x64/node_sqlite3.node" prebuilds/linux-x64/node_sqlite3.musl.node
+  cp "$prebuilt_dir/win32_ia32/node_sqlite3.node" prebuilds/win32-ia32/node_sqlite3.node
+  cp "$prebuilt_dir/win32_x64/node_sqlite3.node" prebuilds/win32-x64/node_sqlite3.node
+  cp build/Release/node_sqlite3.node prebuilds/openharmony-arm64/node_sqlite3.node
+  chmod 0644 prebuilds/*/*.node
+
+  # Remove local build output so loader checks and tests exercise the packaged
+  # OpenHarmony prebuild instead of build/Release.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').path(process.cwd())")
+  case "$resolved_path" in
+    "$source_dir/prebuilds/openharmony-arm64/node_sqlite3.node") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  # Run the complete upstream Mocha suite against the packaged prebuild.
+  cp -R "$upstream_dir/test" test
+  node test/support/createdb.js
+  node - <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const Mocha = require('mocha');
+const mocha = new Mocha({ reporter: 'spec', timeout: 480000 });
+const testDir = path.join(process.cwd(), 'test');
+const files = fs.readdirSync(testDir)
+  .filter((file) => file.endsWith('.js') && !file.startsWith('.'))
+  .sort();
+if (files.length === 0) throw new Error('upstream test files are missing');
+for (const file of files) mocha.addFile(path.join(testDir, file));
+mocha.run((failures) => {
+  if (failures !== 0) process.exitCode = 1;
+});
+NODE
+  rm -rf test somefile
+
+  # Verify loader resolution, ELF target, and a real native query.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'node_sqlite3.node');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const sqlite3 = require('./');
+const db = new sqlite3.Database(':memory:');
+db.get('SELECT sqlite_version() AS version', (error, row) => {
+  assert.ifError(error);
+  assert.equal(row.version, sqlite3.VERSION);
+  db.close((closeError) => assert.ifError(closeError));
+});
+NODE
+}
+
+package() {
+  cd "$source_dir"
+
+  test ! -d build
+  test ! -d test
+  test ! -e somefile
+  test ! -e package-lock.json
+
+  for prebuild in \
+    darwin-arm64/node_sqlite3.node \
+    darwin-x64/node_sqlite3.node \
+    linux-arm64/node_sqlite3.glibc.node \
+    linux-arm64/node_sqlite3.musl.node \
+    linux-x64/node_sqlite3.glibc.node \
+    linux-x64/node_sqlite3.musl.node \
+    win32-ia32/node_sqlite3.node \
+    win32-x64/node_sqlite3.node \
+    openharmony-arm64/node_sqlite3.node; do
+    test -s "prebuilds/${prebuild}"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check lib/sqlite3-binding.js
+  node --check lib/sqlite3.js
+  node --check lib/trace.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.equal(pkg.dependencies?.['@mapbox/node-pre-gyp'], undefined);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+for (const name of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[name], undefined, 'unexpected lifecycle script: ' + name);
+}
+for (const name of ['build', 'build:debug', 'pack']) {
+  assert.equal(pkg.scripts?.[name], undefined, 'unexpected packaging script: ' + name);
+}
+
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'node_sqlite3.node');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const sqlite3 = require('./');
+assert.equal(typeof sqlite3.Database, 'function');
+assert.equal(typeof sqlite3.Statement, 'function');
+assert.equal(typeof sqlite3.Backup, 'function');
+const db = new sqlite3.Database(':memory:');
+db.get('SELECT sqlite_version() AS version', (error, row) => {
+  assert.ifError(error);
+  assert.equal(row.version, sqlite3.VERSION);
+  db.close((closeError) => assert.ifError(closeError));
+});
+NODE
+
+  rm -rf node_modules package-lock.json
+}

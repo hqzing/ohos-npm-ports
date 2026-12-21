@@ -1,0 +1,40 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -6,7 +6,7 @@
+   },
+   "targets": [
+     {
+-      "target_name": "<(module_name)",
++      "target_name": "node_sqlite3",
+       "cflags!": [ "-fno-exceptions" ],
+       "cflags_cc!": [ "-fno-exceptions" ],
+       "xcode_settings": { "GCC_ENABLE_CPP_EXCEPTIONS": "YES",
+@@ -51,18 +51,7 @@
+         "src/node_sqlite3.cc",
+         "src/statement.cc"
+       ],
+-      "defines": [ "NAPI_VERSION=<(napi_build_version)", "NAPI_DISABLE_CPP_EXCEPTIONS=1" ]
+-    },
+-    {
+-      "target_name": "action_after_build",
+-      "type": "none",
+-      "dependencies": [ "<(module_name)" ],
+-      "copies": [
+-          {
+-            "files": [ "<(PRODUCT_DIR)/<(module_name).node" ],
+-            "destination": "<(module_path)"
+-          }
+-      ]
++      "defines": [ "NAPI_VERSION=6", "NAPI_DISABLE_CPP_EXCEPTIONS=1" ]
+     }
+   ]
+ }
+--- a/lib/sqlite3-binding.js
++++ b/lib/sqlite3-binding.js
+@@ -1,5 +1 @@
+-const binary = require('@mapbox/node-pre-gyp');
+-const path = require('path');
+-const binding_path = binary.find(path.resolve(path.join(__dirname,'../package.json')));
+-const binding = require(binding_path);
+-module.exports = exports = binding;
++module.exports = require('node-gyp-build')(__dirname + '/..');
