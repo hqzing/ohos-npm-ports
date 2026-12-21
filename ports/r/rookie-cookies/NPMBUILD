@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+pkgname="rookie-cookies"
+upstream="rookie-cookies"
+version="0.6.0"
+revision=1
+source="https://registry.npmjs.org/rookie-cookies/-/rookie-cookies-0.6.0.tgz"
+sha256="e70b37481fff084c8ee4957c6ac6fa69f329afb1d7e890b69f7bf62564b9135b"
+resource "upstream_source" \
+  "https://codeload.github.com/teng-lin/rookie-cookies/tar.gz/refs/tags/v${version}" \
+  "0bcbc3ac3672e6de767f04e49aa9eb60482d7441d8ad2b70d06ead98785bbdaa"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="rookie_cookies.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  # Build the N-API cdylib from the matching upstream source tag with the
+  # container's OpenHarmony aarch64 toolchain instead of fetching a desktop
+  # prebuild. The Rust target maps to target_os=linux with target_env=ohos, so
+  # the core crate's Unix browser and SQLite paths compile for OpenHarmony.
+  cd "$source_dir"
+  export CARGO_HOME="$build_dir/cargo-home"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p rookie-cookies-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/librookie_cookies_node.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/librookie_cookies_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Upstream's generated napi-rs loader already probes the package-local
+  # OpenHarmony binding before consulting optional desktop platform packages.
+  # Publish only the generated facade, declarations, license, and binding.
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./rookie_cookies.openharmony-arm64.node" index.js
+  manifest_set_files package.json index.js index.d.ts "$native_binary" README.md LICENSE.md
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const binary = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'source-only build scripts must be removed');
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require('./index.js');
+for (const name of [
+  'CancellationHandle',
+  'version',
+  'toNetscape',
+  'extractFromPath',
+  'cookiesFromPath',
+  'supportedBrowsers',
+  'browserProfiles',
+  'read',
+  'fromPath',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export: ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.basename(file) === binary),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`,
+);
+assert.match(api.version(), /^\d+\.\d+\.\d+/, 'native version() must return a version string');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./rookie_cookies.openharmony-arm64.node" index.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['index.js', 'index.d.ts', binary, 'README.md', 'LICENSE.md']) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must not be published');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'upstream desktop optional platform packages must remain');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('rookie-cookies-'), `unexpected optional dependency: ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+
+const binaryPath = path.resolve(binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require('./index.js');
+for (const name of [
+  'CancellationHandle',
+  'version',
+  'toNetscape',
+  'anyBrowser',
+  'extractFromPath',
+  'cookiesFromPath',
+  'firefox',
+  'chrome',
+  'load',
+  'supportedBrowsers',
+  'profiles',
+  'report',
+  'browserProfiles',
+  'browserReport',
+  'loadReport',
+  'ReadResult',
+  'read',
+  'jar',
+  'fromPath',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export: ${name}`);
+}
+NODE
+}

@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import {
+  closeSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fixtures } from './fixtures.mjs';
+
+const upstream = 'rookie-cookies';
+const portPackage = '@ohos-npm-ports/rookie-cookies';
+const nativeBinary = 'rookie_cookies.openharmony-arm64.node';
+const expectedExports = [
+  'CancellationHandle',
+  'version',
+  'toNetscape',
+  'anyBrowser',
+  'extractFromPath',
+  'cookiesFromPath',
+  'chromiumCookiesFromPath',
+  'chromiumCookiesFromPathDetailed',
+  'firefox',
+  'zen',
+  'librewolf',
+  'cachy',
+  'chrome',
+  'brave',
+  'arc',
+  'edge',
+  'opera',
+  'operaGx',
+  'chromium',
+  'vivaldi',
+  'load',
+  'octoBrowser',
+  'internetExplorer',
+  'safari',
+  'chromiumBased',
+  'chromiumBasedDetailed',
+  'firefoxProfiles',
+  'firefoxProfile',
+  'chromeProfiles',
+  'chromeProfile',
+  'firefoxBased',
+  'firefoxBasedDetailed',
+  'supportedBrowsers',
+  'browserProfiles',
+  'browserReport',
+  'loadReport',
+  'ReadResult',
+  'read',
+  'jar',
+  'profiles',
+  'report',
+  'fromPath',
+];
+
+function decodeFixture(encoded) {
+  return Buffer.from(encoded.replace(/\s/g, ''), 'base64');
+}
+
+function assertAarch64Elf(file) {
+  const stat = lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+  assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+  assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+  const header = Buffer.alloc(20);
+  const fd = openSync(file, 'r');
+  try {
+    readSync(fd, header, 0, header.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+  assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+  assert.equal(header[5], 1, 'binding must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+}
+
+async function captureRejection(promise) {
+  let error;
+  await assert.rejects(promise, (caught) => {
+    error = caught;
+    return true;
+  });
+  return error;
+}
+
+function captureThrow(action) {
+  let error;
+  assert.throws(action, (caught) => {
+    error = caught;
+    return true;
+  });
+  return error;
+}
+
+export default async function test({ resolvePackage, mode, version, revision, requirePackage }) {
+  const manifestPath = resolvePackage(`${upstream}/package.json`);
+  const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.equal(pkg.name, mode === 'overrides' ? portPackage : upstream);
+  assert.equal(pkg.version, mode === 'overrides' ? `${version}-${revision}` : version);
+
+  const packageDir = dirname(manifestPath);
+  if (mode === 'overrides') {
+    assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+    assert.ok(pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+    assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'source-only build scripts must be removed');
+    const optional = pkg.optionalDependencies ?? {};
+    assert.equal(Object.keys(optional).length, 5, 'upstream desktop platform packages must remain');
+    for (const [name, range] of Object.entries(optional)) {
+      assert.ok(name.startsWith('rookie-cookies-'), `unexpected optional dependency: ${name}`);
+      assert.equal(range, version, `optionalDependencies["${name}"] must track the upstream version`);
+    }
+  }
+
+  if (process.platform === 'openharmony' && mode === 'overrides') {
+    const binaryPath = join(packageDir, nativeBinary);
+    assertAarch64Elf(binaryPath);
+  }
+
+  const api = requirePackage(upstream);
+  for (const name of expectedExports) {
+    assert.equal(typeof api[name], 'function', `missing export: ${name}`);
+  }
+  assert.equal(typeof api.version(), 'string');
+  assert.ok(api.version().length > 0, 'version() must return a non-empty string');
+
+  if (process.platform === 'openharmony' && mode === 'overrides') {
+    const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+    assert.ok(
+      loaded.some((file) => file.endsWith(`/${nativeBinary}`)),
+      `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`,
+    );
+  }
+
+  const handle = new api.CancellationHandle();
+  assert.equal(handle.isCancelled, false);
+  assert.equal(handle.cancel(), true, 'first cancel() must take effect');
+  assert.equal(handle.isCancelled, true);
+  assert.equal(handle.cancel(), false, 'a cancelled handle stays cancelled');
+
+  const netscape = api.toNetscape([{
+    domain: '#HttpOnly_.exa\tmple\r.test',
+    path: '/line\npath',
+    secure: false,
+    expires: undefined,
+    name: 'na\tme',
+    value: 'safe\n.evil.test\tTRUE\t/\tTRUE\t1\tforged\tvalue\r',
+    httpOnly: true,
+    sameSite: 0,
+  }]);
+  assert.match(netscape, /^# Netscape HTTP Cookie File\n# Generated by rookie-cookies /);
+  assert.ok(
+    netscape.includes(
+      '#HttpOnly_%23HttpOnly_.exa%09mple%0D.test\tFALSE\t/line%0Apath\tFALSE\t0\t'
+        + 'na%09me\tsafe%0A.evil.test%09TRUE%09/%09TRUE%091%09forged%09value%0D\n',
+    ),
+    'Netscape escaping must neutralize tabs, CR, and LF in every field',
+  );
+
+  const browsers = await api.supportedBrowsers();
+  assert.ok(Array.isArray(browsers) && browsers.length > 0, 'supportedBrowsers() must return the OS registry');
+  const firefox = browsers.find((browser) => browser.id === 'firefox');
+  assert.ok(firefox, 'firefox must be registered');
+  assert.deepEqual(firefox.capabilities.persistentFormats, ['mozilla_sqlite']);
+  for (const browser of browsers) {
+    assert.equal(typeof browser.id, 'string');
+    assert.equal(typeof browser.displayName, 'string');
+    assert.equal(typeof browser.engine, 'string');
+    assert.ok(Array.isArray(browser.aliases));
+    assert.deepEqual(Object.keys(browser.capabilities).sort(), [
+      'availableDecryptionTiers',
+      'declaredDecryptionTiers',
+      'persistentFormats',
+      'sessionFormats',
+    ]);
+  }
+
+  const unknownBrowser = await captureRejection(api.browserProfiles('not_a_browser'));
+  assert.equal(unknownBrowser.kind, 'request');
+  assert.equal(unknownBrowser.code, 'InvalidArg');
+  assert.equal(unknownBrowser.rookieCode, 'unknown_browser');
+  assert.equal(unknownBrowser.stopReason, null);
+  assert.deepEqual(unknownBrowser.profileIds, []);
+
+  const summary = {
+    exports: expectedExports.length,
+    browsers: browsers.length,
+    firefoxCookies: 0,
+    detailedContexts: 0,
+    chromiumCookies: 0,
+    chromiumDetailed: 0,
+    netscape: true,
+    cancellation: true,
+    header: true,
+    errors: true,
+  };
+  const workDir = mkdtempSync(join(tmpdir(), 'rookie-cookies-port-'));
+  try {
+    const firefoxPath = join(workDir, 'firefox-cookies.sqlite');
+    writeFileSync(firefoxPath, decodeFixture(fixtures.firefoxSelected));
+    const firefoxCookies = await api.extractFromPath(firefoxPath, { domains: ['example.test'] });
+    summary.firefoxCookies = firefoxCookies.length;
+    assert.deepEqual(firefoxCookies.map(({ name }) => name), ['selected']);
+    assert.deepEqual(firefoxCookies[0], {
+      domain: '.example.test',
+      path: '/',
+      secure: false,
+      expires: 1700000000,
+      name: 'selected',
+      value: 'secondary',
+      httpOnly: false,
+      sameSite: 0,
+    });
+    const legacyCookies = await api.cookiesFromPath(firefoxPath, ['example.test']);
+    assert.deepEqual(legacyCookies, firefoxCookies);
+
+    const timeoutError = await captureRejection(api.cookiesFromPath(firefoxPath, null, 0));
+    assert.equal(timeoutError.kind, 'stopped');
+    assert.equal(timeoutError.code, 'GenericFailure');
+    assert.equal(timeoutError.rookieCode, 'timed_out');
+    assert.equal(timeoutError.stopReason, 'timed_out');
+
+    const cancelledError = await captureRejection(
+      api.cookiesFromPath(firefoxPath, null, undefined, handle),
+    );
+    assert.equal(cancelledError.kind, 'stopped');
+    assert.equal(cancelledError.code, 'Cancelled');
+    assert.equal(cancelledError.rookieCode, 'cancelled');
+    assert.equal(cancelledError.stopReason, 'cancelled');
+
+    const missingPath = join(workDir, 'missing.sqlite');
+    const missingError = await captureRejection(api.cookiesFromPath(missingPath));
+    assert.equal(missingError.kind, 'source');
+    assert.equal(missingError.code, 'InvalidArg');
+    assert.equal(missingError.rookieCode, 'not_a_regular_file');
+    assert.equal(missingError.pathRedacted, true);
+    assert.equal(missingError.message.includes(missingPath), false, 'the path must stay redacted');
+
+    const firefoxSnapshot = await api.fromPath({ path: firefoxPath, includeExpired: true });
+    assert.equal(firefoxSnapshot.cookies.length, 1);
+    const headerError = captureThrow(() => firefoxSnapshot.header('not a url'));
+    assert.equal(headerError.kind, 'request');
+    assert.equal(headerError.code, 'InvalidArg');
+    assert.equal(headerError.rookieCode, 'invalid_url');
+
+    const contextPath = join(workDir, 'firefox-context.sqlite');
+    writeFileSync(contextPath, decodeFixture(fixtures.firefoxContext));
+    const detailedRecords = await api.firefoxBasedDetailed(contextPath);
+    summary.detailedContexts = detailedRecords.length;
+    assert.equal(detailedRecords.length, 2);
+    assert.deepEqual(
+      Object.fromEntries(detailedRecords.map(({ cookie, context }) => [
+        cookie.value,
+        {
+          topFrameSiteKey: context.topFrameSiteKey,
+          partitionKey: context.partitionKey,
+          userContextId: context.userContextId,
+        },
+      ])),
+      {
+        work: {
+          topFrameSiteKey: null,
+          partitionKey: '(https,work.example)',
+          userContextId: 2,
+        },
+        personal: {
+          topFrameSiteKey: null,
+          partitionKey: '(https,personal.example)',
+          userContextId: 1,
+        },
+      },
+    );
+    const contextSnapshot = await api.fromPath({ path: contextPath });
+    assert.equal(
+      contextSnapshot.header({
+        url: 'https://example.com/',
+        topLevelSite: 'https://work.example',
+        userContextId: 2,
+        resource: 'navigation',
+      }),
+      'session=work',
+      'isolation-aware header must select the requested container',
+    );
+    const incompleteError = captureThrow(() => contextSnapshot.header('https://example.com/'));
+    assert.equal(incompleteError.kind, 'request');
+    assert.equal(incompleteError.rookieCode, 'incomplete_send_context');
+    assert.deepEqual(
+      incompleteError.required.slice().sort(),
+      ['top_level_site', 'user_context_id'],
+    );
+
+    const chromiumPath = join(workDir, 'Cookies');
+    writeFileSync(chromiumPath, decodeFixture(fixtures.chromiumPlaintext));
+    const chromiumCookies = await api.extractFromPath(chromiumPath, {
+      domains: ['example.test'],
+      plaintextOnly: true,
+      appBound: 'disabled',
+    });
+    summary.chromiumCookies = chromiumCookies.length;
+    assert.deepEqual(chromiumCookies.map(({ name }) => name), ['plain']);
+    const detailed = await api.fromPath({ path: chromiumPath, plaintextOnly: true });
+    summary.chromiumDetailed = detailed.cookies.length;
+    assert.equal(detailed.cookies.length, 2);
+    const plain = detailed.detailedCookies.find(({ cookie }) => cookie.name === 'plain');
+    assert.ok(plain, 'the plaintext Chromium cookie must keep its context');
+    assert.equal(plain.context.topFrameSiteKey, 'https://top.example');
+
+    const optionError = await captureRejection(
+      api.extractFromPath(chromiumPath, { browserId: 'chrome', plaintextOnly: true }),
+    );
+    assert.match(optionError.message, /mutually exclusive/);
+    const timeoutValidationError = await captureRejection(
+      api.extractFromPath(chromiumPath, { timeoutMs: -1 }),
+    );
+    assert.match(timeoutValidationError.message, /timeoutMs must be an integer/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+
+  return {
+    result: summary,
+    assets: [],
+  };
+}
