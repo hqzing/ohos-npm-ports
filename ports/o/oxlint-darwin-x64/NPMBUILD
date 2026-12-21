@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+pkgname="oxlint-darwin-x64"
+upstream="@oxlint/darwin-x64"
+version="1.43.0"
+revision=1
+source="https://registry.npmjs.org/@oxlint/darwin-x64/-/darwin-x64-${version}.tgz"
+sha256="bef6bfcab1f3188175e187112741f125786afea7a4e13dbb293f331e8d79c035"
+resource "upstream_source" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxlint_v${version}" \
+  "bcf09fda2749b3df123d2a08877dc9b8a7f7e14e8153d5e623e8056378c7986d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="oxlint.openharmony-arm64.node"
+legacy_binary="oxlint.darwin-x64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+
+  # The container provides a newer native OpenHarmony Rust toolchain directly;
+  # the upstream rustup pin would otherwise request an unavailable toolchain.
+  rm -f rust-toolchain.toml
+
+  # Upstream publishes only desktop N-API addons, but the oxlint crate already
+  # contains the N-API lint entry point and raw-transfer parser. Build the same
+  # 1.43.0 crate as an OpenHarmony AArch64 cdylib with release settings.
+  grep -q 'pub async fn lint' apps/oxlint/src/run.rs
+  grep -q 'pub fn raw_transfer_supported' apps/oxlint/src/run.rs
+
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export TARGET_CC=clang
+  cargo build --release --locked -p oxlint --lib --features allocator \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/liboxlint.so"
+
+  cd "$package_dir"
+  cp "$cargo_target_dir/release/liboxlint.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  grep -a -q 'napi_register_module_v1' "$native_binary"
+  grep -a -q 'oxlint' "$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f LICENSE
+
+  # Publish only the OpenHarmony binding and license; replace the macOS binary.
+  manifest_set_files package.json LICENSE "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.main = nativeBinary;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  grep -qF "\"main\": \"${native_binary}\"" package.json
+  grep -qF '"openharmony"' package.json
+  grep -qF '"arm64"' package.json
+  grep -qF "\"${native_binary}\"" package.json
+  ! grep -qF "\"${legacy_binary}\"" package.json
+
+  node - "$package_dir" "$native_binary" "$legacy_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, nativeBinary, legacyBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, nativeBinary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.type, 'commonjs');
+assert.equal(pkg.license, 'MIT');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['LICENSE', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.ok(!pkg.files.includes(legacyBinary), 'macOS binary must not be published');
+assert.equal(fs.existsSync(path.join(root, legacyBinary)), false, 'macOS binary must be removed');
+const binaryPath = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const api = require(root);
+for (const name of ['getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported']) {
+  assert.equal(typeof api[name], 'function', `missing native export ${name}`);
+}
+assert.equal(api.rawTransferSupported(), true, 'OpenHarmony raw transfer must be supported');
+JS
+}
