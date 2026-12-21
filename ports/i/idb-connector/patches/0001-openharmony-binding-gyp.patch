@@ -1,0 +1,70 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -7,9 +7,7 @@
+             "<!@(node -p \"require('node-addon-api').include\")"
+         ],
+         'sources': [
+-            'src/db2ia/db2ia.cc',
+-            'src/db2ia/dbconn.cc',
+-            'src/db2ia/dbstmt.cc'
++            'src/db2ia/db2ia.cc'
+         ],
+         'cflags': [
+             '-std=c++0x',
+@@ -18,27 +16,41 @@
+             '-Wno-unused-function',
+             '-g',
+             '-O2',
+-            '-DNAPI_DISABLE_CPP_EXCEPTIONS',
+-            '-I/QOpenSys/pkgs/include/cli'
++            '-DNAPI_DISABLE_CPP_EXCEPTIONS'
+         ],
+-        'ldflags': [
+-            '-Wl,-blibpath:/QOpenSys/pkgs/lib:/QOpenSys/usr/lib'
+-        ],
+-        'link_settings': {
+-            'libraries': [
+-                '-ldb400'
+-            ],
+-        }
++        'conditions': [
++            ['OS=="os400"', {
++                'sources': [
++                    'src/db2ia/dbconn.cc',
++                    'src/db2ia/dbstmt.cc'
++                ],
++                'cflags': [
++                    '-I/QOpenSys/pkgs/include/cli'
++                ],
++                'ldflags': [
++                    '-Wl,-blibpath:/QOpenSys/pkgs/lib:/QOpenSys/usr/lib'
++                ],
++                'link_settings': {
++                    'libraries': [
++                        '-ldb400'
++                    ],
++                }
++            }]
++        ]
+     },
+     {
+       "target_name": "action_after_build",
+       "type": "none",
+       "dependencies": [ 'db2ia' ],
+-      "copies": [
+-        {
+-          "files": [ "<(PRODUCT_DIR)/db2ia.node" ],
+-          "destination": "<(module_root_dir)/prebuilds/os400-ppc64"
+-        }
++      "conditions": [
++        ['OS=="os400"', {
++          "copies": [
++            {
++              "files": [ "<(PRODUCT_DIR)/db2ia.node" ],
++              "destination": "<(module_root_dir)/prebuilds/os400-ppc64"
++            }
++          ]
++        }]
+       ]
+     }
+   ]

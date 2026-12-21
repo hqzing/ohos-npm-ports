@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+pkgname="idb-connector"
+upstream="idb-connector"
+version="1.3.1"
+revision=1
+source="https://registry.npmjs.org/idb-connector/-/idb-connector-${version}.tgz"
+sha256="01337216aa96a3ad90261c152c299bf2eeec540d129043c955ef0b9e1eec1e0b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/db2ia.node"
+
+prepare() {
+  extract_source "$package_dir"
+  # Keep build tools outside the published package tree.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save node-gyp@13.2.0 node-gyp-build@4.8.4
+}
+
+build() {
+  local node_prefix
+
+  cd "$package_dir"
+
+  # OpenHarmony has no IBM i libdb400/sqlcli.h; compile only the portable
+  # N-API entry point there and keep the full IBM i sources under OS=="os400".
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  grep -q 'OS=="os400"' binding.gyp
+  grep -q "'src/db2ia/db2ia.cc'" binding.gyp
+  grep -q "'src/db2ia/dbconn.cc'" binding.gyp
+  grep -q "'src/db2ia/dbstmt.cc'" binding.gyp
+
+  # Upstream restricts installation to IBM i and rebuilds on install through
+  # node-gyp-build. Allow OpenHarmony installs, prevent npm's implicit
+  # node-gyp rebuild, and rely on the packaged prebuilds instead.
+  manifest_remove_script package.json install
+  manifest_set_files package.json 'src/' 'lib/' 'prebuilds/'
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+const osList = Array.isArray(pkg.os) ? pkg.os : [];
+if (!osList.includes('openharmony')) osList.push('openharmony');
+pkg.os = osList;
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"openharmony"' package.json
+  grep -q '"gypfile": false' package.json
+  node --check lib/db2a.js
+
+  # node-addon-api headers are needed by binding.gyp; dev dependencies are not.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  node_prefix="$(brew --prefix)"
+  PATH="$tools_dir/node_modules/.bin:$PATH" \
+    node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/db2ia.node
+
+  # Ship the source-built N-API addon in the node-gyp-build prebuild slot and
+  # remove local build outputs so checks exercise the published layout.
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/db2ia.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  rm -rf build node_modules package-lock.json binding.gyp
+
+  NODE_PATH="$tools_dir/node_modules" node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.cwd();
+const prebuild = path.resolve(process.argv[2]);
+assert.ok(fs.existsSync(prebuild), 'OpenHarmony prebuild is missing');
+assert.equal(path.resolve(require('node-gyp-build').path(root)), prebuild,
+  'node-gyp-build must resolve the OpenHarmony prebuild');
+assert.ok(fs.existsSync('prebuilds/os400-ppc64/db2ia.node'),
+  'upstream IBM i prebuild must be preserved');
+const api = require('./');
+assert.equal(typeof api.dbconn, 'undefined', 'non-IBM i build must not expose dbconn');
+assert.equal(typeof api.dbstmt, 'undefined', 'non-IBM i build must not expose dbstmt');
+assert.equal(api.SQL_SUCCESS, 0);
+assert.equal(api.SQL_ERROR, -1);
+assert.equal(api.SQL_NO_DATA, 100);
+assert.equal(api.SQL_PARAM_INPUT, 1);
+assert.equal(api.BLOB, 13);
+assert.equal(api.SQL_TIMESTAMP, 93);
+const keys = Object.keys(api);
+assert.ok(keys.length >= 700, `unexpected export count: ${keys.length}`);
+assert.ok(Object.values(api).every((value) => typeof value === 'number' && Number.isFinite(value)),
+  'all exports must be numeric SQL constants');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(prebuild.replaceAll('\\', '/')),
+  `OpenHarmony prebuild was not loaded: ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test -s prebuilds/os400-ppc64/db2ia.node
+  test ! -L prebuilds/os400-ppc64/db2ia.node
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node --check lib/db2a.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$prebuild_path" "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.cwd();
+const prebuildRel = process.argv[2];
+const prebuild = path.resolve(prebuildRel);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, process.argv[3]);
+assert.equal(pkg.main, 'lib/db2a.js');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'),
+  'package os must include openharmony');
+assert.ok(Array.isArray(pkg.files) &&
+  pkg.files.some((entry) => entry === 'prebuilds' || entry === 'prebuilds/'),
+  'prebuilds must be published');
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(!('install' in (pkg.scripts ?? {})), 'install script must be removed');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+assert.equal(path.resolve(require('node-gyp-build').path(root)), prebuild,
+  'node-gyp-build must resolve the OpenHarmony prebuild');
+const api = require('./');
+assert.equal(typeof api.dbconn, 'undefined');
+assert.equal(typeof api.dbstmt, 'undefined');
+assert.equal(api.SQL_SUCCESS, 0);
+assert.equal(api.SQL_SUCCESS_WITH_INFO, 1);
+assert.equal(api.SQL_NO_DATA_FOUND, 100);
+assert.equal(api.SQL_NTS, -3);
+assert.equal(api.SQL_TRUE, 1);
+assert.equal(api.SQL_FALSE, 0);
+assert.equal(api.SQL_NULL_DATA, -1);
+assert.equal(api.SQL_PARAM_INPUT, 1);
+assert.equal(api.SQL_PARAM_OUTPUT, 2);
+assert.equal(api.SQL_PARAM_INPUT_OUTPUT, 3);
+assert.equal(api.IN, 1);
+assert.equal(api.OUT, 2);
+assert.equal(api.INOUT, 3);
+assert.equal(api.CHAR, 1);
+assert.equal(api.INT, 2);
+assert.equal(api.NULL, 3);
+assert.equal(api.NUMERIC, 4);
+assert.equal(api.BOOLEAN, 5);
+assert.equal(api.CLOB, 0);
+assert.equal(api.BLOB, 13);
+assert.equal(api.BINARY, -2);
+assert.equal(api.SQL_CHAR, 1);
+assert.equal(api.SQL_VARCHAR, 12);
+assert.equal(api.SQL_CLOB, 14);
+assert.equal(api.SQL_BOOLEAN, 16);
+assert.equal(api.SQL_DATALINK, -400);
+assert.equal(api.SQL_INTEGER, 4);
+assert.equal(api.SQL_BIGINT, 19);
+assert.equal(api.SQL_TIMESTAMP, 93);
+assert.equal(api.SQL_TYPE_TIMESTAMP, 93);
+assert.equal(api.SQL_HANDLE_ENV, 1);
+assert.equal(api.SQL_HANDLE_DBC, 2);
+assert.equal(api.SQL_HANDLE_STMT, 3);
+assert.equal(api.SQL_ATTR_AUTOCOMMIT, 10003);
+assert.equal(api.SQL_AUTOCOMMIT, 10003);
+assert.equal(api.SQL_AUTOCOMMIT_ON, 1);
+assert.equal(api.SQL_AUTOCOMMIT_OFF, 0);
+assert.equal(api.SQL_TXN_READ_COMMITTED, 3);
+assert.equal(api.SQL_DIAG_MESSAGE_TEXT, 6);
+assert.equal(api.SQL_FETCH_NEXT, 1);
+assert.equal(api.SQL_CURSOR_FORWARD_ONLY, 0);
+assert.equal(api.SQL_BIND_BY_COLUMN, 1);
+assert.equal(api.SQL_API_SQLTRANSACT, 23);
+const keys = Object.keys(api);
+assert.ok(keys.length >= 700, `unexpected export count: ${keys.length}`);
+assert.ok(Object.values(api).every((value) => typeof value === 'number' && Number.isFinite(value)),
+  'all exports must be numeric SQL constants');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(prebuild.replaceAll('\\', '/')),
+  `OpenHarmony prebuild was not loaded: ${loaded.join(', ')}`);
+NODE
+}
