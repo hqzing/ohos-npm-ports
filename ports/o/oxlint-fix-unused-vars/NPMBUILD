@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+pkgname="oxlint-fix-unused-vars"
+upstream="oxlint-fix-unused-vars"
+version="0.1.4"
+revision=1
+source="https://registry.npmjs.org/oxlint-fix-unused-vars/-/oxlint-fix-unused-vars-0.1.4.tgz"
+sha256="35dde79ac3b1b2e4cf6c4c8933a08274cdcccefc67d283421e3f4c9665024b5b"
+resource "upstream_source" \
+  "https://codeload.github.com/markogresak/oxlint-fix-unused-vars/tar.gz/refs/tags/v${version}" \
+  "3cdf86bfe357c303d0fc9b87ec2066fa6a166154b78275fbf73b4a967b21273a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="oxlint-fix-unused-vars.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # Upstream pins Rust 1.95 in rust-toolchain.toml; the container provides a
+  # newer OpenHarmony host toolchain without rustup, so use the host toolchain.
+  rm -f rust-toolchain.toml rust-toolchain
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p oxlint-fix-unused-vars-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liboxlint_fix_unused_vars_napi.so"
+
+  cargo test --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+
+  cd "$package_dir"
+  # The upstream npm tarball ships only the generated JS loader, types, and
+  # metadata. Build the napi-rs cdylib from the matching source tag for the
+  # OpenHarmony AArch64 host and package it in the main package; the upstream
+  # loader already probes this OpenHarmony local file before optional packages.
+  cp "$CARGO_TARGET_DIR/release/liboxlint_fix_unused_vars_napi.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Run the upstream Node suite against the source-built OpenHarmony binding.
+  cp "$native_binary" "$source_dir/npm/oxlint-fix-unused-vars/$native_binary"
+  cd "$source_dir"
+  node --test napi/test/remove-unused-vars.spec.mjs
+}
+
+package() {
+  cd "$package_dir"
+  manifest_add_files package.json "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -f index.js
+  test -f index.d.ts
+  test ! -e node_modules
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -qF "\"${native_binary}\"" package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, 'oxlint-fix-unused-vars');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be declared');
+for (const file of ['index.js', 'index.d.ts', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 4, 'upstream desktop optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.ok(name.startsWith('oxlint-fix-unused-vars-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] = ${range}, expected ${version}`);
+}
+const loader = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`require('./${binary}')`), 'loader must probe the packaged OpenHarmony binding');
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const contents = fs.readFileSync(binaryPath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(contents.includes(Buffer.from('napi_register_module_v1')), 'binding must register an N-API module');
+const binding = require(path.join(root, 'index.js'));
+assert.equal(typeof binding.removeUnusedVars, 'function');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file) === fs.realpathSync(binaryPath);
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+JS
+}
