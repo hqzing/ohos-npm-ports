@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+pkgname="fastgpt-sdk-anydoc"
+upstream="@fastgpt-sdk/anydoc"
+version="0.2.5"
+revision=1
+source="https://registry.npmjs.org/@fastgpt-sdk/anydoc/-/anydoc-${version}.tgz"
+sha256="3b9da0cd0c27a37dfcd33a05811ddc4f83ac89397c5d55c863fd4f72aec51900"
+resource "source_code" \
+  "https://codeload.github.com/c121914yu/anydoc/tar.gz/refs/tags/node-v${version}" \
+  "311cad9f0508e9e9bf2fb2c43baed5ab6432c4660e9a978ed0927d8204b01d16"
+dist_tag="latest"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_code" "$source_dir"
+}
+
+build() {
+  # Native napi-rs build: this container's rustc host triple is already
+  # aarch64-unknown-linux-ohos, so cargo builds the OpenHarmony cdylib
+  # directly without a cross-compile target or toolchain wrapper.
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  node - "$source_dir/node/package.json" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert.equal(pkg.name, '@fastgpt-sdk/anydoc');
+assert.equal(pkg.version, version);
+JS
+
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p anydoc-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libanydoc_node.so"
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json 'anydoc.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly
+
+  cp "$target_dir/release/libanydoc_node.so" anydoc.openharmony-arm64.node
+  llvm-strip --strip-all anydoc.openharmony-arm64.node
+  test -s anydoc.openharmony-arm64.node
+
+  # --- verify package contents ---
+
+  node --check index.js
+  node --check anydoc.js
+  node --check cli.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./anydoc.openharmony-arm64.node')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'anydoc.js');
+assert.equal(pkg.bin.anydoc, 'cli.js');
+assert.ok(pkg.files.includes('anydoc.openharmony-arm64.node'));
+assert.ok(fs.statSync('anydoc.openharmony-arm64.node').size > 0);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@fastgpt-sdk/anydoc-'), name);
+  assert.equal(range, version, name);
+}
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly']) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `unexpected script: ${script}`);
+}
+JS
+}
