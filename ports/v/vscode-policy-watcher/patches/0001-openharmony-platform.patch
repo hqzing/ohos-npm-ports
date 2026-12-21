@@ -1,0 +1,141 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,4 +1,7 @@
+ {
++    "variables": {
++        "is_openharmony%": "<!(node -p \"process.platform === 'openharmony' ? 1 : 0\")"
++    },
+     "targets": [
+         {
+             "target_name": "vscode-policy-watcher",
+@@ -36,7 +39,7 @@
+                         "ARCHS": ["arm64"]
+                     }
+                 }],
+-                ['OS=="linux"', {
++                ['OS=="linux" and is_openharmony==0', {
+                     "sources": [
+                         "src/linux/PolicyWatcher.cc",
+                     ],
+@@ -47,6 +50,20 @@
+                         "-O2", "-fstack-protector-strong"
+                     ]
+                 }],
++                ['OS=="linux" and is_openharmony==1', {
++                    "sources": [
++                        "src/openharmony/PolicyWatcher.cc",
++                    ],
++                    "defines": [
++                        "OPENHARMONY",
++                    ],
++                    "cflags": [
++                        "-O2", "-fstack-protector-strong"
++                    ],
++                    "cflags_cc": [
++                        "-std=gnu++20"
++                    ]
++                }],
+                 ["OS=='win'", {
+                     "sources": [
+                         "src/windows/PolicyWatcher.cc",
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -20,6 +20,8 @@
+ export interface WatcherOptions {
+   /** Windows only: custom registry key path. Defaults to `Software\Policies\Microsoft\<productName>`. */
+   registryPath?: string;
++  /** OpenHarmony only: custom policy file path. Defaults to the first readable file among `/sys_pod/etc/vscode/policy.json`, `/system/etc/vscode/policy.json`, and `/etc/vscode/policy.json`. */
++  policyFile?: string;
+ }
+
+ export type PolicyUpdate<T extends Policies> = {
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -26,7 +26,7 @@
+ {
+   auto env = info.Env();
+
+-#if !defined(WINDOWS) && !defined(MACOS)
++#if !defined(WINDOWS) && !defined(MACOS) && !defined(OPENHARMONY)
+   Napi::TypeError::New(env, "Unsupported platform").ThrowAsJavaScriptException();
+   return env.Undefined();
+ #endif
+@@ -53,6 +53,9 @@
+   }
+
+   std::string registryPath;
++#ifdef OPENHARMONY
++  std::string policyFile;
++#endif
+
+   if (info.Length() > 3 && !info[3].IsUndefined())
+   {
+@@ -75,15 +78,37 @@
+
+       registryPath = rawRegistryPath.As<Napi::String>();
+     }
++
++#ifdef OPENHARMONY
++    auto rawPolicyFile = rawOptions.Get("policyFile");
++
++    if (!rawPolicyFile.IsUndefined())
++    {
++      if (!rawPolicyFile.IsString())
++      {
++        Napi::TypeError::New(env, "Expected options.policyFile to be string").ThrowAsJavaScriptException();
++        return env.Undefined();
++      }
++
++      policyFile = rawPolicyFile.As<Napi::String>();
++    }
++#endif
+   }
+
+   auto rawPolicies = info[1].As<Napi::Object>();
+   auto policyNames = rawPolicies.GetPropertyNames();
+   uint32_t policyCount = policyNames.Length();
++#ifdef OPENHARMONY
++  auto watcher = std::make_unique<PolicyWatcher>(
++      info[0].As<Napi::String>(),
++      info[2].As<Napi::Function>(),
++      policyFile.empty() ? registryPath : policyFile);
++#else
+   auto watcher = std::make_unique<PolicyWatcher>(
+       info[0].As<Napi::String>(),
+       info[2].As<Napi::Function>(),
+       registryPath);
++#endif
+
+   std::vector<std::string> policyTypes;
+   for (uint32_t idx = 0; idx < policyCount; idx++)
+@@ -182,4 +207,4 @@
+
+ } // namespace
+
+-NODE_API_MODULE(vscodepolicy, Init)
+\ No newline at end of file
++NODE_API_MODULE(vscodepolicy, Init)
+--- a/src/PolicyWatcher.hh
++++ b/src/PolicyWatcher.hh
+@@ -16,6 +16,9 @@
+ #include <thread>
+ #include <vector>
+ #include "Policy.hh"
++#ifdef OPENHARMONY
++#include "openharmony/PolicyFile.hh"
++#endif
+
+ #ifdef WINDOWS
+ #include <windows.h>
+@@ -71,6 +74,11 @@
+   dispatch_queue_t queue = nullptr;
+ #endif
+
++#ifdef OPENHARMONY
++  std::shared_ptr<vscode_policy_watcher::PolicyFileStore> policyStore;
++  std::thread workerThread;
++#endif
++
+ };
+
+ #endif

@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+pkgname="vscode-policy-watcher"
+upstream="@vscode/policy-watcher"
+version="1.7.0"
+revision=1
+source="https://registry.npmjs.org/@vscode/policy-watcher/-/policy-watcher-${version}.tgz"
+sha256="a14caebb3a769a5459934ac19d51ed8617e9eaefd54a4dee0db33167dd79d773"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+addon_path="build/Release/vscode-policy-watcher.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default
+  # OpenHarmony clang 15 lacks. Use llvm@22 so the addon ABI matches Node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-platform.patch"
+  mkdir -p src/openharmony
+  cp "$NPMBUILD_DIR/openharmony/PolicyFile.hh" src/openharmony/PolicyFile.hh
+  cp "$NPMBUILD_DIR/openharmony/PolicyWatcher.cc" src/openharmony/PolicyWatcher.cc
+  cp "$NPMBUILD_DIR/install.js" install.js
+
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'src/openharmony/PolicyWatcher.cc' binding.gyp
+  grep -q 'defined(OPENHARMONY)' src/main.cc
+  grep -q 'rawOptions.Get("policyFile")' src/main.cc
+  node --check index.js
+  node --check install.js
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  test -x node_modules/.bin/node-gyp
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$addon_path"
+
+  # Keep only the stripped addon in the published build layout and preserve
+  # installed runtime dependencies outside the package for package assertions.
+  install -m 0644 "$addon_path" "$build_dir/vscode-policy-watcher.node"
+  "$llvm_bin/llvm-strip" --strip-all "$build_dir/vscode-policy-watcher.node"
+  chmod 0644 "$build_dir/vscode-policy-watcher.node"
+  rm -rf "$build_dir/node_modules"
+  mv node_modules "$build_dir/node_modules"
+  rm -rf build package-lock.json
+  mkdir -p "${addon_path%/*}"
+  install -m 0644 "$build_dir/vscode-policy-watcher.node" "$addon_path"
+
+  manifest_set_files package.json \
+    index.js index.d.ts install.js binding.gyp src README.md LICENSE "$addon_path"
+
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...(pkg.scripts || {}), install: 'node install.js' };
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  local package_dir="$build_dir/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check install.js
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'src/openharmony/PolicyWatcher.cc' binding.gyp
+  grep -q 'defined(OPENHARMONY)' src/main.cc
+  grep -q 'rawOptions.Get("policyFile")' src/main.cc
+  grep -q 'policyFile' index.d.ts
+  grep -q 'PolicyFileStore' src/openharmony/PolicyFile.hh
+  grep -q '"install": "node install.js"' package.json
+
+  NODE_PATH="$build_dir/node_modules" node - "$package_dir" "$addon_path" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const packageDir = path.resolve(process.argv[2]);
+const addonRel = process.argv[3];
+const version = process.argv[4];
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.notEqual(pkg.gypfile, false, 'desktop consumers must keep the node-gyp build path');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(pkg.dependencies?.bindings, 'bindings loader dependency must remain published');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api must remain available for desktop source builds');
+for (const entry of [
+  'index.js',
+  'index.d.ts',
+  'install.js',
+  'binding.gyp',
+  'src',
+  'README.md',
+  'LICENSE',
+  addonRel,
+]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('node_modules'), 'node_modules must not be published');
+assert.ok(pkg.files.includes('src'), 'source tree must be published for desktop source builds');
+
+const addon = path.join(packageDir, addonRel);
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+assert.ok(fs.existsSync(path.join(packageDir, 'src/openharmony/PolicyWatcher.cc')));
+assert.ok(fs.existsSync(path.join(packageDir, 'src/openharmony/PolicyFile.hh')));
+
+const policyWatcher = require(packageDir);
+assert.equal(typeof policyWatcher.createWatcher, 'function');
+assert.throws(() => policyWatcher.createWatcher(), /Expected 3 arguments/);
+assert.throws(
+  () => policyWatcher.createWatcher('product', {}, () => {}, { policyFile: 123 }),
+  /Expected options\.policyFile to be string/,
+);
+const loaded = Object.keys(require.cache).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${addonRel}`)),
+  'bindings loader did not load the packaged OpenHarmony addon',
+);
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file.endsWith(`/${addonRel}`)),
+  'packaged OpenHarmony addon is not mapped into the process',
+);
+console.log('OpenHarmony addon layout, loader wiring, and API smoke check OK');
+JS
+}
