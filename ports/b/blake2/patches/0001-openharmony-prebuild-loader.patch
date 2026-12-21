@@ -1,0 +1,18 @@
+--- a/index.js
++++ b/index.js
+@@ -8,2 +8,13 @@
+-const stream = require('stream');
+-const binding = require('./build/Release/blake2');
++const fs = require('fs');
++const path = require('path');
++const stream = require('stream');
++
++function loadBinding() {
++	const prebuilt = path.join(__dirname, 'prebuilds', `${process.platform}-${process.arch}`, 'blake2.node');
++	if (fs.existsSync(prebuilt)) {
++		return require(prebuilt);
++	}
++	return require('./build/Release/blake2');
++}
++
++const binding = loadBinding();

@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="blake2"
+upstream="blake2"
+version="5.0.1"
+revision=1
+source="https://registry.npmjs.org/blake2/-/blake2-${version}.tgz"
+sha256="2052c929c4f5cbacfd44a1cbc9e1efd0a3a2402e71afbc8f31dc492ee24844b8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>; use the llvm@22
+  # toolchain that matches the libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  # Use packaged prebuilds when present and keep the upstream build/Release
+  # fallback for desktop source builds. The explicit install script skips
+  # compilation on OpenHarmony and runs node-gyp rebuild elsewhere.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuild-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-install-script.patch"
+  grep -q "prebuilds" index.js
+  grep -q "build/Release/blake2" index.js
+  grep -q '"install": "node install.js"' package.json
+  cp "$NPMBUILD_DIR/install.js" install.js
+
+  node --check index.js
+  node --check install.js
+  node --check b2sum.js
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock --no-save node-gyp
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+
+  test -s build/Release/blake2.node
+
+  # Run the complete upstream test suite (eslint + mocha) against the freshly
+  # compiled OpenHarmony addon before moving it into the published layout.
+  npm test
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/blake2.node prebuilds/openharmony-arm64/blake2.node
+  "$llvm_bin/llvm-strip" --strip-all prebuilds/openharmony-arm64/blake2.node
+  chmod 0644 prebuilds/openharmony-arm64/blake2.node
+
+  # Remove local build outputs so loader assertions exercise the packaged
+  # prebuild instead of node-gyp's temporary build/Release directory.
+  rm -rf build node_modules package-lock.json
+
+  manifest_set_files package.json \
+    'index.js' \
+    'b2sum.js' \
+    'install.js' \
+    'binding.gyp' \
+    'src' \
+    'prebuilds'
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(pkg.dependencies?.nan, 'nan is required for non-OpenHarmony source builds');
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'b2sum.js',
+  'install.js',
+  'binding.gyp',
+  'src',
+  'prebuilds',
+]);
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+assert.ok(!pkg.files.includes('node_modules'), 'node_modules must not be published');
+
+const addon = fs.readFileSync('prebuilds/openharmony-arm64/blake2.node');
+assert.ok(addon.length > 0, 'OpenHarmony prebuild is empty');
+assert.equal(addon.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(addon[4], 2);
+assert.equal(addon[5], 1);
+assert.equal(addon.readUInt16LE(18), 183);
+
+const blake2 = require('./');
+const hash = blake2.createHash('blake2b');
+hash.update(Buffer.from('test'));
+assert.equal(hash.digest('hex'), 'a71079d42853dea26e453004338670a53814b78137ffbed07603a41d76a483aa9bc33b582f77d30a65e6f29a896c0411f38312e1d66e0bf16386c86a89bea572');
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+const prebuiltPath = require.resolve('./prebuilds/openharmony-arm64/blake2.node');
+assert.ok(maps.includes(prebuiltPath), 'loader did not load the packaged OpenHarmony prebuild');
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test -f prebuilds/openharmony-arm64/blake2.node
+  test -s prebuilds/openharmony-arm64/blake2.node
+  test ! -L prebuilds/openharmony-arm64/blake2.node
+
+  grep -q "prebuilds" index.js
+  grep -q "build/Release/blake2" index.js
+  grep -q '"install": "node install.js"' package.json
+  node --check index.js
+  node --check install.js
+  node --check b2sum.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(pkg.dependencies?.nan, 'nan is required for non-OpenHarmony source builds');
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'b2sum.js',
+  'install.js',
+  'binding.gyp',
+  'src',
+  'prebuilds',
+]);
+assert.ok(pkg.files.includes('binding.gyp'), 'desktop consumers require binding.gyp');
+assert.ok(pkg.files.includes('src'), 'desktop consumers require BLAKE2 sources');
+
+const addon = fs.readFileSync('prebuilds/openharmony-arm64/blake2.node');
+assert.equal(addon[0], 0x7f);
+assert.equal(addon[1], 0x45);
+assert.equal(addon[2], 0x4c);
+assert.equal(addon[3], 0x46);
+assert.equal(addon[4], 2);
+assert.equal(addon[5], 1);
+assert.equal(addon.readUInt16LE(18), 183);
+
+const binding = require('./prebuilds/openharmony-arm64/blake2.node');
+assert.equal(typeof binding.Hash, 'function');
+assert.match(Function.prototype.toString.call(binding.Hash), /\[native code\]/);
+assert.throws(() => binding.Hash('blake2b'), /must be called with new/);
+
+const blake2 = require('./');
+const expectedEmpty = '786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce';
+assert.equal(blake2.createHash('blake2b').digest('hex'), expectedEmpty);
+const blake2s = blake2.createHash('blake2s');
+blake2s.update(Buffer.from('test'));
+assert.equal(blake2s.digest('hex'), 'f308fc02ce9172ad02a7d75800ecfc027109bc67987ea32aba9b8dcc7b10150e');
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+assert.ok(
+  maps.includes(require.resolve('./prebuilds/openharmony-arm64/blake2.node')),
+  'loader did not load the packaged OpenHarmony prebuild',
+);
+NODE
+}

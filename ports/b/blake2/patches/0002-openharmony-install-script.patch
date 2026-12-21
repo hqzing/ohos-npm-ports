@@ -1,0 +1,11 @@
+--- a/package.json
++++ b/package.json
+@@ -21,7 +21,8 @@
+   "main": "index.js",
+   "scripts": {
++    "install": "node install.js",
+     "test": "node node_modules/eslint/bin/eslint . && node node_modules/mocha/bin/mocha tests"
+   },
+   "dependencies": {
+     "nan": "^2.24.0"
+   },
