@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="gjsify-node-gi"
+upstream="@gjsify/node-gi"
+version="0.64.73"
+revision=1
+source="https://registry.npmjs.org/@gjsify/node-gi/-/node-gi-${version}.tgz"
+sha256="d41f2552ef924d31435e62bb456773d5d3aa403ad18bdbe79adbe3ec4793f8d3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="${NPMBUILD_WORK_DIR}/${pkgname}-${version}"
+native_dir="${package_dir}/prebuilds/openharmony-arm64"
+bundle_dir="${native_dir}/gtk"
+
+prepare() {
+  local brew_prefix
+  brew_prefix="$(brew --prefix)"
+  # Node 26 headers require C++20 <source_location>, absent from the OHOS SDK
+  # clang 15. llvm@22 matches the libc++ ABI the OpenHarmony node runtime uses.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  # GLib >= 2.80 provides girepository-2.0; cairo backs node-gi's native cairo
+  # module. patchelf rewrites the bundled ELF runtime paths.
+  brew install -y gobject-introspection cairo gettext patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin file
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="${brew_prefix}/opt/llvm@22/bin"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+  patch -p1 <"${NPMBUILD_DIR}/patches/0001-openharmony-runtime-bundle.patch"
+  patch -p1 <"${NPMBUILD_DIR}/patches/0002-declare-openharmony-platform.patch"
+  grep -q "openharmony: 'bundle'" gtk-runtime.js
+  grep -q "process.platform !== 'openharmony'" gtk-runtime.js
+  grep -q '"openharmony-arm64"' package.json
+
+  export PKG_CONFIG_PATH="${brew_prefix}/lib/pkgconfig:${brew_prefix}/share/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+  export PATH="${package_dir}/node_modules/.bin:${llvm_bin}:${brew_prefix}/opt/lld@22/bin:${PATH}"
+  export CC="${llvm_bin}/clang"
+  export CXX="${llvm_bin}/clang++"
+  # The OHOS sysroot's libintl.h is empty; gettext declarations and libintl
+  # come from Harmonybrew, which is also the build prefix for GLib and cairo.
+  export CFLAGS="-I${brew_prefix}/include"
+  export CXXFLAGS="-I${brew_prefix}/include"
+  export LDFLAGS="-L${brew_prefix}/lib"
+  export LIBRARY_PATH="${brew_prefix}/lib"
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  node-gyp rebuild --jobs=max --nodedir="${brew_prefix}"
+  test -s build/Release/node_gi.node
+
+  mkdir -p "${bundle_dir}/lib" "${bundle_dir}/girepository-1.0"
+  cp build/Release/node_gi.node "${native_dir}/node_gi.node"
+  node "${NPMBUILD_DIR}/bundle-ohos-runtime.mjs" \
+    "${native_dir}/node_gi.node" \
+    "${bundle_dir}/lib" \
+    "${bundle_dir}/girepository-1.0" \
+    "${brew_prefix}" \
+    "${llvm_bin}"
+
+  "${llvm_bin}/llvm-strip" --strip-all "${native_dir}/node_gi.node"
+  for file in "${bundle_dir}/lib"/*; do
+    "${llvm_bin}/llvm-strip" --strip-all "${file}"
+    patchelf --set-rpath '$ORIGIN' "${file}"
+    chmod 0644 "${file}"
+  done
+  patchelf --set-rpath '$ORIGIN/gtk/lib' "${native_dir}/node_gi.node"
+  chmod 0644 "${native_dir}/node_gi.node"
+
+  # Remove local build outputs so the published layout is exercised directly.
+  rm -rf build node_modules package-lock.json
+}
+
+package() {
+  local brew_prefix llvm_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="${brew_prefix}/opt/llvm@22/bin"
+
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+    test -s "prebuilds/${platform}/node_gi.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node "${NPMBUILD_DIR}/verify-ohos-bundle.mjs" "${package_dir}" "${llvm_bin}"
+
+  node --check index.js
+  node --check gi.js
+  node --check host.node.js
+  node --check gtk-runtime.js
+  node --check native-paths.js
+  node --check native-prebuilds.js
+  node --check cairo.js
+  node --check scripts/install.mjs
+  for file in overrides/*.js; do
+    node --check "${file}"
+  done
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.name, '@gjsify/node-gi');
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.scripts?.install, 'node scripts/install.mjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'), 'prebuilds must be published');
+assert.ok(pkg.files.includes('src') && pkg.files.includes('binding.gyp'), 'source-build fallback files must remain');
+assert.deepEqual(pkg.gjsify?.platforms, [
+  'linux-x64',
+  'linux-arm64',
+  'darwin-arm64',
+  'darwin-x64',
+  'win32-x64',
+  'win32-arm64',
+  'openharmony-arm64',
+]);
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is missing');
+NODE
+
+  node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { requireGi } from './gi.js';
+import cairo from './cairo.js';
+import { resolveGtkRuntimeBundle, gtkSource } from './gtk-runtime.js';
+
+const packageDir = process.cwd();
+const nativeDir = join(packageDir, 'prebuilds', 'openharmony-arm64');
+const libDir = join(nativeDir, 'gtk', 'lib');
+const typelibDir = join(nativeDir, 'gtk', 'girepository-1.0');
+
+const bundle = resolveGtkRuntimeBundle();
+assert.equal(bundle?.dir, join(nativeDir, 'gtk'));
+assert.equal(bundle?.libDir, libDir);
+assert.equal(bundle?.typelibDir, typelibDir);
+assert.equal(gtkSource(), 'bundle');
+
+const GLib = requireGi('GLib', '2.0');
+assert.ok(GLib.MINOR_VERSION >= 80, `unexpected GLib version ${GLib.MAJOR_VERSION}.${GLib.MINOR_VERSION}`);
+assert.equal(typeof GLib.get_host_name(), 'string');
+const Gio = requireGi('Gio', '2.0');
+const file = Gio.File.new_for_path('/tmp/gjsify-node-gi-package-check');
+assert.equal(file.get_path(), '/tmp/gjsify-node-gi-package-check');
+assert.equal(Gio.BusType.SESSION, 2);
+const surface = new cairo.ImageSurface(cairo.Format.ARGB32, 2, 2);
+const context = new cairo.Context(surface);
+context.setSourceRGB(0.25, 0.5, 0.75);
+context.paint();
+assert.equal(surface.status(), 0);
+assert.deepEqual([...surface.getData().slice(0, 4)], [191, 128, 64, 255]);
+
+const maps = readFileSync('/proc/self/maps', 'utf8');
+assert.ok(maps.includes(join(nativeDir, 'node_gi.node')), 'loader did not select the OpenHarmony prebuild');
+for (const library of ['libgirepository-2.0.so.0', 'libglib-2.0.so.0', 'libgio-2.0.so.0', 'libcairo.so.2', 'libintl.so.8']) {
+  assert.ok(maps.includes(join(libDir, library)), `bundled library was not loaded: ${library}`);
+}
+NODE
+}

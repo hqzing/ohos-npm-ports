@@ -1,0 +1,39 @@
+--- a/gtk-runtime.js
++++ b/gtk-runtime.js
+@@ -165,6 +165,7 @@
+     linux: 'system',
+     win32: 'bundle',
+     darwin: 'bundle',
++    openharmony: 'bundle',
+ });
+
+ /**
+@@ -774,14 +775,17 @@
+  *     the addon loaded; re-asserted here for child processes + the runtime
+  *     g_module_open of typelib backers. Windows re-reads PATH per LoadLibrary, so no
+  *     launch-time capture applies (see the package README).
+- * Scoped to darwin + win32 (the platforms shipping a batteries-included bundle).
++ * Scoped to the platforms shipping a batteries-included bundle: darwin, win32 and
++ * OpenHarmony. OpenHarmony bundles resolve shared libraries through the addon's
++ * `$ORIGIN/gtk/lib` RUNPATH, so only the typelib path is prepended here; the GI
++ * library path is handled by activateGiLibraryPath().
+  * @param {{ prependSearchPath: (p: string) => void }} native the loaded addon
+  * @returns {{ dir: string, libDir: string, typelibDir: string } | null}
+  */
+ export function activateBundledGtkRuntime(native) {
+     if (activated !== null) return activated || null;
+     activated = false;
+-    if (process.platform !== 'darwin' && process.platform !== 'win32') return null;
++    if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'openharmony') return null;
+     if (gtkSource() !== 'bundle') return null; // the policy chose the host's GTK
+
+     const bundle = resolveGtkRuntimeBundle();
+@@ -798,7 +802,7 @@
+         if (!existing.split(';').filter(Boolean).includes(bundle.libDir)) {
+             process.env.PATH = existing ? `${bundle.libDir};${existing}` : bundle.libDir;
+         }
+-    } else {
++    } else if (process.platform === 'darwin') {
+         const existing = process.env.DYLD_FALLBACK_LIBRARY_PATH;
+         if (!existing || !existing.split(':').includes(bundle.libDir)) {
+             // Same composition as the re-exec above: the bundle's libdir first,

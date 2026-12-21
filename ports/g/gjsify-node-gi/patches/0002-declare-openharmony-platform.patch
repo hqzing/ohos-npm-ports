@@ -1,0 +1,12 @@
+--- a/package.json
++++ b/package.json
+@@ -87,7 +87,8 @@
+       "darwin-arm64",
+       "darwin-x64",
+       "win32-x64",
+-      "win32-arm64"
++      "win32-arm64",
++      "openharmony-arm64"
+     ],
+     "runtimes": {
+       "gjs": "none",
