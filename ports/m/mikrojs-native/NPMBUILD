@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+pkgname="mikrojs-native"
+upstream="@mikrojs/native"
+version="0.25.2"
+revision=1
+source="https://registry.npmjs.org/@mikrojs/native/-/native-0.25.2.tgz"
+sha256="866bf4804aa4986311f614f427635d411fbd271f07ef5677e9e872c2529084af"
+resource "upstream_source" \
+  "https://github.com/mikrojs/mikro/archive/refs/tags/v${version}.tar.gz" \
+  "c81317ea33741fef617405d660438efb66f8f4d44f8bc3077c9a74e326f53cb2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="${work_dir}/${pkgname}-${version}"
+source_dir="${work_dir}/upstream-source"
+addon_prebuild="prebuilds/openharmony-arm64/mikrojs.napi.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location> and the addon uses C++23.
+  # Use the llvm@22 toolchain matching the libc++ ABI of the OpenHarmony node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja llvm@22 lld@22
+  extract_source "$package_dir"
+  # The npm tarball omits the Node-API addon sources published in the tagged
+  # GitHub repository, so fetch the matching tag as a verified resource.
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin jobs
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  jobs="$(nproc)"
+
+  cd "$package_dir"
+
+  test -d "$source_dir/packages/@mikrojs/native/addon"
+  cp -R "$source_dir/packages/@mikrojs/native/addon" addon
+
+  # The upstream CMakeLists resolves its version from the monorepo root, but
+  # the published npm tarball is the package root.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-package-version-path.patch"
+  grep -q "import('./package.json'" CMakeLists.txt
+  ! grep -q '../../../package.json' CMakeLists.txt
+
+  # npm rejects a package whose os field excludes the current platform.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const platforms = Array.isArray(pkg.os) ? pkg.os : [];
+if (!platforms.includes('openharmony')) platforms.push('openharmony');
+pkg.os = platforms;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  node -e "const pkg = require('./package.json'); if (!pkg.os.includes('openharmony')) process.exit(1)"
+
+  # Install build dependencies without running lifecycle scripts.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$lld_bin:$package_dir/node_modules/.bin:$PATH"
+
+  # Build the Node-API addon against the OpenHarmony aarch64 toolchain. The
+  # upstream addon CMakeLists expects cmake-js variables, so provide the Node
+  # headers directly instead of running cmake-js.
+  cmake -S addon -B addon/build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$llvm_bin/clang" \
+    -DCMAKE_CXX_COMPILER="$llvm_bin/clang++" \
+    -DCMAKE_JS_INC="$brew_prefix/include/node" \
+    -DCMAKE_JS_LIB=""
+  cmake --build addon/build --parallel "$jobs"
+  test -s addon/build/mikrojs_node.node
+
+  mkdir -p "${addon_prebuild%/*}"
+  cp addon/build/mikrojs_node.node "$addon_prebuild"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_prebuild"
+  chmod 0644 "$addon_prebuild"
+
+  # Remove local build outputs and keep build-only dependencies outside the
+  # publish directory; node-gyp-build still resolves them from the parent work
+  # directory during the build and package assertions below.
+  rm -rf addon package-lock.json
+  rm -rf "$work_dir/node_modules"
+  mv node_modules "$work_dir/node_modules"
+
+  # The shipped OpenHarmony prebuild makes the source-build dependencies
+  # unnecessary for consumers.
+  manifest_remove_dependency dependencies package.json cmake-js node-addon-api
+
+  test ! -e addon
+  test ! -d node_modules
+  test -s "$addon_prebuild"
+  test ! -L "$addon_prebuild"
+  test ! -x "$addon_prebuild"
+  node --check dist/index.js
+  node --check dist/types.js
+  node --check cmake.js
+
+  node - "$version" "$addon_prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+for (const platform of ['darwin', 'linux', 'openharmony']) {
+  assert.ok(pkg.os.includes(platform), `package os must include ${platform}`);
+}
+assert.equal(pkg.dependencies?.['cmake-js'], undefined, 'cmake-js build dependency must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'node-addon-api build dependency must be removed');
+assert.ok(pkg.dependencies?.['@mikrojs/quickjs'], '@mikrojs/quickjs dependency must be preserved');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency is missing');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'), 'prebuilds must be published');
+assert.ok(!pkg.files.includes('addon'), 'addon build sources must not be published');
+const addonPath = path.resolve(addonRel);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const binary = fs.readFileSync(addonPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(binary.includes(Buffer.from('.note.ohos.ident')), 'OpenHarmony prebuild must be linked for OpenHarmony');
+const nodeGypBuild = require('node-gyp-build');
+assert.equal(path.resolve(nodeGypBuild.resolve(process.cwd())), addonPath);
+NODE
+
+  node --input-type=module - "$version" "$addon_prebuild" <<'NODE'
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { MikroRuntime, compileBytecode, compileBytecodeToHeader, jsonToBjson, parseOffer } from './dist/index.js';
+
+const [version, addonRel] = process.argv.slice(2);
+const addonPath = resolve(addonRel);
+const sharedObjects = (process.report?.getReport?.().sharedObjects ?? [])
+  .map((file) => file.replaceAll('\\', '/').toLowerCase());
+assert.ok(
+  sharedObjects.includes(addonPath.replaceAll('\\', '/').toLowerCase()),
+  `loader did not load ${addonPath}: ${sharedObjects.join(', ')}`,
+);
+
+const runtimeDir = mkdtempSync(join(tmpdir(), 'mikrojs-native-build-'));
+const runtime = new MikroRuntime({ fsBasePath: runtimeDir });
+try {
+  assert.equal(runtime.evalScript('1 + 2'), '3');
+  runtime.evalModuleContent('/runtime.js', `
+    import * as fs from 'mikro/fs';
+    import * as sys from 'mikro/sys';
+    import {object, number, string, parse} from 'mikro/schema';
+    import {of} from 'mikro/observable';
+    import {map} from 'mikro/observable/operators';
+    const mkdir = fs.mkdir('/data', {recursive: true});
+    if (!mkdir.ok) throw new Error('mkdir failed');
+    const write = fs.writeFile('/data/probe.txt', 'OpenHarmony');
+    if (!write.ok) throw new Error('write failed');
+    const read = fs.readFile('/data/probe.txt', 'utf-8');
+    const values = [];
+    of(1, 2, 3).pipe(map((n) => n * 2)).subscribe({next: (v) => values.push(v)});
+    globalThis.__probe = {
+      file: read.ok ? read.value : 'error',
+      exists: fs.exists('/data/probe.txt'),
+      sysVersion: sys.version,
+      schema: parse(object({name: string({minLength: 1}), count: number({min: 1})}), {name: 'ok', count: 2}).ok,
+      schemaRejected: !parse(object({name: string({minLength: 1})}), {name: ''}).ok,
+      observable: values.join(','),
+    };
+  `);
+  assert.equal(runtime.loopOnce(), 0);
+  assert.equal(runtime.evalScript('globalThis.__probe.file'), 'OpenHarmony');
+  assert.equal(runtime.evalScript('globalThis.__probe.exists'), 'true');
+  assert.equal(runtime.evalScript('globalThis.__probe.sysVersion'), version);
+  assert.equal(runtime.evalScript('globalThis.__probe.schema'), 'true');
+  assert.equal(runtime.evalScript('globalThis.__probe.schemaRejected'), 'true');
+  assert.equal(runtime.evalScript('globalThis.__probe.observable'), '2,4,6');
+
+  writeFileSync(join(runtimeDir, 'typed.ts'), "globalThis.__typed = 'TYPED';\n");
+  runtime.setPreprocessor((filename, source) =>
+    filename.endsWith('.ts') ? source.replace("'TYPED'", "'PROCESSED'") : undefined);
+  runtime.evalModule('/typed.ts');
+  assert.equal(runtime.evalScript('globalThis.__typed'), 'PROCESSED');
+
+  const bytecode = compileBytecode(
+    "import {ok} from 'mikro/result'; globalThis.__bytecode = ok(21).map((n) => n * 2).value;",
+    '/bytecode.js',
+    ['mikro/result'],
+  );
+  writeFileSync(join(runtimeDir, 'bytecode.bjs'), bytecode);
+  runtime.evalModule('/bytecode.bjs');
+  assert.equal(runtime.evalScript('globalThis.__bytecode'), '42');
+  assert.match(compileBytecodeToHeader('export const value = 1;', '/header.js', 'probe_header'), /probe_header/);
+
+  const bjson = jsonToBjson('{"value":42}');
+  assert.ok(Buffer.isBuffer(bjson) && bjson.length > 0);
+  const offer = parseOffer({url: 'https://example.com/fw.tgz', checksum: 'a'.repeat(64), size: 1234});
+  assert.deepEqual(offer, {
+    url: 'https://example.com/fw.tgz',
+    checksum: 'a'.repeat(64),
+    size: 1234,
+  });
+  assert.equal(parseOffer(null), undefined);
+  assert.equal(parseOffer({url: 'http://example.com/fw.tgz', checksum: 'a'.repeat(64), size: 1}), undefined);
+
+  runtime.evalModuleContent('native:bridge_probe', `
+    import {onMessage, send} from 'native:mikro/host';
+    globalThis.__received = [];
+    onMessage((type, data) => { globalThis.__received.push(type + ':' + data); send('pong', 'ok'); });
+  `);
+  runtime.postMessage('ping', '42');
+  assert.equal(runtime.nextWakeUs(), 0);
+  assert.equal(runtime.loopOnce(), 0);
+  assert.equal(runtime.evalScript('globalThis.__received.join(",")'), 'ping:42');
+  assert.deepEqual(runtime.drainMessages(), [{type: 'pong', data: 'ok'}]);
+  assert.equal(runtime.nextWakeUs(), -1);
+} finally {
+  runtime.dispose();
+  rmSync(runtimeDir, {recursive: true, force: true});
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e addon
+  test ! -d node_modules
+  test ! -e package-lock.json
+  test -s "$addon_prebuild"
+  test ! -L "$addon_prebuild"
+  test ! -x "$addon_prebuild"
+  test -f dist/index.js
+  test -f dist/types.js
+  test -f cmake/mikrojs_bytecode.cmake
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for platform in darwin-arm64 linux-arm64 linux-x64; do
+    test -s "prebuilds/$platform/mikrojs.napi.node"
+  done
+  node --check dist/index.js
+  node --check dist/types.js
+  node --check cmake.js
+  grep -q "import('./package.json'" CMakeLists.txt
+  ! grep -q '../../../package.json' CMakeLists.txt
+  grep -q "loadBindings" dist/index.js
+
+  node - "$version" "$addon_prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@mikrojs/native');
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, undefined);
+assert.equal(pkg.exports['.'], './dist/index.js');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+for (const platform of ['darwin', 'linux']) {
+  assert.ok(pkg.os.includes(platform), `package os must preserve ${platform}`);
+}
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'));
+assert.ok(!pkg.files.includes('addon'));
+assert.ok(!pkg.files.includes('node_modules'));
+assert.equal(pkg.dependencies?.['cmake-js'], undefined, 'cmake-js build dependency must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'node-addon-api build dependency must be removed');
+assert.ok(pkg.dependencies?.['@mikrojs/quickjs'], '@mikrojs/quickjs dependency must be preserved');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency is missing');
+const addonPath = path.resolve(addonRel);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const binary = fs.readFileSync(addonPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(binary.includes(Buffer.from('.note.ohos.ident')), 'OpenHarmony prebuild must be linked for OpenHarmony');
+const nodeGypBuild = require('node-gyp-build');
+const resolved = nodeGypBuild.resolve(process.cwd());
+assert.equal(path.resolve(resolved), addonPath);
+const native = require(resolved);
+assert.equal(typeof native.MikroRuntime, 'function');
+assert.equal(typeof native.compileBytecode, 'function');
+assert.equal(typeof native.parseOffer, 'function');
+NODE
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MikroRuntime, parseOffer } from './dist/index.js';
+
+const runtimeDir = mkdtempSync(join(tmpdir(), 'mikrojs-native-package-'));
+const runtime = new MikroRuntime({ fsBasePath: runtimeDir });
+try {
+  assert.equal(runtime.evalScript('6 * 7'), '42');
+  writeFileSync(join(runtimeDir, 'entry.js'), "import {ok} from 'mikro/result'; globalThis.__entry = ok('ok').value;\n");
+  runtime.evalModule('/entry.js');
+  runtime.loopOnce();
+  assert.equal(runtime.evalScript('globalThis.__entry'), 'ok');
+  assert.equal(runtime.evalForRepl('2 + 3'), '5');
+  assert.equal(parseOffer({url: 'https://example.com/fw.tgz', checksum: 'b'.repeat(64), size: 7}).size, 7);
+} finally {
+  runtime.dispose();
+  rmSync(runtimeDir, {recursive: true, force: true});
+}
+NODE
+}
