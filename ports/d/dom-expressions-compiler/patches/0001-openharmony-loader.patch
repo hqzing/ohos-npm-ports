@@ -1,0 +1,38 @@
+--- a/index.js
++++ b/index.js
+@@ -339,8 +339,17 @@
+   return value === defaultValue;
+ }
+
++function bindingPackageName(suffix) {
++  const scope =
++    process.platform === "openharmony"
++      ? "@ohos-npm-ports/dom-expressions-compiler"
++      : "@dom-expressions/compiler";
++  return `${scope}-${suffix}`;
++}
++
+ function platformArchSuffix() {
+   const { platform, arch } = process;
++  if (platform === "openharmony" && arch === "arm64") return "openharmony-arm64";
+   if (platform === "darwin" && (arch === "x64" || arch === "arm64")) return `darwin-${arch}`;
+   if (platform === "linux" && (arch === "x64" || arch === "arm64")) return `linux-${arch}-gnu`;
+   if (platform === "win32" && arch === "x64") return "win32-x64-msvc";
+@@ -380,7 +389,7 @@
+   }
+
+   if (!nativeError && suffix) {
+-    const packageName = `@dom-expressions/compiler-${suffix}`;
++    const packageName = bindingPackageName(suffix);
+     try {
+       return require(packageName);
+     } catch (error) {
+@@ -401,7 +410,7 @@
+   throw new Error(
+     `Could not find an @dom-expressions/compiler binding for ${process.platform}-${process.arch}` +
+       (suffix
+-        ? ` (expected @dom-expressions/compiler-${suffix}, @dom-expressions/compiler-wasm32-wasi, or a local build)`
++        ? ` (expected ${bindingPackageName(suffix)}, @dom-expressions/compiler-wasm32-wasi, or a local build)`
+         : " (no prebuilt binary is published for this platform)") +
+       ". Install with WASM support or run `pnpm run build` in packages/compiler."
+   );

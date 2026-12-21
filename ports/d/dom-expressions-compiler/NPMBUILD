@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+pkgname="dom-expressions-compiler"
+upstream="@dom-expressions/compiler"
+version="0.50.0-next.25"
+revision=1
+# npm prerelease builds are not tagged; keep the matching source commit in sync.
+bump=false
+source="https://registry.npmjs.org/@dom-expressions/compiler/-/compiler-${version}.tgz"
+sha256="dc1e98e62906335f816a5a18bb45dead39f2bb1a7f1b189448d9f6dde0471cfe"
+upstream_commit="05e4974e6df38a87e9cf1ce585d99662a4211b6f"
+resource "upstream" \
+  "https://codeload.github.com/ryansolid/dom-expressions/tar.gz/${upstream_commit}" \
+  "925ea52aab488493b57c0d4384a71586855ba86f95eb63fd6c9522c11ca93065"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$work_dir/patches/0001-openharmony-loader.patch"
+  grep -q 'platform === "openharmony" && arch === "arm64"' index.js
+  grep -q '"@ohos-npm-ports/dom-expressions-compiler"' index.js
+  grep -q '"openharmony-arm64"' index.js
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node - "$package_dir/package.json" "$slot_package" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const [manifestPath, slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.main, "index.js");
+assert.equal(pkg.types, "types.d.ts");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes("index.js"));
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name === slotPackage) continue;
+  if (!name.startsWith("@dom-expressions/compiler-") || range !== version) {
+    throw new Error(`unexpected optionalDependency ${name}@${range}`);
+  }
+}
+NODE
+  grep -q '"@ohos-npm-ports/dom-expressions-compiler"' index.js
+  node --check index.js
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  extract_resource "upstream" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir/packages/compiler"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libdom_expressions_compiler.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$build_dir/target/release/libdom_expressions_compiler.so" \
+    "$slot_package_dir/compiler.openharmony-arm64.node"
+  chmod 0644 "$slot_package_dir/compiler.openharmony-arm64.node"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+  node - "$slot_package_dir/package.json" "$version" <<'NODE'
+const { writeFileSync } = require("node:fs");
+const [manifestPath, version] = process.argv.slice(2);
+writeFileSync(manifestPath, `${JSON.stringify({
+  version,
+  license: "MIT",
+  os: ["openharmony"],
+  cpu: ["arm64"],
+  main: "compiler.openharmony-arm64.node",
+  files: ["compiler.openharmony-arm64.node", "LICENSE"],
+}, null, 2)}\n`);
+NODE
+  node - "$slot_package_dir/package.json" "$slot_package_dir/compiler.openharmony-arm64.node" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const { lstatSync, readFileSync } = require("node:fs");
+const [manifestPath, bindingPath, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.equal(pkg.main, "compiler.openharmony-arm64.node");
+assert.ok(pkg.files.includes(pkg.main));
+assert.ok(pkg.files.includes("LICENSE"));
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, "OpenHarmony binding must be a non-empty regular file");
+const binding = require(bindingPath);
+for (const name of ["transform", "transformLazy", "transformRefresh", "transformDirectives"]) {
+  assert.equal(typeof binding[name], "function", `missing native binding export ${name}`);
+}
+const transformed = binding.transform("const view = <div>Hello</div>;", {
+  filename: "App.jsx",
+  moduleName: "dom",
+  generate: "dom",
+});
+assert.match(transformed.code, /Hello/);
+NODE
+}
