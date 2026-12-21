@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+pkgname="grafeo-db-js"
+upstream="@grafeo-db/js"
+version="0.6.4"
+revision=1
+source="https://registry.npmjs.org/@grafeo-db/js/-/js-${version}.tgz"
+sha256="2dcccdc75a663eaa6e3ea059bd21c1a808b4376c81541d818fee7dc2f43aac54"
+resource "upstream_source" \
+  "https://codeload.github.com/GrafeoDB/grafeo/tar.gz/refs/tags/v${version}" \
+  "648a295fd3b94ece7e69c31d3ee802510a15eaa7b6366baa185353556e7f5d27"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-${version}"
+target_dir="$build_dir/target"
+native_binary="grafeo.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  # The npm tarball ships only the napi-rs loader and declarations. Build the
+  # full native addon from the matching upstream tag for OpenHarmony arm64.
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p grafeo-node --features full -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libgrafeo_node.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libgrafeo_node.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -q "!== '${version}'" index.js
+
+  node --check index.js
+  node --check grafeo.js
+  node --check error-status.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'grafeo.js');
+assert.equal(pkg.types, 'grafeo.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+for (const name of ['index.js', 'index.d.ts', 'grafeo.js', 'error-status.js', 'grafeo.d.ts']) {
+  assert.ok(pkg.files.includes(name), `published files missing ${name}`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const file = path.join(root, binary);
+const stat = lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(file).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -q "!== '${version}'" index.js
+
+  node --check index.js
+  node --check grafeo.js
+  node --check error-status.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+const expectedFiles = ['index.js', 'index.d.ts', 'grafeo.js', 'error-status.js', 'grafeo.d.ts', binary];
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'grafeo.js');
+assert.equal(pkg.types, 'grafeo.d.ts');
+for (const name of expectedFiles) {
+  assert.ok(pkg.files.includes(name), `published files missing ${name}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length >= 6, 'upstream desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const file = path.join(root, binary);
+const stat = lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(file).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+NODE
+}
