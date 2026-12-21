@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+pkgname="napi-ldap"
+upstream="napi-ldap"
+version="1.0.4"
+revision=1
+source="https://registry.npmjs.org/napi-ldap/-/napi-ldap-${version}.tgz"
+sha256="501f9f8092896ab56384964792229388fe0d25a78f25564846e8e16e756ee234"
+dist_tag="latest"
+
+node_gyp_version="13.2.0"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+tools_dir="$work_dir/tools"
+native_dir="$work_dir/ohos-native"
+
+prepare() {
+  # Harmonybrew supplies OpenLDAP, Cyrus SASL, OpenSSL, and patchelf. The npm
+  # tarball only ships x86_64 glibc and macOS static OpenLDAP archives.
+  brew install -y openldap cyrus-sasl openssl@4 patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix
+
+  brew_prefix="$(brew --prefix)"
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build.patch"
+  grep -qF 'NODE_PLATFORM==\"openharmony\"' binding.gyp
+  grep -qF 'pkg-config --variable=includedir ldap' binding.gyp
+  grep -qF 'pkg-config --variable=libdir libsasl2' binding.gyp
+  grep -qF 'NODE_PLATFORM!=\"openharmony\"' binding.gyp
+  grep -qF 'SASL==\"y\" or NODE_PLATFORM==\"openharmony\"' binding.gyp
+
+  mkdir -p "$tools_dir"
+  npm install --ignore-scripts --prefix "$tools_dir" \
+    --no-audit --no-fund --no-package-lock "node-gyp@${node_gyp_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  export PKG_CONFIG_PATH="$brew_prefix/opt/openldap/lib/pkgconfig:$brew_prefix/opt/cyrus-sasl/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/napi_ldap.node
+  test -s build/Release/obj.target/napi_ldap/sasl.o
+  test ! -e build/Release/obj.target/napi_ldap/saslx.o
+
+  # Ship the addon with its OpenHarmony runtime libraries and an $ORIGIN
+  # runpath so consumers do not need OpenLDAP or Cyrus SASL installed.
+  rm -rf "$native_dir"
+  mkdir -p "$native_dir"
+  cp build/Release/napi_ldap.node "$native_dir/napi_ldap.node"
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    "$native_dir/napi_ldap.node" \
+    "$native_dir" \
+    "$brew_prefix/opt/openldap/lib" \
+    "$brew_prefix/opt/cyrus-sasl/lib" \
+    "$brew_prefix/opt/openssl@4/lib" \
+    "$brew_prefix/opt/krb5/lib" \
+    "$brew_prefix/opt/libxcrypt/lib" \
+    "$brew_prefix/lib"
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$native_dir"
+
+  rm -rf build node_modules package-lock.json binding.gyp
+  mkdir -p build/Release
+  cp "$native_dir"/* build/Release/
+
+  manifest_clear_scripts package.json
+  manifest_set_files package.json \
+    'main.js' \
+    'LDAPError.js' \
+    'build/Release' \
+    'LICENSE' \
+    'README.md'
+  manifest_remove_dependency devDependencies package.json ldapjs mocha prettier
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check main.js
+  node --check LDAPError.js
+  grep -qF 'require("bindings")("napi_ldap")' main.js
+  node "$NPMBUILD_DIR/verify-package.mjs" "$package_dir" "$version"
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e binding.gyp
+  test ! -d node_modules
+  test ! -e package-lock.json
+  test ! -L build/Release
+  if find build/Release -type l | grep -q .; then
+    echo 'build/Release must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" build/Release
+  node --check main.js
+  node --check LDAPError.js
+  grep -qF 'require("bindings")("napi_ldap")' main.js
+  node "$NPMBUILD_DIR/verify-package.mjs" "$package_dir" "$version"
+}
