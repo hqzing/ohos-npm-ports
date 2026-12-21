@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+pkgname="duckdb"
+upstream="duckdb"
+version="1.4.4"
+revision=1
+source="https://registry.npmjs.org/duckdb/-/duckdb-${version}.tgz"
+sha256="5bb967dcbcd517670ba5f169f238fb9d6787e53752c60ebe24386169d76941ed"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 libc++ lacks. Use llvm@22 to match the libc++ ABI of Node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22 lsof
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+
+  # Upstream only looks up desktop prebuilds through node-pre-gyp and ships a
+  # node-gyp install fallback. OpenHarmony loads the bundled source-built addon
+  # directly, while the install script keeps desktop behavior unchanged.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-install-script.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-thrift-iterator.patch"
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+
+  grep -q "process.platform === 'openharmony'" lib/duckdb-binding.js
+  grep -q 'bool operator==(const TEnumIterator& end)' src/duckdb/third_party/thrift/thrift/Thrift.h
+  grep -q '"install": "node install.js"' package.json
+  grep -q '"package_name": "{module_name}-v{major}.{minor}.{patch}-{node_abi}-{platform}-{arch}.tar.gz"' package.json
+  node --check lib/duckdb-binding.js
+  node --check install.js
+
+  # The bundled DuckDB sources build the Node-API addon through node-pre-gyp.
+  # Upstream pins node-gyp 9 (gyp fails on Python 3.14 without distutils) and
+  # mocha 8 (its yargs dependency fails on Node 26), so use compatible tools
+  # for the build and complete upstream test suite.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
+    node-gyp@^12.2.0 mocha@11.8.2
+
+  # npm-ports normalizes the package version to 1.4.4-1, while upstream prebuild
+  # assets are named after the upstream 1.4.4 release. Verify node-pre-gyp still
+  # resolves desktop prebuilds by upstream version instead of compiling source.
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { evaluate } = require('@mapbox/node-pre-gyp/lib/util/versioning.js');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const upstreamVersion = process.argv[2];
+pkg.name = '@ohos-npm-ports/duckdb';
+pkg.version = `${upstreamVersion}-1`;
+for (const [platform, arch] of [
+  ['win32', 'x64'],
+  ['linux', 'x64'],
+  ['linux', 'arm64'],
+  ['darwin', 'arm64'],
+]) {
+  const opts = evaluate(pkg, { target_platform: platform, target_arch: arch }, null);
+  assert.equal(
+    opts.package_name,
+    `duckdb-v${upstreamVersion}-node-v${process.versions.modules}-${platform}-${arch}.tar.gz`,
+    `unexpected desktop prebuild name for ${platform}-${arch}: ${opts.package_name}`,
+  );
+}
+NODE
+
+  ./node_modules/.bin/node-pre-gyp rebuild --jobs="${JOBS:-4}"
+  test -s build/Release/duckdb.node
+
+  mkdir -p lib/binding/openharmony-arm64
+  cp build/Release/duckdb.node lib/binding/openharmony-arm64/duckdb.node
+  "$llvm_bin/llvm-strip" --strip-all lib/binding/openharmony-arm64/duckdb.node
+  chmod 0644 lib/binding/openharmony-arm64/duckdb.node
+  rm -f lib/binding/duckdb.node
+
+  # Run the complete upstream test suite against the freshly built addon.
+  npm test
+
+  # Remove local build outputs and generated test databases before packaging.
+  rm -rf build node_modules package-lock.json test/tmp
+  rm -f test/support/big.db
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -s lib/binding/openharmony-arm64/duckdb.node
+  test ! -L lib/binding/openharmony-arm64/duckdb.node
+  test ! -e build
+  test ! -d node_modules
+  test ! -e lib/binding/duckdb.node
+  test ! -d test/tmp
+  test ! -e test/support/big.db
+
+  grep -q "process.platform === 'openharmony'" lib/duckdb-binding.js
+  grep -q "binding', 'openharmony-arm64', 'duckdb.node'" lib/duckdb-binding.js
+  grep -q 'bool operator==(const TEnumIterator& end)' src/duckdb/third_party/thrift/thrift/Thrift.h
+  grep -q '"install": "node install.js"' package.json
+  node --check lib/duckdb-binding.js
+  node --check install.js
+  node --check lib/duckdb.js
+  node --check lib/index.js
+
+  # The OpenHarmony install hook must be a local no-op and never download or
+  # compile a second addon.
+  node install.js
+  test ! -e lib/binding/duckdb.node
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+
+assert.equal(pkg.main, './lib/duckdb.js');
+assert.equal(pkg.types, './lib/duckdb.d.ts');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.binary?.module_name, 'duckdb');
+assert.equal(
+  pkg.binary?.package_name,
+  '{module_name}-v{major}.{minor}.{patch}-{node_abi}-{platform}-{arch}.tar.gz',
+);
+for (const name of ['@mapbox/node-pre-gyp', 'node-addon-api', 'node-gyp']) {
+  assert.ok(pkg.dependencies?.[name], `missing dependency ${name}`);
+}
+
+const bindingPath = 'lib/binding/openharmony-arm64/duckdb.node';
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const loader = fs.readFileSync('lib/duckdb-binding.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"));
+assert.ok(loader.includes("'binding', 'openharmony-arm64', 'duckdb.node'"));
+const duckdb = require('./');
+assert.equal(duckdb, require('./lib/binding/openharmony-arm64/duckdb.node'));
+assert.equal(typeof duckdb.Database, 'function');
+
+(async () => {
+  const db = new duckdb.Database(':memory:');
+  const rows = await new Promise((resolve, reject) => {
+    db.all('SELECT 6 * 7 AS answer', (err, result) => (err ? reject(err) : resolve(result)));
+  });
+  assert.deepEqual(rows, [{ answer: 42 }]);
+  await new Promise((resolve, reject) => db.close((err) => (err ? reject(err) : resolve())));
+  const realBinding = fs.realpathSync(bindingPath);
+  const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+  assert.ok(maps.includes(realBinding), 'loader did not load the packaged OpenHarmony binding');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}

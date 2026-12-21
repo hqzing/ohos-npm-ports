@@ -1,0 +1,16 @@
+--- a/package.json
++++ b/package.json
+@@ -13,10 +13,11 @@
+   "binary": {
+     "module_name": "duckdb",
+     "module_path": "./lib/binding/",
+-    "host": "https://npm.duckdb.org/duckdb"
++    "host": "https://npm.duckdb.org/duckdb",
++    "package_name": "{module_name}-v{major}.{minor}.{patch}-{node_abi}-{platform}-{arch}.tar.gz"
+   },
+   "scripts": {
+-    "install": "node-pre-gyp install --fallback-to-build",
++    "install": "node install.js",
+     "pretest": "node test/support/createdb.js",
+     "test": "mocha -R spec --timeout 480000 --expose-gc",
+     "test-path": "mocha -R spec --timeout 480000 --expose-gc --exclude 'test/*.ts'",

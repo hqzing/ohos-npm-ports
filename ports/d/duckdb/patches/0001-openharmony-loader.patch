@@ -1,0 +1,14 @@
+--- a/lib/duckdb-binding.js
++++ b/lib/duckdb-binding.js
+@@ -1,4 +1,9 @@
+-var binary = require('@mapbox/node-pre-gyp');
+ var path = require('path');
+-var binding_path = binary.find(path.resolve(path.join(__dirname,'../package.json')));
++var binding_path;
++if (process.platform === 'openharmony' && process.arch === 'arm64') {
++  binding_path = path.resolve(__dirname, 'binding', 'openharmony-arm64', 'duckdb.node');
++} else {
++  var binary = require('@mapbox/node-pre-gyp');
++  binding_path = binary.find(path.resolve(path.join(__dirname,'../package.json')));
++}
+ var binding = require(binding_path);
