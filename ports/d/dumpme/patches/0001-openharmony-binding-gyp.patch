@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -6,7 +6,7 @@
+                 'lib/dumpme.cc'
+             ],
+             'conditions': [
+-                ['OS=="linux"', {
++                ['OS=="linux" or OS=="openharmony"', {
+                     'defines': ['TARGET_LINUX']
+                 }]
+             ],

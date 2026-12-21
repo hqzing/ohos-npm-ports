@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="dumpme"
+upstream="dumpme"
+version="2.1.0"
+revision=1
+source="https://registry.npmjs.org/dumpme/-/dumpme-2.1.0.tgz"
+sha256="09eaa89e4df685cc1a5f3d44b86aded15e4cb5db67edff4e5a0c449acddb7816"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/dumpme.glibc.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix resolved_path
+
+  cd "$package_dir"
+
+  # OpenHarmony uses the Linux ptrace permission model. Extend the upstream
+  # Linux condition so the addon includes sys/prctl.h and authorizes gcore.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+  grep -q "'TARGET_LINUX'" binding.gyp
+
+  # The npm tarball ships prebuilds only for desktop platforms. Build the
+  # N-API addon from source with the container's OpenHarmony arm64 toolchain.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/dumpme.node
+
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/dumpme.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove build/Release so loader checks exercise the published prebuilds
+  # lookup path used by installed consumers.
+  rm -rf build
+
+  resolved_path="$(node -p "require('node-gyp-build').resolve('.')")"
+  test "$resolved_path" = "$package_dir/$prebuild_path"
+
+  node --check index.js
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const dump = require('./');
+assert.equal(typeof dump, 'function');
+assert.equal(dump('true', path.join(process.cwd(), 'unused.core')), true);
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file).replaceAll('\\', '/');
+  } catch {
+    return file.replaceAll('\\', '/');
+  }
+});
+assert.ok(
+  loaded.includes(fs.realpathSync(prebuild).replaceAll('\\', '/')),
+  `node-gyp-build did not load the OpenHarmony prebuild: ${loaded.join(', ')}`,
+);
+NODE
+
+  # Upstream ships prebuilds only for macOS and Linux. Declare OpenHarmony
+  # support and exclude Windows, which has no compatible binding.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.os = ['darwin', 'linux', 'openharmony'];
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+    test -s "prebuilds/${platform}/dumpme.glibc.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const prebuildPath = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.deepEqual(pkg.os, ['darwin', 'linux', 'openharmony'],
+  'package os must cover upstream platforms and OpenHarmony');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'),
+  'prebuilds must be included in the published files');
+assert.equal(pkg.scripts?.install, 'node-gyp-build',
+  'install script must keep using node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string',
+  'node-addon-api runtime dependency is missing');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string',
+  'node-gyp-build runtime dependency is missing');
+for (const stale of ['build', 'node_modules', 'package-lock.json']) {
+  assert.ok(!fs.existsSync(stale), `build output must not be published: ${stale}`);
+}
+
+const bindingGyp = fs.readFileSync('binding.gyp', 'utf8');
+assert.ok(bindingGyp.includes('OS=="linux" or OS=="openharmony"'),
+  'binding.gyp must enable the Linux path on OpenHarmony');
+assert.ok(bindingGyp.includes("'TARGET_LINUX'"),
+  'binding.gyp must keep the TARGET_LINUX define');
+
+const prebuild = path.resolve(prebuildPath);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const binding = require(prebuild);
+assert.equal(typeof binding.dumpProcess, 'function');
+assert.match(Function.prototype.toString.call(binding.dumpProcess), /\[native code\]/);
+NODE
+}
