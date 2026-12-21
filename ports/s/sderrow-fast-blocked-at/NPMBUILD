@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+pkgname="sderrow-fast-blocked-at"
+upstream="@sderrow/fast-blocked-at"
+version="0.1.0"
+revision=1
+source="https://registry.npmjs.org/@sderrow/fast-blocked-at/-/fast-blocked-at-${version}.tgz"
+sha256="319ff4e59e4e5cd592a97219e87dc595896f0b1a98fb68eb56bdcb2a56f00a3e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tool_dir="$build_dir/tooling"
+native_dir="prebuilds/openharmony-arm64"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's
+  # default clang 15 libc++ lacks. Build with the same LLVM 22 toolchain as
+  # the OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  # Install build-time node-gyp and the runtime loader away from the package
+  # tree so the extracted manifest, its devEngines pnpm pin, and published
+  # layout stay untouched.
+  mkdir -p "$tool_dir"
+  (
+    cd "$tool_dir"
+    npm install --ignore-scripts --no-audit --no-fund --no-package-lock \
+      node-gyp@13.0.2 node-gyp-build@4.8.4
+  )
+}
+
+build() {
+  local brew_prefix llvm_bin node_abi native_file
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+
+  # Upstream ships prebuilds only for darwin/linux desktop targets and loads
+  # them through node-gyp-build. Compile the raw V8 addon for OpenHarmony
+  # AArch64 with the container toolchain and publish it in node-gyp-build's
+  # standard prebuilds/<platform>-<arch> layout for the running Node ABI.
+  "$tool_dir/node_modules/.bin/node-gyp" rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/addon.node
+
+  node_abi="$(node -p 'process.versions.modules')"
+  native_file="$native_dir/@sderrow+fast-blocked-at.abi${node_abi}.node"
+  mkdir -p "$native_dir"
+  cp build/Release/addon.node "$native_file"
+  "$llvm_bin/llvm-strip" --strip-all "$native_file"
+  chmod 0644 "$native_file"
+
+  # Remove local build output so loader checks use the packaged prebuild.
+  rm -rf build
+
+  manifest_add_files package.json "$native_file"
+
+  node --check dist/index.js
+  grep -q 'require("node-gyp-build")' dist/index.js
+  grep -q 'startWatchdog' dist/index.js
+  grep -q 'heartbeat' dist/index.js
+
+  NODE_PATH="$tool_dir/node_modules" node - "$native_file" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const expected = path.resolve(process.argv[2]);
+const resolved = require('node-gyp-build').resolve(process.cwd());
+assert.equal(resolved, expected, `node-gyp-build resolved ${resolved}, expected ${expected}`);
+const binding = require(resolved);
+assert.equal(typeof binding.heartbeat, 'function');
+assert.equal(typeof binding.startWatchdog, 'function');
+NODE
+}
+
+package() {
+  local platform abi node_abi native_file
+
+  node_abi="$(node -p 'process.versions.modules')"
+  native_file="$native_dir/@sderrow+fast-blocked-at.abi${node_abi}.node"
+
+  cd "$package_dir"
+
+  test -s "$native_file"
+  test ! -L "$native_file"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+
+  # Preserve the verified upstream desktop prebuilds alongside the new
+  # OpenHarmony binary.
+  for platform in darwin-arm64 linux-arm64 linux-x64; do
+    for abi in 127 137 147; do
+      test -s "prebuilds/${platform}/@sderrow+fast-blocked-at.abi${abi}.node"
+      test ! -L "prebuilds/${platform}/@sderrow+fast-blocked-at.abi${abi}.node"
+    done
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+
+  NODE_PATH="$tool_dir/node_modules" node - "$version" "$native_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const version = process.argv[2];
+const nativeFile = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp'], 'string');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.equal(pkg.exports?.['.']?.require, './dist/index.js');
+assert.ok(pkg.files.includes('prebuilds'), 'prebuilds directory must be published');
+assert.ok(pkg.files.includes(nativeFile), 'OpenHarmony prebuild must be published');
+for (const unpublished of ['build', 'node_modules', 'package-lock.json']) {
+  assert.equal(fs.existsSync(unpublished), false, `${unpublished} must not be present in the package`);
+}
+
+const stat = fs.lstatSync(nativeFile);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeFile, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const resolved = require('node-gyp-build').resolve(process.cwd());
+assert.equal(resolved, path.resolve(nativeFile), 'node-gyp-build must select the OpenHarmony prebuild');
+const binding = require(resolved);
+assert.equal(typeof binding.heartbeat, 'function');
+assert.equal(typeof binding.startWatchdog, 'function');
+NODE
+}
