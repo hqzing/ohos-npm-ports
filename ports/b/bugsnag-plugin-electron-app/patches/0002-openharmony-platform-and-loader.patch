@@ -1,0 +1,15 @@
+--- a/app.js
++++ b/app.js
+@@ -1,3 +1,5 @@
+-const native = require('bindings')('bugsnag_plugin_electron_app_bindings')
++const native = process.platform === 'openharmony'
++  ? require('./prebuilds/openharmony-arm64/bugsnag_plugin_electron_app_bindings.node')
++  : require('bindings')('bugsnag_plugin_electron_app_bindings')
+ const { schema } = require('@bugsnag/core/config')
+ const intRange = require('@bugsnag/core/lib/validators/int-range')
+@@ -10,4 +12,5 @@
+   ['darwin', 'macOS'],
+   ['linux', 'Linux'],
++  ['openharmony', 'OpenHarmony'],
+   ['win32', 'Windows']
+ ])

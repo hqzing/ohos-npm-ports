@@ -1,0 +1,9 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -8,5 +8,5 @@
+       ],
+       'conditions': [
+-        ['OS == "linux"', {"sources": ["src/get_version-linux.c"]}],
++        ['OS == "linux" or OS == "openharmony"', {"sources": ["src/get_version-linux.c"]}],
+         ['OS == "mac"', {
+           "sources": ["src/get_version-mac.m"],

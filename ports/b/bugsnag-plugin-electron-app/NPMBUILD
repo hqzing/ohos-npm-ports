@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+pkgname="bugsnag-plugin-electron-app"
+upstream="@bugsnag/plugin-electron-app"
+version="9.1.0"
+revision=1
+source="https://registry.npmjs.org/@bugsnag/plugin-electron-app/-/plugin-electron-app-${version}.tgz"
+sha256="8203b770c53ba22d08f29385808d382d67fd691b8a532bdce3e70f26324c4092"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_file="prebuilds/openharmony-arm64/bugsnag_plugin_electron_app_bindings.node"
+
+prepare() {
+  extract_source "$package_dir"
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    node-gyp@11.5.0 bindings@1.5.0 "@bugsnag/core@${version}"
+}
+
+build() {
+  cd "$package_dir"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  # Select the Linux metadata implementation explicitly for OpenHarmony and
+  # load the packaged OpenHarmony addon while keeping upstream desktop builds.
+  patch -p1 <"$port_dir/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-platform-and-loader.patch"
+  cp "$port_dir/install.js" install.js
+
+  grep -q 'OS == "linux" or OS == "openharmony"' binding.gyp
+  grep -q "process.platform === 'openharmony'" app.js
+  grep -q "'openharmony', 'OpenHarmony'" app.js
+  grep -q "prebuilds/openharmony-arm64/bugsnag_plugin_electron_app_bindings.node" app.js
+  node --check app.js
+  node --check install.js
+
+  # Build the N-API addon from source with the container's OpenHarmony/arm64
+  # toolchain and ship it in the OpenHarmony prebuild directory.
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/bugsnag_plugin_electron_app_bindings.node
+
+  mkdir -p "${prebuild_file%/*}"
+  cp build/Release/bugsnag_plugin_electron_app_bindings.node "$prebuild_file"
+  llvm-strip --strip-all "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # Remove local node-gyp outputs so loader assertions exercise the published layout.
+  rm -rf build
+
+  manifest_add_files package.json install.js "$prebuild_file"
+  # Use the explicit install hook so OpenHarmony skips compilation and desktop
+  # platforms keep the upstream node-gyp rebuild behavior.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = true;
+pkg.scripts = { ...(pkg.scripts || {}), install: 'node install.js' };
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  NODE_PATH="$tools_dir/node_modules" node - "$package_dir" "$prebuild_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, prebuildRel] = process.argv.slice(2);
+const prebuild = path.join(packageDir, prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(prebuild);
+assert.equal(typeof native.getPackageVersion, 'function');
+assert.equal(typeof native.getBundleVersion, 'function');
+for (const value of [native.getPackageVersion(), native.getBundleVersion()]) {
+  assert.ok(value === undefined || value === null || typeof value === 'string');
+}
+
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts.install, 'node install.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(prebuildRel));
+assert.ok(pkg.files.includes('install.js'));
+assert.ok(!fs.existsSync(path.join(packageDir, 'build')));
+
+const pluginFactory = require(packageDir);
+assert.equal(typeof pluginFactory, 'function');
+const loaded = Object.keys(require.cache).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${prebuildRel}`)),
+  'app.js must load the packaged OpenHarmony addon'
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  for file in \
+    app.js \
+    install.js \
+    binding.gyp \
+    src/api.c \
+    src/get_version.h \
+    src/get_version-linux.c \
+    src/get_version-mac.m \
+    src/get_version-win.c
+  do
+    test -s "$file"
+  done
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q 'OS == "linux" or OS == "openharmony"' binding.gyp
+  grep -q "process.platform === 'openharmony'" app.js
+  grep -q "'openharmony', 'OpenHarmony'" app.js
+  grep -q "prebuilds/openharmony-arm64/bugsnag_plugin_electron_app_bindings.node" app.js
+  node --check app.js
+  node --check install.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$package_dir" "$prebuild_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, prebuildRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'app.js');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.scripts?.build, 'node-gyp configure build');
+assert.equal(pkg.dependencies?.bindings, '^1.5.0');
+assert.equal(pkg.peerDependencies?.['@bugsnag/core'], '^9.0.0');
+for (const entry of [
+  'app.js',
+  'install.js',
+  'binding.gyp',
+  'src/api.c',
+  'src/get_version.h',
+  'src/get_version-linux.c',
+  'src/get_version-mac.m',
+  'src/get_version-win.c',
+  prebuildRel,
+]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+
+const prebuild = path.join(packageDir, prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(prebuild);
+assert.equal(typeof native.getPackageVersion, 'function');
+assert.equal(typeof native.getBundleVersion, 'function');
+const pluginFactory = require(packageDir);
+assert.equal(typeof pluginFactory, 'function');
+const loaded = Object.keys(require.cache).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${prebuildRel}`)),
+  'app.js must load the packaged OpenHarmony addon'
+);
+NODE
+}
