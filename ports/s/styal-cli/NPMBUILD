@@ -1,0 +1,495 @@
+#!/usr/bin/env bash
+pkgname="styal-cli"
+upstream="@styal/cli"
+version="0.1.0"
+revision=1
+source="https://registry.npmjs.org/@styal/cli/-/cli-${version}.tgz"
+sha256="9c8fc87f5e23345124c42c0cd1d6448f4f67e2518f19eb75fe1b97b2085f613d"
+# Upstream 0.1.0 publishes only desktop platform packages around a Node SEA
+# executable. The OpenHarmony port reuses the pinned platform archive for its
+# JavaScript server bundle and web client, while rebuilding the SEA shell,
+# resource monitor, and native runtime modules for OpenHarmony arm64.
+bump=false
+dist_tag="latest"
+slot_dir="slots/openharmony-arm64"
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+resource "platform_archive" \
+  "https://registry.npmjs.org/@styal/cli-linux-arm64/-/cli-linux-arm64-${version}.tgz" \
+  "ac9435af92b333751754c45575a29598a3dc5ea9a6516e68688e42fb07ed247d"
+resource "resource_monitor_cargo" \
+  "https://raw.githubusercontent.com/incognitojam/styal/v${version}/native/resource-monitor/Cargo.toml" \
+  "28bc1c45bf243a6bd9bf264817fa89af0f0a0163b386236933683729d0781e44"
+resource "resource_monitor_lock" \
+  "https://raw.githubusercontent.com/incognitojam/styal/v${version}/native/resource-monitor/Cargo.lock" \
+  "8ff748918e9cba44ede5725e583b098773f8de0b083a53fe884f911991489190"
+resource "resource_monitor_main" \
+  "https://raw.githubusercontent.com/incognitojam/styal/v${version}/native/resource-monitor/src/main.rs" \
+  "c6f5035d2dddcca67dfb9fddf86325a6cda48284de3bc621f03a40359d55327b"
+resource "ffi_rs_source" \
+  "https://codeload.github.com/zhangyuang/node-ffi-rs/tar.gz/d93e1748d68f5f688e9d57cb8efa8e4007ac29f4" \
+  "5015ad7c332562ca98ae1a99d816a3428f44e9a26982ed038c6efd5405936e2e"
+resource "fff_source" \
+  "https://codeload.github.com/dmtrKovalenko/fff/tar.gz/7d7910b6ba78ea8406671eaac8cdb5eb9850d9d1" \
+  "f66c5145d5c641992b21e2aa41250dd3513171000d2ccf137a6f11db15ba307f"
+resource "keyring_source" \
+  "https://codeload.github.com/Brooooooklyn/keyring-node/tar.gz/e46be75c3ba8d5fde6b88a17c6153b87ffe4b946" \
+  "abef3ba4fa54514b8efecbeb416169f263505aed0051a4f860986bf356bda268"
+packages=(
+  "${slot_package}:${slot_dir}/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+main_package_dir="$main_build_dir/${pkgname}-${version}"
+platform_dir="$main_build_dir/platform"
+resource_monitor_dir="$main_build_dir/resource-monitor-src"
+runtime_dir="$main_build_dir/runtime"
+native_tools_dir="$main_build_dir/native-tools"
+target_root="$main_build_dir/target"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v node >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  node_include="$(node -p 'process.config.variables.node_prefix')/include/node"
+  test -f "$node_include/node_api.h"
+  extract_source "$main_package_dir"
+  extract_resource "platform_archive" "$platform_dir"
+  extract_resource "ffi_rs_source" "$main_build_dir/src/ffi-rs"
+  extract_resource "fff_source" "$main_build_dir/src/fff"
+  extract_resource "keyring_source" "$main_build_dir/src/keyring"
+  mkdir -p "$resource_monitor_dir/src"
+  fetch_resource "resource_monitor_cargo" "$resource_monitor_dir/Cargo.toml"
+  fetch_resource "resource_monitor_lock" "$resource_monitor_dir/Cargo.lock"
+  fetch_resource "resource_monitor_main" "$resource_monitor_dir/src/main.rs"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-2}"
+  local shim_object="$native_tools_dir/ohos-shim.o"
+
+  mkdir -p "$native_tools_dir" "$target_root" "$runtime_dir"
+  clang -O2 -fPIC -c "$port_dir/ohos-shim.c" -o "$shim_object"
+
+  (
+    cd "$resource_monitor_dir"
+    CARGO_TARGET_DIR="$target_root/resource-monitor" \
+      cargo build --locked --release -j "$jobs"
+  )
+  test -s "$target_root/resource-monitor/release/styal-resource-monitor"
+
+  (
+    cd "$main_build_dir/src/ffi-rs"
+    CARGO_TARGET_DIR="$target_root/ffi-rs" \
+      RUSTFLAGS="-C link-arg=$shim_object" \
+      cargo build --locked --release -j "$jobs"
+  )
+  test -s "$target_root/ffi-rs/release/libffi_rs.so"
+
+  (
+    cd "$main_build_dir/src/fff"
+    CARGO_TARGET_DIR="$target_root/fff" \
+      RUSTFLAGS="-C link-arg=$shim_object" \
+      cargo build --locked --release -p fff-c -j "$jobs"
+  )
+  test -s "$target_root/fff/release/libfff_c.so"
+
+  cp "$port_dir/keyring-Cargo.lock" "$main_build_dir/src/keyring/Cargo.lock"
+  (
+    cd "$main_build_dir/src/keyring"
+    CARGO_TARGET_DIR="$target_root/keyring" \
+      cargo build --locked --release -j "$jobs"
+  )
+  test -s "$target_root/keyring/release/libnapi_keyring.so"
+
+  mkdir -p "$main_build_dir/native/node-pty"
+  clang++ -std=c++17 -O2 -fPIC -shared -DNDEBUG -DNAPI_CPP_EXCEPTIONS \
+    -I"$node_include" -I"$platform_dir/node_modules/node-addon-api" \
+    "$platform_dir/node_modules/node-pty/src/unix/pty.cc" \
+    -o "$main_build_dir/native/node-pty/pty.node"
+  llvm-strip --strip-all "$main_build_dir/native/node-pty/pty.node"
+  chmod 0644 "$main_build_dir/native/node-pty/pty.node"
+
+  node "$port_dir/extract-sea-main.mjs" "$platform_dir/styal" "$main_build_dir/bundle.mjs"
+  node "$port_dir/patch-openharmony-bundle.mjs" "$main_build_dir/bundle.mjs"
+  node --check "$main_build_dir/bundle.mjs"
+  grep -Fq 'platform !== "openharmony"' "$main_build_dir/bundle.mjs"
+  grep -Fq 'if (platform === "openharmony") return architecture === "arm64" ? "aarch64-unknown-linux-ohos" : void 0;' "$main_build_dir/bundle.mjs"
+  grep -Fq 'platform === "openharmony" ? "/bin/sh" : void 0;' "$main_build_dir/bundle.mjs"
+  cat >"$main_build_dir/sea-config.json" <<'JSON'
+{"main":"bundle.mjs","output":"styal.blob","mainFormat":"module","disableExperimentalSEAWarning":true}
+JSON
+  (
+    cd "$main_build_dir"
+    node --experimental-sea-config sea-config.json
+  )
+  test -s "$main_build_dir/styal.blob"
+  node "$port_dir/inject-sea.mjs" "$(node -p 'process.execPath')" "$main_build_dir/styal.blob" "$runtime_dir/styal"
+
+  rm -rf "$runtime_dir/client" "$runtime_dir/node_modules" "$runtime_dir/resource-monitor"
+  cp -a "$platform_dir/client" "$runtime_dir/client"
+  cp "$platform_dir/LICENSE" "$platform_dir/README.md" "$runtime_dir/"
+  cp -a "$platform_dir/node_modules" "$runtime_dir/node_modules"
+  rm -rf \
+    "$runtime_dir/node_modules/.package-map.json" \
+    "$runtime_dir/node_modules/@yuuang" \
+    "$runtime_dir/node_modules/@napi-rs/keyring-linux-arm64-gnu" \
+    "$runtime_dir/node_modules/@ff-labs/fff-bin-linux-arm64-gnu" \
+    "$runtime_dir/node_modules/node-pty/prebuilds/linux-arm64" \
+    "$runtime_dir/node_modules/node-pty/third_party"
+
+  mkdir -p \
+    "$runtime_dir/resource-monitor/openharmony-arm64" \
+    "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64" \
+    "$runtime_dir/node_modules/node-pty/prebuilds/openharmony-arm64"
+  install -m 0755 "$target_root/resource-monitor/release/styal-resource-monitor" \
+    "$runtime_dir/resource-monitor/openharmony-arm64/styal-resource-monitor"
+  install -m 0644 "$target_root/ffi-rs/release/libffi_rs.so" \
+    "$runtime_dir/node_modules/ffi-rs/ffi-rs.openharmony-arm64.node"
+  install -m 0644 "$target_root/keyring/release/libnapi_keyring.so" \
+    "$runtime_dir/node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node"
+  install -m 0644 "$target_root/fff/release/libfff_c.so" \
+    "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so"
+  install -m 0644 "$main_build_dir/native/node-pty/pty.node" \
+    "$runtime_dir/node_modules/node-pty/prebuilds/openharmony-arm64/pty.node"
+  llvm-strip --strip-all \
+    "$runtime_dir/node_modules/ffi-rs/ffi-rs.openharmony-arm64.node" \
+    "$runtime_dir/node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node" \
+    "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so" \
+    "$runtime_dir/node_modules/node-pty/prebuilds/openharmony-arm64/pty.node"
+  chmod 0644 \
+    "$runtime_dir/node_modules/ffi-rs/ffi-rs.openharmony-arm64.node" \
+    "$runtime_dir/node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node" \
+    "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so" \
+    "$runtime_dir/node_modules/node-pty/prebuilds/openharmony-arm64/pty.node"
+
+  node - "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64" \
+    "$runtime_dir/node_modules/@ff-labs/fff-node/package.json" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, fffNodeManifest] = process.argv.slice(2);
+const version = JSON.parse(fs.readFileSync(fffNodeManifest, 'utf8')).version;
+fs.writeFileSync(path.join(packageDir, 'package.json'), `${JSON.stringify({
+  name: '@ff-labs/fff-bin-openharmony-arm64',
+  version,
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  main: 'libfff_c.so',
+  files: ['libfff_c.so'],
+  license: 'MIT',
+}, null, 2)}\n`);
+JS
+  (
+    cd "$runtime_dir/node_modules/ffi-rs"
+    manifest_add_files package.json ffi-rs.openharmony-arm64.node
+  )
+  (
+    cd "$runtime_dir/node_modules/@napi-rs/keyring"
+    manifest_add_files package.json keyring.openharmony-arm64.node
+  )
+  node - "$runtime_dir/node_modules" <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const nodeModules = process.argv[2];
+for (const relative of [
+  'ffi-rs/package.json',
+  '@napi-rs/keyring/package.json',
+  '@ff-labs/fff-node/package.json',
+]) {
+  const file = path.join(nodeModules, relative);
+  const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (pkg.optionalDependencies === undefined) continue;
+  delete pkg.optionalDependencies;
+  fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+}
+const fffNodeFile = path.join(nodeModules, '@ff-labs/fff-node/package.json');
+const fffNode = JSON.parse(fs.readFileSync(fffNodeFile, 'utf8'));
+fffNode.os = ['openharmony'];
+fffNode.cpu = ['arm64'];
+fs.writeFileSync(fffNodeFile, `${JSON.stringify(fffNode, null, 2)}\n`);
+JS
+  (
+    cd "$runtime_dir"
+    patch -p1 <"$port_dir/patches/0002-ffi-rs-openharmony.patch"
+    patch -p1 <"$port_dir/patches/0003-fff-node-openharmony.patch"
+  )
+  (
+    cd "$main_package_dir"
+    patch -p1 <"$port_dir/patches/0001-openharmony-launcher.patch"
+  )
+
+  node --check "$runtime_dir/node_modules/ffi-rs/index.js"
+  node --check "$runtime_dir/node_modules/@napi-rs/keyring/index.js"
+  node --check "$runtime_dir/node_modules/@ff-labs/fff-node/dist/src/platform.js"
+  node --check "$runtime_dir/node_modules/node-pty/lib/index.js"
+  grep -Fq "case 'openharmony':" "$runtime_dir/node_modules/ffi-rs/index.js"
+  grep -Fq 'aarch64-unknown-linux-ohos' "$runtime_dir/node_modules/@ff-labs/fff-node/dist/src/platform.js"
+
+  node - "$runtime_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+
+function assertAarch64Elf(file, executable) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  if (executable) assert.notEqual(stat.mode & 0o111, 0, `${file} must be executable`);
+  else assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} is not little-endian ELF`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64 ELF`);
+}
+
+function assertNoSymlinks(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    assert.ok(!entry.isSymbolicLink(), `${file} must not be a symbolic link`);
+    if (entry.isDirectory()) assertNoSymlinks(file);
+  }
+}
+
+assertNoSymlinks(root);
+assertAarch64Elf(path.join(root, 'styal'), true);
+assert.ok(fs.readFileSync(path.join(root, 'styal')).includes(Buffer.from('NODE_SEA_BLOB')));
+assert.ok(fs.readFileSync(path.join(root, 'styal')).includes(Buffer.from('NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1')));
+assertAarch64Elf(path.join(root, 'resource-monitor/openharmony-arm64/styal-resource-monitor'), true);
+assert.equal(fs.existsSync(path.join(root, 'resource-monitor/linux-arm64')), false);
+assert.ok(fs.statSync(path.join(root, 'client/index.html')).size > 0, 'web client is missing');
+for (const file of [
+  'node_modules/ffi-rs/ffi-rs.openharmony-arm64.node',
+  'node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node',
+  'node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so',
+  'node_modules/node-pty/prebuilds/openharmony-arm64/pty.node',
+]) {
+  assertAarch64Elf(path.join(root, file), false);
+}
+const ffiPackage = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/ffi-rs/package.json'), 'utf8'));
+assert.ok(ffiPackage.files.includes('ffi-rs.openharmony-arm64.node'));
+assert.equal(ffiPackage.optionalDependencies, undefined);
+const keyringPackage = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@napi-rs/keyring/package.json'), 'utf8'));
+assert.ok(keyringPackage.files.includes('keyring.openharmony-arm64.node'));
+assert.equal(keyringPackage.optionalDependencies, undefined);
+const fffBin = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@ff-labs/fff-bin-openharmony-arm64/package.json'), 'utf8'));
+assert.deepEqual(fffBin.os, ['openharmony']);
+assert.deepEqual(fffBin.cpu, ['arm64']);
+assert.ok(fffBin.files.includes('libfff_c.so'));
+const fffNode = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@ff-labs/fff-node/package.json'), 'utf8'));
+assert.equal(fffBin.version, fffNode.version);
+assert.equal(fffNode.optionalDependencies, undefined);
+assert.deepEqual(fffNode.os, ['openharmony']);
+assert.deepEqual(fffNode.cpu, ['arm64']);
+JS
+}
+
+package() {
+  cd "$main_package_dir"
+  test -f bin/styal.js
+  test -f dist/bin.mjs
+  node --check bin/styal.js
+  node --check dist/bin.mjs
+  grep -Fq 'openharmony-arm64' bin/styal.js
+  grep -Fq 'openharmony-arm64' dist/bin.mjs
+  grep -Fq '@ohos-npm-ports/styal-cli-openharmony-arm64' bin/styal.js
+  grep -Fq '@ohos-npm-ports/styal-cli-openharmony-arm64' dist/bin.mjs
+  grep -Fq 'require.resolve(platformPackage + "/package.json")' bin/styal.js
+  grep -Fq 'require.resolve(platformPackage + "/package.json")' dist/bin.mjs
+  if find . -type l | grep -q .; then
+    echo 'main package must not contain symbolic links' >&2
+    exit 1
+  fi
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node - "$main_package_dir" "$version" "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+assert.deepEqual(pkg.bin, { styal: './bin/styal.js' });
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bin') && pkg.files.includes('dist'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotPackage], version);
+assert.equal(Object.keys(optional).length, 6);
+for (const [name, range] of Object.entries(optional)) {
+  if (name === slotPackage) continue;
+  assert.ok(name.startsWith('@styal/cli-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track the upstream version`);
+}
+const launcher = fs.readFileSync(path.join(root, 'bin/styal.js'), 'utf8');
+const legacyLauncher = fs.readFileSync(path.join(root, 'dist/bin.mjs'), 'utf8');
+for (const source of [launcher, legacyLauncher]) {
+  assert.ok(source.includes('openharmony-arm64'));
+  assert.ok(source.includes('@ohos-npm-ports/styal-cli-openharmony-arm64'));
+  assert.ok(source.includes('require.resolve(platformPackage + "/package.json")'));
+}
+JS
+}
+
+slot_openharmony_arm64_build() {
+  test -x "$runtime_dir/styal"
+  test -s "$runtime_dir/resource-monitor/openharmony-arm64/styal-resource-monitor"
+  test -s "$runtime_dir/node_modules/ffi-rs/ffi-rs.openharmony-arm64.node"
+  test -s "$runtime_dir/node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node"
+  test -s "$runtime_dir/node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so"
+  test -s "$runtime_dir/node_modules/node-pty/prebuilds/openharmony-arm64/pty.node"
+}
+
+slot_openharmony_arm64_package() {
+  local slot_output_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+  rm -rf "$slot_output_dir"
+  mkdir -p "$slot_output_dir"
+  cp -a "$runtime_dir/." "$slot_output_dir/"
+  cat >"$slot_output_dir/README.md" <<'README'
+# styal CLI executable for openharmony-arm64
+
+OpenHarmony arm64 runtime package for `@styal/cli`.
+
+Do not install this package directly. Install `@ohos-npm-ports/styal-cli`, which selects
+this slot for OpenHarmony arm64 and runs the bundled `styal` executable.
+README
+  cd "$slot_output_dir"
+  node - "$slot_output_dir" "$version" "$platform_dir/package.json" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, upstreamManifestPath] = process.argv.slice(2);
+const upstream = JSON.parse(fs.readFileSync(upstreamManifestPath, 'utf8'));
+
+function collectDependencies(nodeModules) {
+  const result = {};
+  const entries = fs.readdirSync(nodeModules, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || !entry.isDirectory()) continue;
+    if (entry.name.startsWith('@')) {
+      const scopeDir = path.join(nodeModules, entry.name);
+      for (const scoped of fs.readdirSync(scopeDir, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name))) {
+        if (!scoped.isDirectory()) continue;
+        const dir = path.join(scopeDir, scoped.name);
+        const manifest = path.join(dir, 'package.json');
+        if (!fs.existsSync(manifest)) continue;
+        const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+        result[pkg.name] = pkg.version;
+      }
+    } else {
+      const dir = path.join(nodeModules, entry.name);
+      const manifest = path.join(dir, 'package.json');
+      if (!fs.existsSync(manifest)) continue;
+      const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      result[pkg.name] = pkg.version;
+    }
+  }
+  return result;
+}
+
+function walk(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    assert.ok(!entry.isSymbolicLink(), `${file} must not be a symbolic link`);
+    return entry.isDirectory() ? walk(file) : [file];
+  });
+}
+
+function assertAarch64Elf(file, executable) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  if (executable) assert.notEqual(stat.mode & 0o111, 0, `${file} must be executable`);
+  else assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} is not little-endian ELF`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64 ELF`);
+}
+
+const dependencies = collectDependencies(path.join(root, 'node_modules'));
+assert.deepEqual(Object.keys(dependencies), [
+  '@ff-labs/fff-bin-openharmony-arm64',
+  '@ff-labs/fff-node',
+  '@napi-rs/keyring',
+  'ffi-rs',
+  'node-addon-api',
+  'node-pty',
+]);
+const manifest = {
+  version,
+  license: upstream.license,
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  files: ['styal', 'client', 'resource-monitor', 'node_modules', 'LICENSE', 'README.md'],
+  dependencies,
+  bundleDependencies: Object.keys(dependencies),
+};
+fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, upstream.license);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+for (const entry of ['styal', 'client', 'resource-monitor', 'node_modules', 'LICENSE', 'README.md']) {
+  assert.ok(pkg.files.includes(entry), `slot files must include ${entry}`);
+}
+assert.deepEqual(pkg.dependencies, dependencies);
+assert.deepEqual(pkg.bundleDependencies, Object.keys(dependencies));
+assert.equal(fs.existsSync(path.join(root, 'styal.exe')), false);
+assert.equal(fs.existsSync(path.join(root, 'resource-monitor/linux-arm64')), false);
+assert.ok(fs.statSync(path.join(root, 'client/index.html')).size > 0);
+walk(root);
+
+assertAarch64Elf(path.join(root, 'styal'), true);
+assert.ok(fs.readFileSync(path.join(root, 'styal')).includes(Buffer.from('NODE_SEA_BLOB')));
+assert.ok(fs.readFileSync(path.join(root, 'styal')).includes(Buffer.from('NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:1')));
+assertAarch64Elf(path.join(root, 'resource-monitor/openharmony-arm64/styal-resource-monitor'), true);
+for (const file of [
+  'node_modules/ffi-rs/ffi-rs.openharmony-arm64.node',
+  'node_modules/@napi-rs/keyring/keyring.openharmony-arm64.node',
+  'node_modules/@ff-labs/fff-bin-openharmony-arm64/libfff_c.so',
+  'node_modules/node-pty/prebuilds/openharmony-arm64/pty.node',
+]) {
+  assertAarch64Elf(path.join(root, file), false);
+}
+
+const ffiPackage = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/ffi-rs/package.json'), 'utf8'));
+assert.ok(ffiPackage.files.includes('ffi-rs.openharmony-arm64.node'));
+assert.equal(ffiPackage.optionalDependencies, undefined);
+assert.ok(fs.readFileSync(path.join(root, 'node_modules/ffi-rs/index.js'), 'utf8').includes("case 'openharmony':"));
+const keyringPackage = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@napi-rs/keyring/package.json'), 'utf8'));
+assert.ok(keyringPackage.files.includes('keyring.openharmony-arm64.node'));
+assert.equal(keyringPackage.optionalDependencies, undefined);
+assert.ok(fs.readFileSync(path.join(root, 'node_modules/@napi-rs/keyring/index.js'), 'utf8').includes("process.platform === 'openharmony'"));
+const fffNodeSource = fs.readFileSync(path.join(root, 'node_modules/@ff-labs/fff-node/dist/src/platform.js'), 'utf8');
+assert.ok(fffNodeSource.includes('platform === "openharmony"'));
+assert.ok(fffNodeSource.includes('@ff-labs/fff-bin-openharmony-arm64'));
+const fffBin = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@ff-labs/fff-bin-openharmony-arm64/package.json'), 'utf8'));
+assert.deepEqual(fffBin.os, ['openharmony']);
+assert.deepEqual(fffBin.cpu, ['arm64']);
+assert.ok(fffBin.files.includes('libfff_c.so'));
+const fffNode = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/@ff-labs/fff-node/package.json'), 'utf8'));
+assert.equal(fffBin.version, fffNode.version);
+assert.equal(fffNode.optionalDependencies, undefined);
+assert.deepEqual(fffNode.os, ['openharmony']);
+assert.deepEqual(fffNode.cpu, ['arm64']);
+JS
+  node --check node_modules/ffi-rs/index.js
+  node --check node_modules/@napi-rs/keyring/index.js
+  node --check node_modules/@ff-labs/fff-node/dist/src/platform.js
+  node --check node_modules/node-pty/lib/index.js
+}

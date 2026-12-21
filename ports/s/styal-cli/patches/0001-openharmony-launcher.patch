@@ -1,0 +1,31 @@
+--- a/bin/styal.js
++++ b/bin/styal.js
+@@ -4,12 +4,13 @@
+ const { constants } = require("node:os");
+ const { dirname, join } = require("node:path");
+
+-const SUPPORTED = ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"];
++const SUPPORTED = ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", "openharmony-arm64"];
+ const key = process.platform + "-" + process.arch;
++const platformPackage = key === "openharmony-arm64" ? "@ohos-npm-ports/styal-cli-openharmony-arm64" : "@styal/cli-" + key;
+
+ let packageDir;
+ try {
+-  packageDir = dirname(require.resolve("@styal/cli-" + key + "/package.json"));
++  packageDir = dirname(require.resolve(platformPackage + "/package.json"));
+ } catch {
+   process.stderr.write(
+     [
+--- a/dist/bin.mjs
++++ b/dist/bin.mjs
+@@ -4,7 +4,9 @@
+ import { createRequire } from "node:module";
+ const require = createRequire(import.meta.url);
+ const executableName = process.platform === "win32" ? "styal.exe" : "styal";
+-const executable = join(dirname(require.resolve("@styal/cli-" + process.platform + "-" + process.arch + "/package.json")), executableName);
++const platformKey = process.platform + "-" + process.arch;
++const platformPackage = platformKey === "openharmony-arm64" ? "@ohos-npm-ports/styal-cli-openharmony-arm64" : "@styal/cli-" + platformKey;
++const executable = join(dirname(require.resolve(platformPackage + "/package.json")), executableName);
+ const ipc = process.send !== undefined;
+ const child = spawn(executable, process.argv.slice(2), {
+   stdio: ipc ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",

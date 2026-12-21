@@ -1,0 +1,27 @@
+--- a/node_modules/ffi-rs/index.js
++++ b/node_modules/ffi-rs/index.js
+@@ -142,6 +142,24 @@
+         throw new Error(`Unsupported architecture on macOS: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    if (arch === 'arm64') {
++      localFileExisted = existsSync(
++        join(__dirname, 'ffi-rs.openharmony-arm64.node')
++      )
++      try {
++        if (localFileExisted) {
++          nativeBinding = require('./ffi-rs.openharmony-arm64.node')
++        } else {
++          throw new Error('Missing OpenHarmony arm64 ffi-rs binding')
++        }
++      } catch (e) {
++        loadError = e
++      }
++    } else {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'freebsd':
+     if (arch !== 'x64') {
+       throw new Error(`Unsupported architecture on FreeBSD: ${arch}`)
