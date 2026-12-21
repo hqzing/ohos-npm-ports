@@ -1,0 +1,20 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -2,7 +2,7 @@
+   "variables": {
+     "conditions": [
+       ["OS=='mac'", {"ffmpeg_dir": "<(module_root_dir)/third_party/ffmpeg/darwin-<(target_arch)"}],
+-      ["OS=='linux'", {"ffmpeg_dir": "<(module_root_dir)/third_party/ffmpeg/linux-<(target_arch)"}],
++      ["OS=='linux' or OS=='openharmony'", {"ffmpeg_dir": "<(module_root_dir)/third_party/ffmpeg/linux-<(target_arch)"}],
+       ["OS=='win'", {"ffmpeg_dir": "<(module_root_dir)/third_party/ffmpeg/win32-<(target_arch)"}]
+     ]
+   },
+@@ -71,7 +71,7 @@
+             "-Wl,-rpath,@loader_path"
+           ]
+         }],
+-        ["OS=='linux'", {
++        ["OS=='linux' or OS=='openharmony'", {
+           "sources": ["src/native/vaapi.cc"],
+           "libraries": [
+             "-L<(ffmpeg_dir)/lib", "-lavcodec-appium", "-lavutil-appium", "-lswscale-appium", "-ldl",

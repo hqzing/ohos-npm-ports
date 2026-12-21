@@ -1,0 +1,18 @@
+--- a/lib/src/native.js
++++ b/lib/src/native.js
+@@ -2,13 +2,13 @@
+ import { MediaProxyUnavailableError } from './errors.js';
+ import { PACKAGE_NAME, getPkgRoot } from './pkg-root.js';
+ const require = createRequire(import.meta.url);
+-export const SUPPORTED_PLATFORMS = ['darwin', 'linux', 'win32'];
++export const SUPPORTED_PLATFORMS = ['darwin', 'linux', 'openharmony', 'win32'];
+ export const SUPPORTED_ARCHS = ['x64', 'arm64'];
+ /** Throws {@link MediaProxyUnavailableError} unless this platform/arch has a build. */
+ export function assertSupportedPlatform(platform = process.platform, arch = process.arch) {
+     if (!SUPPORTED_PLATFORMS.includes(platform) ||
+         !SUPPORTED_ARCHS.includes(arch)) {
+-        throw new MediaProxyUnavailableError(`${PACKAGE_NAME} supports darwin/linux/win32 on x64/arm64, not ${platform}-${arch}`, platform, arch);
++        throw new MediaProxyUnavailableError(`${PACKAGE_NAME} supports darwin/linux/openharmony/win32 on x64/arm64, not ${platform}-${arch}`, platform, arch);
+     }
+ }
+ /**

@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+pkgname="appium-media-proxy"
+upstream="@appium/media-proxy"
+version="1.3.0"
+revision=1
+source="https://registry.npmjs.org/@appium/media-proxy/-/media-proxy-1.3.0.tgz"
+sha256="098ead73fa94ef136247702af765a1d2516a2c187c551e808f23ccbd055dca26"
+ffmpeg_version="8.1.3"
+resource "ffmpeg" \
+  "https://ffmpeg.org/releases/ffmpeg-${ffmpeg_version}.tar.xz" \
+  "7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+ffmpeg_source_dir="$build_dir/ffmpeg-${ffmpeg_version}"
+ffmpeg_prefix_dir="$build_dir/ffmpeg-prefix"
+prebuild_dir="$package_dir/prebuilds/openharmony-arm64"
+addon_name="@appium+media-proxy.node"
+ffmpeg_libs=(
+  libavcodec-appium.so.62
+  libavutil-appium.so.60
+  libswscale-appium.so.9
+)
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 lacks. Match the libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22 patchelf
+  extract_source "$package_dir"
+  extract_resource "ffmpeg" "$ffmpeg_source_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin jobs library
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  jobs="$(nproc)"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$lld_bin:$PATH"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  [ "$(clang -dumpmachine)" = "aarch64-unknown-linux-ohos" ]
+
+  # Build the minimal LGPL FFmpeg shared libraries with private names so they
+  # are never confused with another FFmpeg loaded in the same process.
+  rm -rf "$ffmpeg_prefix_dir"
+  cd "$ffmpeg_source_dir"
+  ./configure \
+    --prefix="$ffmpeg_prefix_dir" \
+    --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-debug \
+    --disable-network --disable-avdevice --disable-avformat --disable-avfilter --disable-swresample \
+    --disable-gpl --disable-nonfree --disable-version3 \
+    --enable-shared --disable-static --enable-pic \
+    --build-suffix=-appium \
+    --enable-avcodec --enable-avutil --enable-swscale \
+    --enable-decoder=hevc,aac --enable-parser=hevc \
+    --enable-encoder=mjpeg,aac \
+    --arch=aarch64 --target-os=linux \
+    --cc=clang --cxx=clang++ --ld=clang --ar=llvm-ar --ranlib=llvm-ranlib \
+    --nm=llvm-nm --strip=llvm-strip
+  make -j"$jobs"
+  make install
+  for library in "${ffmpeg_libs[@]}"; do
+    test -s "$ffmpeg_prefix_dir/lib/$library"
+  done
+  test -f "$ffmpeg_source_dir/COPYING.LGPLv2.1"
+  test -f "$ffmpeg_prefix_dir/include/libavcodec/avcodec.h"
+
+  # Expose the pinned FFmpeg build in the layout binding.gyp expects and
+  # compile the N-API addon with the OpenHarmony toolchain.
+  cd "$package_dir"
+  mkdir -p third_party/ffmpeg/linux-arm64/lib
+  cp -a "$ffmpeg_prefix_dir/include" third_party/ffmpeg/linux-arm64/
+  cp -a "$ffmpeg_prefix_dir/lib/." third_party/ffmpeg/linux-arm64/lib/
+  patch -p1 <"$port_dir/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-loader.patch"
+  patch -p1 <"$port_dir/patches/0003-openharmony-package-root.patch"
+  grep -q "OS=='linux' or OS=='openharmony'" binding.gyp
+  grep -q "SUPPORTED_PLATFORMS = \['darwin', 'linux', 'openharmony', 'win32'\]" lib/src/native.js
+  grep -Fq "fileURLToPath(new URL('../../', import.meta.url))" lib/src/pkg-root.js
+
+  # The upstream linux-x64 prebuild references atan2f@GLIBC_2.43, which is newer
+  # than the glibc on supported Ubuntu runners; its ABI is the same as 2.2.5.
+  node "$port_dir/patch-glibc.cjs" prebuilds/linux-x64
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs="$jobs"
+  test -s build/Release/media_proxy.node
+
+  # Ship the addon with its three FFmpeg runtime libraries, license, and exact
+  # configure record as regular files beside the node-gyp-build prebuild entry.
+  rm -rf "$prebuild_dir"
+  mkdir -p "$prebuild_dir"
+  cp build/Release/media_proxy.node "$prebuild_dir/$addon_name"
+  for library in "${ffmpeg_libs[@]}"; do
+    cp "$ffmpeg_prefix_dir/lib/$library" "$prebuild_dir/$library"
+  done
+  cp "$ffmpeg_source_dir/COPYING.LGPLv2.1" "$prebuild_dir/ffmpeg-LICENSE-LGPL-2.1.txt"
+  {
+    echo "FFmpeg ${ffmpeg_version} (LGPL-2.1+, --disable-gpl --disable-nonfree), source: ${resource_ffmpeg_url}"
+    echo "sha256 ${resource_ffmpeg_sha256}"
+    echo "configure --prefix=<prefix> --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-debug --disable-network --disable-avdevice --disable-avformat --disable-avfilter --disable-swresample --disable-gpl --disable-nonfree --disable-version3 --enable-shared --disable-static --enable-pic --build-suffix=-appium --enable-avcodec --enable-avutil --enable-swscale --enable-decoder=hevc,aac --enable-parser=hevc --enable-encoder=mjpeg,aac --arch=aarch64 --target-os=linux --cc=clang --cxx=clang++ --ld=clang --ar=llvm-ar --ranlib=llvm-ranlib --nm=llvm-nm --strip=llvm-strip"
+  } >"$prebuild_dir/ffmpeg-build-info.txt"
+  for library in "$addon_name" "${ffmpeg_libs[@]}"; do
+    llvm-strip --strip-unneeded "$prebuild_dir/$library"
+    patchelf --set-rpath '$ORIGIN' "$prebuild_dir/$library"
+    chmod 0644 "$prebuild_dir/$library"
+  done
+  chmod 0644 "$prebuild_dir/ffmpeg-LICENSE-LGPL-2.1.txt" "$prebuild_dir/ffmpeg-build-info.txt"
+
+  # Keep the published package self-contained and prebuilt; upstream's dev and
+  # build scripts cannot run from the npm tarball without its monorepo tools.
+  rm -rf build third_party
+  manifest_remove_script package.json \
+    clean build build:addon build:ffmpeg build:prebuilds build:compile-commands \
+    lint:cpp format:cpp format:cpp:check test test:unit test:integration prepare
+
+  node --check lib/src/native.js
+  node --check scripts/install.mjs
+  node --input-type=module - "$package_dir" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.argv[2];
+const addon = join(root, 'prebuilds', 'openharmony-arm64', '@appium+media-proxy.node');
+const header = readFileSync(addon).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const api = await import(pathToFileURL(join(root, 'lib/src/index.js')).href);
+assert.equal(typeof api.createTranscoder, 'function');
+assert.ok(Array.isArray(api.listH264Encoders()));
+const native = await import(pathToFileURL(join(root, 'lib/src/native.js')).href);
+const capabilities = native.loadNative().capabilities();
+assert.deepEqual(capabilities.decoders, ['hevc', 'aac']);
+assert.ok(capabilities.encoders.includes('mjpeg'));
+assert.ok(capabilities.encoders.includes('aac'));
+
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.some((file) => file.endsWith('/prebuilds/openharmony-arm64/@appium+media-proxy.node')));
+for (const library of ['libavcodec-appium.so.62', 'libavutil-appium.so.60', 'libswscale-appium.so.9']) {
+  assert.ok(shared.some((file) => file.endsWith(`/prebuilds/openharmony-arm64/${library}`)), library);
+}
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  local library
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -e third_party
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s "$prebuild_dir/$addon_name"
+  for library in "${ffmpeg_libs[@]}"; do
+    test -s "$prebuild_dir/$library"
+  done
+  test -s "$prebuild_dir/ffmpeg-build-info.txt"
+  test -s "$prebuild_dir/ffmpeg-LICENSE-LGPL-2.1.txt"
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/$platform/@appium+media-proxy.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "OS=='linux' or OS=='openharmony'" binding.gyp
+  grep -q "SUPPORTED_PLATFORMS = \['darwin', 'linux', 'openharmony', 'win32'\]" lib/src/native.js
+  grep -Fq "fileURLToPath(new URL('../../', import.meta.url))" lib/src/pkg-root.js
+  node --check lib/src/index.js
+  node --check lib/src/native.js
+  node --check lib/src/pkg-root.js
+  node --check scripts/install.mjs
+  test -z "$(node scripts/install.mjs)"
+
+  node - "$package_dir" "$version" "$ffmpeg_version" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync, readdirSync, statSync } = require('node:fs');
+const { join } = require('node:path');
+
+const [root, version, ffmpegVersion] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'lib/src/index.js');
+assert.equal(pkg.gypfile, true);
+for (const entry of ['src', 'lib/src', 'prebuilds', 'scripts/install.mjs', 'binding.gyp']) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.deepEqual(Object.keys(pkg.scripts ?? {}), ['install']);
+assert.equal(pkg.scripts.install, 'node scripts/install.mjs');
+for (const dependency of ['@appium/support', 'node-addon-api', 'node-gyp-build']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency: ${dependency}`);
+}
+
+const prebuild = join(root, 'prebuilds', 'openharmony-arm64');
+const required = [
+  '@appium+media-proxy.node',
+  'libavcodec-appium.so.62',
+  'libavutil-appium.so.60',
+  'libswscale-appium.so.9',
+  'ffmpeg-LICENSE-LGPL-2.1.txt',
+  'ffmpeg-build-info.txt',
+];
+for (const name of required) {
+  const path = join(prebuild, name);
+  const stat = lstatSync(path);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${name} must be a regular file`);
+  assert.ok(stat.size > 0, `${name} is empty`);
+  if (name.endsWith('.node') || name.endsWith('.so.62') || name.endsWith('.so.60') || name.endsWith('.so.9')) {
+    assert.equal(stat.mode & 0o111, 0, `${name} must not be executable`);
+    const header = readFileSync(path).subarray(0, 20);
+    assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+    assert.equal(header[4], 2, `${name} must be a 64-bit ELF`);
+    assert.equal(header[5], 1, `${name} must be little-endian`);
+    assert.equal(header.readUInt16LE(18), 183, `${name} must target AArch64`);
+  }
+}
+assert.equal(readdirSync(prebuild).length, required.length);
+
+const info = readFileSync(join(prebuild, 'ffmpeg-build-info.txt'), 'utf8');
+assert.ok(info.startsWith(`FFmpeg ${ffmpegVersion} (LGPL-2.1+`));
+assert.match(info, /--build-suffix=-appium/);
+assert.match(info, /--target-os=linux/);
+const license = readFileSync(join(prebuild, 'ffmpeg-LICENSE-LGPL-2.1.txt'), 'utf8');
+assert.match(license, /GNU LESSER GENERAL PUBLIC LICENSE/);
+
+function walk(directory) {
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    const stat = lstatSync(path);
+    assert.ok(!stat.isSymbolicLink(), `symbolic link in package: ${path}`);
+    if (stat.isDirectory()) walk(path);
+  }
+}
+walk(join(root, 'prebuilds'));
+assert.ok(statSync(join(root, 'lib/src/index.js')).isFile());
+NODE
+}

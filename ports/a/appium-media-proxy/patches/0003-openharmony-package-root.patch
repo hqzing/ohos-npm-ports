@@ -1,0 +1,12 @@
+--- a/lib/src/pkg-root.js
++++ b/lib/src/pkg-root.js
+@@ -3,7 +3,8 @@
+ export const PACKAGE_NAME = '@appium/media-proxy';
+ /** Package root (contains binding.gyp, prebuilds/, or build/ after compile). */
+ export const getPkgRoot = util.memoize(function resolvePkgRoot() {
+-    const root = node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url));
++    const root = node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url)) ??
++        fileURLToPath(new URL('../../', import.meta.url));
+     if (!root) {
+         throw new Error(`Could not locate the root of the '${PACKAGE_NAME}' package`);
+     }
