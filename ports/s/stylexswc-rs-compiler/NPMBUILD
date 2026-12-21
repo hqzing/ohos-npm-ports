@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+pkgname="stylexswc-rs-compiler"
+upstream="@stylexswc/rs-compiler"
+version="0.20.2"
+revision=1
+source="https://registry.npmjs.org/@stylexswc/rs-compiler/-/rs-compiler-${version}.tgz"
+sha256="bdb01dad5068bc0bca48e5d8e36b4b7eb9e56c0c3d60fae5fe2905123b505b0d"
+resource "source_archive" \
+  "https://codeload.github.com/Dwlad90/stylex-swc-plugin/tar.gz/refs/tags/${version}" \
+  "aa3c4e241d4242c097b6d1737c45f224d527ff1c9c48dfc347228748879ae2d5"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-source"
+native_binary="rs-compiler.openharmony-arm64.node"
+native_path="dist/${native_binary}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  # The npm tarball contains the generated JS wrapper and types only. Build the
+  # matching NAPI-RS cdylib from the upstream source tag with the container's
+  # aarch64-unknown-linux-ohos host toolchain.
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$work_dir/cargo-target"
+  cargo build --locked --release -p stylex_rs_compiler -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libstylex_rs_compiler.so"
+
+  cp "$CARGO_TARGET_DIR/release/libstylex_rs_compiler.so" "$package_dir/$native_path"
+  llvm-strip --strip-all "$package_dir/$native_path"
+  chmod 0644 "$package_dir/$native_path"
+  test -s "$package_dir/$native_path"
+  test ! -L "$package_dir/$native_path"
+
+  # Upstream's generated loader already probes this local OpenHarmony path
+  # before falling back to optional platform packages. Exercise the freshly
+  # built addon directly, without installing consumer dependencies.
+  cd "$package_dir"
+  node - "$native_path" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [nativePath, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+const binary = fs.readFileSync(nativePath);
+assert.deepEqual([...binary.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(binary[4], 2);
+assert.equal(binary[5], 1);
+assert.equal(binary.readUInt16LE(18), 183);
+assert.ok(binary.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+const binding = require('./dist/transform.js');
+for (const name of [
+  'collationDataVersion',
+  'getPriority',
+  'mediaQueryWidthBound',
+  'processStylexRulesNative',
+  'transform',
+]) {
+  assert.equal(typeof binding[name], 'function', `missing native export ${name}`);
+}
+const source = `
+import stylex from "@stylexjs/stylex";
+export const styles = stylex.create({
+  default: {
+    backgroundColor: "red",
+    color: "blue",
+    backgroundPosition: "end",
+    float: "start"
+  },
+});
+`;
+const result = binding.transform('page.tsx', source, {
+  dev: false,
+  treeshakeCompensation: true,
+  unstable_moduleResolution: { type: 'commonJS' },
+});
+assert.equal(result.metadata.stylex.length, 4);
+assert.ok(result.metadata.stylex.some(([, rule]) => rule.ltr === '.xrkmrrc{background-color:red}'));
+assert.ok(result.metadata.stylex.some(([, rule]) => rule.rtl === '.x1ifmvib{background-position:left}'));
+assert.ok(result.code.includes('$$css: true'));
+assert.deepEqual(binding.mediaQueryWidthBound('(min-width: 768px)'), { kind: 'min', value: 768 });
+assert.equal(typeof binding.getPriority('color'), 'number');
+assert.equal(typeof binding.collationDataVersion().icu, 'string');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_path"
+  test ! -L "$native_path"
+
+  manifest_add_files package.json "$native_path"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.publishConfig;
+delete pkg.packageManager;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check dist/index.js
+  node --check dist/transform.js
+  grep -q "process.platform === 'openharmony'" dist/transform.js
+  grep -qF "./${native_binary}" dist/transform.js
+
+  node - "$native_path" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [nativePath, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+assert.ok(pkg.files.includes(nativePath), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.version, version);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed from the published manifest');
+assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
+assert.equal(pkg.dependencies?.picomatch, '^4.0.7');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'upstream desktop optional dependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@stylexswc/rs-compiler-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const stat = fs.lstatSync(nativePath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const contents = fs.readFileSync(nativePath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+const loader = fs.readFileSync('dist/transform.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"));
+assert.ok(loader.includes(`require('./${path.basename(nativePath)}')`));
+NODE
+}
