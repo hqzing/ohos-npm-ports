@@ -1,0 +1,65 @@
+--- a/demoparser/src/csgoproto/build.rs
++++ b/demoparser/src/csgoproto/build.rs
+@@ -1,38 +1,5 @@
+-use std::{io::Result, process::Command};
+-
+-fn main() -> Result<()> {
+-    println!("cargo::rerun-if-changed=GameTracking-CS2/Protobufs/demo.proto");
+-
+-    Command::new("git")
+-        .args([
+-            "clone",
+-            "https://github.com/SteamDatabase/GameTracking-CS2.git",
+-            "--depth=1",
+-        ])
+-        .status()?;
+-
+-    let protos = vec![
+-        "GameTracking-CS2/Protobufs/steammessages.proto",
+-        "GameTracking-CS2/Protobufs/gcsdk_gcmessages.proto",
+-        "GameTracking-CS2/Protobufs/demo.proto",
+-        "GameTracking-CS2/Protobufs/cstrike15_gcmessages.proto",
+-        "GameTracking-CS2/Protobufs/cstrike15_usermessages.proto",
+-        "GameTracking-CS2/Protobufs/usermessages.proto",
+-        "GameTracking-CS2/Protobufs/networkbasetypes.proto",
+-        "GameTracking-CS2/Protobufs/engine_gcmessages.proto",
+-        "GameTracking-CS2/Protobufs/netmessages.proto",
+-        "GameTracking-CS2/Protobufs/network_connection.proto",
+-        "GameTracking-CS2/Protobufs/cs_usercmd.proto",
+-        "GameTracking-CS2/Protobufs/usercmd.proto",
+-        "GameTracking-CS2/Protobufs/gameevents.proto",
+-        "GameTracking-CS2/Protobufs/cs_gameevents.proto",
+-    ];
+-
+-    prost_build::Config::new()
+-        .format(false)
+-        .out_dir("src")
+-        .default_package_filename("protobuf")
+-        .bytes(["."])
+-        .enum_attribute(".", "#[derive(::strum::EnumIter)]")
+-        .compile_protos(&protos, &["GameTracking-CS2/Protobufs/"])
++fn main() {
++    // OpenHarmony: keep the checked-in generated protobuf.rs. The upstream
++    // build script clones GameTracking-CS2 and invokes protoc, which is not
++    // available in this offline OpenHarmony build environment.
+ }
+--- a/demoparser/src/parser/build.rs
++++ b/demoparser/src/parser/build.rs
+@@ -1,14 +1,4 @@
+-use std::{io::Result, process::Command};
+-
+-fn main() -> Result<()> {
+-    println!("cargo::rerun-if-changed=../csgoproto/src/protobuf.rs");
+-    println!("cargo::rerun-if-changed=../csgoproto/GameTracking-CS2/game/csgo/pak01_dir/resource/csgo_english.txt");
+-
+-    let profile = std::env::var("PROFILE").unwrap_or("debug".to_string());
+-    Command::new("cargo")
+-        .current_dir("../csgoproto")
+-        .args(["run", if profile == "release" { "--release" } else { "" }])
+-        .status()?;
+-
+-    Ok(())
++fn main() {
++    // OpenHarmony: keep the checked-in generated maps.rs and message_type.rs
++    // instead of reading GameTracking-CS2 game data at build time.
+ }

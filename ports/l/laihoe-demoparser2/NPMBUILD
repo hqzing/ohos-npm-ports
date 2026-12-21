@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+pkgname="laihoe-demoparser2"
+upstream="@laihoe/demoparser2"
+version="0.42.3"
+revision=1
+dist_tag="latest"
+# The pinned demoparser submodule commit and source tag must be upgraded together.
+bump=false
+
+source="https://codeload.github.com/LaihoE/demoparser-node-bindings/tar.gz/refs/tags/v${version}"
+sha256="d848d4cd9653a2f5a627e3f0a7f9df6d21d382ca64a3011bb180f916deca984c"
+resource "demoparser" \
+  "https://codeload.github.com/LaihoE/demoparser/tar.gz/dd71c09b32fb7ada7597bd83390a2ec3d3cd3812" \
+  "9281b2234ec50598db21a6eeb95bc3781a8a040c380625c1aed7246a2476a51e"
+resource "npm" \
+  "https://registry.npmjs.org/@laihoe/demoparser2/-/demoparser2-${version}.tgz" \
+  "893601b3872c8744df08267a44f132f2a99dfa48a17686aed32aa55cfe6431d2"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/source"
+  extract_resource "demoparser" "$NPMBUILD_WORK_DIR/source/demoparser"
+  extract_resource "npm" "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/source"
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local target_dir="$NPMBUILD_WORK_DIR/target"
+
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  cd "$source_dir"
+  # The upstream build scripts clone GameTracking-CS2 and require protoc. The
+  # generated Rust sources are checked in, so build them offline instead.
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-offline-codegen.patch"
+  grep -q 'checked-in generated protobuf.rs' demoparser/src/csgoproto/build.rs
+  grep -q 'checked-in generated maps.rs' demoparser/src/parser/build.rs
+  if grep -qE 'Command::new|prost_build::Config|GameTracking-CS2/Protobufs|GameTracking-CS2/game' \
+    demoparser/src/csgoproto/build.rs demoparser/src/parser/build.rs; then
+    echo 'unexpected build-time code generation dependency' >&2
+    return 1
+  fi
+
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/liblaihoe_demoparser2.so"
+  llvm-strip --strip-all "$target_dir/release/liblaihoe_demoparser2.so"
+
+  cd "$package_dir"
+  # Upstream's generated N-API loader has no openharmony branch. Load the
+  # bundled OpenHarmony binding while keeping the desktop platform branches.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -q 'demoparser2.openharmony-arm64.node' index.js
+  node --check index.js
+
+  cp "$target_dir/release/liblaihoe_demoparser2.so" demoparser2.openharmony-arm64.node
+  chmod 0644 demoparser2.openharmony-arm64.node
+  test -s demoparser2.openharmony-arm64.node
+
+  manifest_set_files package.json index.js index.d.ts readme.md demoparser2.openharmony-arm64.node
+  manifest_remove_script package.json prepublishOnly
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test -s demoparser2.openharmony-arm64.node
+  test ! -x demoparser2.openharmony-arm64.node
+  node --check index.js
+  grep -q "case 'openharmony':" index.js
+  grep -q 'demoparser2.openharmony-arm64.node' index.js
+
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  const version = process.argv[1];
+  if (pkg.version !== version) throw new Error(`unexpected upstream version ${pkg.version}`);
+  if (pkg.main !== "index.js") throw new Error("main must remain index.js");
+  if (pkg.types !== "index.d.ts") throw new Error("types must remain index.d.ts");
+  if (!Array.isArray(pkg.files)) throw new Error("package files must be declared");
+  for (const file of ["index.js", "index.d.ts", "readme.md", "demoparser2.openharmony-arm64.node"]) {
+    if (!pkg.files.includes(file)) throw new Error(`missing package file: ${file}`);
+  }
+  if (pkg.scripts?.prepublishOnly) throw new Error("prepublishOnly must be removed");
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync("demoparser2.openharmony-arm64.node", "r");
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+    throw new Error("OpenHarmony binding is not ELF");
+  }
+  if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+    throw new Error("OpenHarmony binding is not a 64-bit AArch64 ELF");
+  }
+  ' "${version}"
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const binding = require("./index.js");
+for (const name of [
+  "JsVariant", "WantedPropState", "listGameEvents", "parseGrenades", "parseWeapons",
+  "parseHeader", "parseEvent", "parseEvents", "parseTicks", "parsePlayerInfo",
+  "parsePlayerSkins", "listUpdatedFields",
+]) {
+  assert.equal(typeof binding[name], "function", `missing native export: ${name}`);
+}
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+assert.ok(
+  loaded.some((file) => file.endsWith("/demoparser2.openharmony-arm64.node")),
+  `OpenHarmony binding was not loaded: ${loaded.join(", ")}`,
+);
+NODE
+}

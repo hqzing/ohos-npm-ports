@@ -1,0 +1,29 @@
+--- a/index.js
++++ b/index.js
+@@ -241,6 +241,26 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'demoparser2.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./demoparser2.openharmony-arm64.node')
++          } else {
++            nativeBinding = require('@laihoe/demoparser2-openharmony-arm64')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }
