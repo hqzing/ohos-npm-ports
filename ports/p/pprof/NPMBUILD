@@ -55,6 +55,10 @@ build() {
 const fs = require("node:fs");
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 pkg.scripts = { install: "node scripts/install.js" };
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.registry;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+}
 fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
 '
   manifest_add_files package.json \
@@ -96,6 +100,7 @@ assert.equal(pkg.types, 'out/src/index.d.ts');
 assert.equal(pkg.scripts?.install, 'node scripts/install.js');
 assert.equal(pkg.scripts?.prepare, undefined);
 assert.equal(pkg.scripts?.pretest, undefined);
+assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
 assert.ok(Array.isArray(pkg.files));
 for (const file of [
   'out/src',
