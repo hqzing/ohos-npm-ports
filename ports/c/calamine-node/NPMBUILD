@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+pkgname="calamine-node"
+upstream="calamine-node"
+version="0.2.0"
+revision=1
+source="https://registry.npmjs.org/calamine-node/-/calamine-node-${version}.tgz"
+sha256="88848475dbe8b69845f37f861fcf0945de8f0d534a8c21d87c9c6768b0fbee42"
+resource "upstream_source" \
+  "https://codeload.github.com/Kunduin/calamine-node/tar.gz/refs/tags/v${version}" \
+  "87a57cc2983651f5b52674713517ef19883ec2df77c0c498e69f2acdf7902bce"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="calamine-node.openharmony-arm64.node"
+native_relative="native/$native_binary"
+
+prepare() {
+  # The npm tarball carries the generated loader and JS distribution only.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcalamine_node.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libcalamine_node.so" "$native_relative"
+  llvm-strip --strip-all "$native_relative"
+  chmod 0644 "$native_relative"
+
+  # Upstream's generated napi-rs loader already checks the package-local
+  # OpenHarmony binding before consulting optional desktop platform packages.
+  node --check native/binding.cjs
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" native/binding.cjs
+  grep -q "./$native_binary" native/binding.cjs
+
+  manifest_add_files package.json "$native_relative"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # pnpm is build tooling with no OpenHarmony release; drop its manifest pin.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node - "$native_relative" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const binding = require(path.resolve(process.argv[2]));
+assert.equal(typeof binding.NativeReader, 'function');
+assert.equal(typeof binding.NativeWorkbook, 'function');
+assert.equal(typeof binding.NativeCancellation, 'function');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_relative"
+  test ! -L "$native_relative"
+  node --check native/binding.cjs
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" native/binding.cjs
+  grep -q "./$native_binary" native/binding.cjs
+
+  node - "$version" "$native_relative" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('dist'), 'published files must include dist');
+assert.ok(pkg.files.includes('native/*.cjs'), 'published files must include the generated loader');
+assert.equal('packageManager' in pkg, false, 'packageManager pin must be removed');
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+JS
+}
