@@ -1,0 +1,8 @@
+--- a/lib/bootstrap/bootstrap.csproj
++++ b/lib/bootstrap/bootstrap.csproj
+@@ -9,2 +9,5 @@
+     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
++    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
++    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
++    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+   </PropertyGroup>

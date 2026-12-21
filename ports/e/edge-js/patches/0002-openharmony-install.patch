@@ -1,0 +1,12 @@
+--- a/tools/install.js
++++ b/tools/install.js
+@@ -102,6 +102,9 @@
+			spawn('node-gyp', ['configure', 'build', '--release'], { stdio: 'inherit' });
+		}
+	}
++	else if(process.platform === 'openharmony'){
++		console.log('edge-js: using the bundled OpenHarmony native addon.');
++	}
+	else{
+		spawn('node-gyp', ['configure', 'build', '--release'], { stdio: 'inherit' });
+	}
