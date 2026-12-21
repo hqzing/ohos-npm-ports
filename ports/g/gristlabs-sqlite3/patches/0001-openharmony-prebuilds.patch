@@ -1,0 +1,16 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -53,7 +53,7 @@
+         "src/node_sqlite3.cc",
+         "src/statement.cc"
+       ],
+-      "defines": [ "NAPI_VERSION=<(napi_build_version)", "NAPI_DISABLE_CPP_EXCEPTIONS=1" ]
++      "defines": [ "NAPI_VERSION=6", "NAPI_DISABLE_CPP_EXCEPTIONS=1" ]
+     }
+   ]
+ }
+--- a/lib/sqlite3-binding.js
++++ b/lib/sqlite3-binding.js
+@@ -1 +1 @@
+-module.exports = require('bindings')('node_sqlite3.node');
++module.exports = require('node-gyp-build')(__dirname + '/..');
