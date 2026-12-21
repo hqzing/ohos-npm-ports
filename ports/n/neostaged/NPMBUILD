@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+pkgname="neostaged"
+upstream="neostaged"
+version="0.3.2"
+revision=1
+source="https://registry.npmjs.org/neostaged/-/neostaged-${version}.tgz"
+sha256="cdc309c98e3af428e4151c7ba6142fcb22fa33df655d1515aa15d5b08f99aa31"
+dist_tag="latest"
+zig_version="0.17.0"
+
+resource "upstream_source" \
+  "https://codeload.github.com/luas10c/neostaged/tar.gz/refs/tags/${version}" \
+  "81fd259639af15cc87b6cb0c45fbc06cedbae0d36244f35e009938f4eea96bc3"
+resource "zig" \
+  "https://ziglang.org/download/${zig_version}/zig-aarch64-linux-${zig_version}.tar.xz" \
+  "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+zig_dir="$build_dir/zig-aarch64-linux-${zig_version}"
+native_binary="bin/neostaged.node"
+
+prepare() {
+  # The npm tarball ships the JS CLI without a native addon. The matching
+  # upstream tag contains the Zig N-API implementation used for the OpenHarmony
+  # build.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "zig" "$zig_dir"
+  chmod +x "$zig_dir/zig"
+}
+
+build() {
+  cd "$source_dir"
+  grep -q "version = \"${version}\"" build.zig.zon
+
+  # Zig's Threaded I/O defaults to an empty child environment. On OpenHarmony
+  # git lives outside the built-in default PATH and spawned tasks need the
+  # inherited environment, so forward the process environment to the runtime.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-pass-process-environment.patch"
+  grep -q "std.process.Environ" src/addon.zig
+  grep -q ".environ = processEnviron()" src/addon.zig
+
+  export ZIG_GLOBAL_CACHE_DIR="$build_dir/zig-cache"
+  "$zig_dir/zig" build --release=small -Dtarget=aarch64-linux-musl \
+    -Dtarget_name=openharmony-arm64 --prefix "$build_dir/zig-out"
+  test -s "$build_dir/zig-out/neostaged-openharmony-arm64.node"
+
+  cd "$package_dir"
+  mkdir -p bin
+  cp "$build_dir/zig-out/neostaged-openharmony-arm64.node" "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream's loader checks bin/neostaged.node before consulting the optional
+  # platform packages, so bundling the OpenHarmony addon there keeps the JS
+  # loader and desktop platform packages untouched.
+  manifest_add_files package.json "$native_binary"
+  node --check dist/cli.js
+  node --check dist/config.js
+
+  node - "$package_dir/$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [, , binaryPath] = process.argv;
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'OpenHarmony addon is not an ELF file');
+assert.equal(header[4], 2, 'OpenHarmony addon must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const addon = require(binaryPath);
+assert.equal(typeof addon.run, 'function');
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -f dist/cli.js
+  test -f dist/config.js
+  test -f dist/config.d.ts
+  test -f dist/cli.d.ts
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [expectedVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.bin && pkg.bin.neostaged, 'dist/cli.js');
+assert.deepEqual(pkg.exports && pkg.exports['./config'], {
+  types: './dist/config.d.ts',
+  default: './dist/config.js',
+});
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bin/neostaged.node'), 'published files must include the OpenHarmony addon');
+assert.equal(fs.existsSync('bin/neostaged.node'), true);
+assert.equal(pkg.version, expectedVersion);
+JS
+
+  # Verify the packaged CLI resolves and loads its bundled OpenHarmony addon.
+  smoke_repo="$build_dir/smoke-repo"
+  rm -rf "$smoke_repo"
+  mkdir -p "$smoke_repo"
+  git -C "$smoke_repo" init -q
+  printf 'smoke\n' >"$smoke_repo/smoke.txt"
+  git -C "$smoke_repo" add smoke.txt
+  list_output="$(node "$package_dir/dist/cli.js" --cwd "$smoke_repo" --list)"
+  [ "$list_output" = "smoke.txt" ]
+  rm -rf "$smoke_repo"
+}

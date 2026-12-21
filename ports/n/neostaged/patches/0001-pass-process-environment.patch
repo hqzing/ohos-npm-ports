@@ -1,0 +1,27 @@
+--- a/src/addon.zig
++++ b/src/addon.zig
+@@ -158,7 +158,9 @@
+     const revert = try getOptionalBool(env, argv[0], "revert") orelse true;
+     const allow_empty = try getOptionalBool(env, argv[0], "allow_empty") orelse false;
+
+-    var threaded_io = std.Io.Threaded.init(allocator, .{});
++    var threaded_io = std.Io.Threaded.init(allocator, .{
++        .environ = processEnviron(),
++    });
+     defer threaded_io.deinit();
+
+     try pipeline.run(threaded_io.io(), allocator, .{
+@@ -174,6 +176,13 @@
+     return true;
+ }
+
++fn processEnviron() std.process.Environ {
++    const c_environ = std.c.environ;
++    var count: usize = 0;
++    while (c_environ[count] != null) : (count += 1) {}
++    return .{ .block = .{ .slice = c_environ[0..count :null] } };
++}
++
+ fn getOptionalBool(env: napi_env, object: napi_value, name: [*c]const u8) !?bool {
+     var value: napi_value = null;
+     if (napi_get_named_property(env, object, name, &value) != 0) return null;
