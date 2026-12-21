@@ -1,0 +1,26 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -181,6 +181,10 @@
+       targetName = arch === "arm64" ? "win32-arm64-msvc" : "win32-x64-msvc";
+       packageSuffix = arch === "arm64" ? "windows-arm64" : "windows-x64";
+       break;
++    case "openharmony":
++      targetName = `openharmony-${arch}`;
++      packageSuffix = targetName;
++      break;
+     default:
+       throw new Error(`Unsupported platform: ${platform}-${arch}`);
+   }
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -116,6 +116,10 @@
+       targetName = arch === "arm64" ? "win32-arm64-msvc" : "win32-x64-msvc";
+       packageSuffix = arch === "arm64" ? "windows-arm64" : "windows-x64";
+       break;
++    case "openharmony":
++      targetName = `openharmony-${arch}`;
++      packageSuffix = targetName;
++      break;
+     default:
+       throw new Error(`Unsupported platform: ${platform}-${arch}`);
+   }

@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+pkgname="imgkit"
+upstream="imgkit"
+version="2.4.0"
+revision=1
+source="https://registry.npmjs.org/imgkit/-/imgkit-2.4.0.tgz"
+sha256="85cfd660716d1c703d65d9937e7072f6163e8a877490cc439627b6ca11cfa967"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+wasm_runtime_version="1.2.4"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships a Node WASI build, but the loader rejects the openharmony
+  # platform before reaching its fallback. Route OpenHarmony through the same
+  # native-probing paths and then to the bundled WebAssembly build.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-wasm-fallback.patch"
+
+  # The published range resolves to a runtime whose peer dependency no longer
+  # matches the pinned emnapi alpha used to build the WASI artifact.
+  manifest_set_dependency dependencies package.json @napi-rs/wasm-runtime "$wasm_runtime_version"
+
+  grep -q 'case "openharmony":' dist/index.js
+  grep -q 'case "openharmony":' dist/index.mjs
+  grep -q 'image-turbo.wasi.cjs' dist/index.js
+  grep -q 'image-turbo.wasi.cjs' dist/index.mjs
+  node --check dist/index.js
+  node --check dist/index.mjs
+  node --check dist/bin/imgkit-build.js
+  node --check dist/bin/imgkit-build.mjs
+  node --check wasm/image-turbo.wasi.cjs
+  node --check wasm/image-turbo.wasi-browser.js
+
+  node - "$package_dir" "$version" "$wasm_runtime_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [root, version, wasmRuntimeVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, 'imgkit');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.module, './dist/index.mjs');
+assert.equal(pkg.dependencies['@napi-rs/wasm-runtime'], wasmRuntimeVersion);
+assert.equal(pkg.dependencies['@emnapi/core'], '2.0.0-alpha.5');
+assert.equal(pkg.dependencies['@emnapi/runtime'], '2.0.0-alpha.5');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of [
+  'dist',
+  'wasm/image-turbo.wasm32-wasi.wasm',
+  'wasm/image-turbo.wasi.cjs',
+  'wasm/wasi-worker.mjs',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.ok(!pkg.files.some((file) => file.includes('debug.wasm')), 'debug wasm must not be published');
+for (const file of ['dist/index.js', 'dist/index.mjs']) {
+  const loader = fs.readFileSync(path.join(root, file), 'utf8');
+  assert.match(loader, /case "openharmony":/);
+  assert.ok(loader.includes('"wasm", WASM_LOADER'));
+}
+const wasm = fs.readFileSync(path.join(root, 'wasm/image-turbo.wasm32-wasi.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'WASI module must be valid WebAssembly');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l -print | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test -s dist/index.js
+  test -s dist/index.mjs
+  test -s wasm/image-turbo.wasi.cjs
+  test -s wasm/image-turbo.wasm32-wasi.wasm
+
+  grep -q 'case "openharmony":' dist/index.js
+  grep -q 'case "openharmony":' dist/index.mjs
+  grep -q 'image-turbo.wasi.cjs' dist/index.js
+  grep -q 'image-turbo.wasi.cjs' dist/index.mjs
+  node --check dist/index.js
+  node --check dist/index.mjs
+  node --check dist/bin/imgkit-build.js
+  node --check dist/bin/imgkit-build.mjs
+  node --check wasm/image-turbo.wasi.cjs
+  node --check wasm/image-turbo.wasi-browser.js
+
+  node - "$package_dir" "$version" "$wasm_runtime_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [root, version, wasmRuntimeVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.exports['.'].import.default, './dist/index.mjs');
+assert.equal(pkg.exports['.'].require.default, './dist/index.js');
+assert.equal(pkg.dependencies['@napi-rs/wasm-runtime'], wasmRuntimeVersion);
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of [
+  'dist',
+  'wasm/image-turbo.wasm32-wasi.wasm',
+  'wasm/image-turbo.wasi.cjs',
+  'wasm/image-turbo.wasi.d.cts',
+  'wasm/wasi-worker.mjs',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.ok(!pkg.files.some((file) => file.includes('debug.wasm')), 'debug wasm must not be published');
+assert.equal(pkg.browser, undefined, 'browser entry must remain unpublished');
+assert.equal(pkg.exports['.'].browser, undefined, 'browser export must remain unpublished');
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), [
+  'imgkit-darwin-arm64',
+  'imgkit-darwin-x64',
+  'imgkit-linux-arm64-gnu',
+  'imgkit-linux-x64-gnu',
+  'imgkit-linux-x64-musl',
+  'imgkit-windows-arm64',
+  'imgkit-windows-x64',
+]);
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must keep ${version}`);
+}
+for (const file of [
+  'dist/index.js',
+  'dist/index.mjs',
+  'dist/bin/imgkit-build.js',
+  'dist/bin/imgkit-build.mjs',
+  'wasm/image-turbo.wasi.cjs',
+  'wasm/wasi-worker.mjs',
+]) {
+  const stat = fs.lstatSync(path.join(root, file));
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${file} must be a non-empty regular file`);
+}
+const wasm = fs.readFileSync(path.join(root, 'wasm/image-turbo.wasm32-wasi.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'WASI module must be valid WebAssembly');
+assert.ok(wasm.length > 1024 * 1024, 'WASI module is unexpectedly small');
+for (const file of ['dist/index.js', 'dist/index.mjs']) {
+  const loader = fs.readFileSync(path.join(root, file), 'utf8');
+  assert.match(loader, /case "openharmony":/);
+  assert.match(loader, /applyWasmAsyncShim/);
+  assert.ok(loader.includes('"wasm", WASM_LOADER'));
+}
+NODE
+}
