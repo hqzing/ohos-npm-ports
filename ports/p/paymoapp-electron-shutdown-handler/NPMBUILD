@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+pkgname="paymoapp-electron-shutdown-handler"
+upstream="@paymoapp/electron-shutdown-handler"
+version="1.2.0"
+revision=1
+source="https://registry.npmjs.org/@paymoapp/electron-shutdown-handler/-/electron-shutdown-handler-${version}.tgz"
+sha256="ca1b966dd7622136e856d78b43ba9dbab03efeb5bc00b37b898b153aced788c0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/@paymoapp+electron-shutdown-handler.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix windows_prebuild
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream Windows loader branch and prebuilds intact, and add an
+  # OpenHarmony branch that loads the source-built local shutdown addon.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq 'const SUPPORTED_PLATFORMS = ["win32", "openharmony"];' dist/index.cjs
+  grep -Fq 'const SUPPORTED_PLATFORMS = ["win32", "openharmony"];' dist/index.mjs
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${prebuild_path%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$prebuild_path" "$NPMBUILD_DIR/ohos-shutdown-handler.cc"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  for windows_prebuild in \
+    prebuilds/win32-x64/@paymoapp+electron-shutdown-handler.node \
+    prebuilds/win32-arm64/@paymoapp+electron-shutdown-handler.node; do
+    test -s "$windows_prebuild"
+    test ! -L "$windows_prebuild"
+  done
+
+  # Install the upstream runtime loader outside the package tree so build
+  # checks resolve it without polluting the published artifact.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save 'node-gyp-build@^4.8.4'
+
+  manifest_remove_script package.json install
+
+  NODE_PATH="$tools_dir/node_modules" node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const [version, prebuild] = process.argv.slice(2);
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+  assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+  assert.equal(header[5], 1, 'addon must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+}
+
+assertAarch64Elf(prebuild);
+const binary = fs.readFileSync(prebuild);
+for (const symbol of [
+  'libohcommonevent.so',
+  'usual.event.SHUTDOWN',
+  'OH_CommonEvent_CreateSubscribeInfo',
+  'OH_CommonEvent_CreateSubscriber',
+  'OH_CommonEvent_Subscribe',
+  'OH_CommonEvent_UnSubscribe',
+  'OH_CommonEvent_AbortCommonEvent',
+  'OH_CommonEvent_FinishCommonEvent',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain the ${symbol} OpenHarmony symbol`);
+}
+
+const packageRequire = createRequire(path.resolve('package.json'));
+const api = packageRequire('./');
+assert.equal(typeof api.on, 'function');
+assert.equal(typeof api.setWindowHandle, 'function');
+assert.equal(typeof api.blockShutdown, 'function');
+assert.equal(typeof api.releaseShutdown, 'function');
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === path.resolve(prebuild)),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+
+const native = packageRequire(path.resolve(prebuild));
+assert.equal(typeof native.insertWndProcHook, 'function');
+assert.equal(typeof native.removeWndProcHook, 'function');
+assert.equal(typeof native.acquireShutdownBlock, 'function');
+assert.equal(typeof native.releaseShutdownBlock, 'function');
+assert.throws(() => native.setMainWindowHandle(), { message: 'Expected 1 argument' });
+assert.throws(() => native.setMainWindowHandle('invalid'), {
+  message: 'Expected first argument to be a buffer',
+});
+assert.throws(() => native.insertWndProcHook(() => {}), {
+  message: 'Should call setMainWindowHandle first',
+});
+assert.throws(() => native.acquireShutdownBlock('reason'), {
+  message: 'Should call setMainWindowHandle first',
+});
+assert.throws(() => native.releaseShutdownBlock(), {
+  message: 'Should call setMainWindowHandle first',
+});
+native.setMainWindowHandle(Buffer.from('window-handle'));
+assert.throws(() => native.insertWndProcHook(42), {
+  message: 'Expected first argument to be a function',
+});
+assert.throws(() => native.acquireShutdownBlock(42), {
+  message: 'Expected first argument to be a string',
+});
+assert.equal(native.acquireShutdownBlock('Saving data'), true);
+assert.equal(native.releaseShutdownBlock(), true);
+assert.equal(native.insertWndProcHook(() => {}), true);
+assert.equal(native.insertWndProcHook(() => {}), false);
+assert.equal(native.removeWndProcHook(), true);
+assert.equal(native.removeWndProcHook(), false);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.scripts?.install, undefined, 'install script must not trigger a rebuild');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency is missing');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test -s dist/index.cjs
+  test -s dist/index.mjs
+  test -s dist/index.d.cts
+  test -s dist/index.d.mts
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  grep -Fq 'const SUPPORTED_PLATFORMS = ["win32", "openharmony"];' dist/index.cjs
+  grep -Fq 'const SUPPORTED_PLATFORMS = ["win32", "openharmony"];' dist/index.mjs
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for windows_prebuild in \
+    prebuilds/win32-x64/@paymoapp+electron-shutdown-handler.node \
+    prebuilds/win32-arm64/@paymoapp+electron-shutdown-handler.node; do
+    test -s "$windows_prebuild"
+    test ! -L "$windows_prebuild"
+  done
+
+  node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, prebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.cjs');
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist/', 'prebuilds/']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts?.install, undefined, 'install script must not trigger a rebuild');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const binary = fs.readFileSync(prebuild);
+for (const symbol of [
+  'libohcommonevent.so',
+  'usual.event.SHUTDOWN',
+  'OH_CommonEvent_CreateSubscribeInfo',
+  'OH_CommonEvent_CreateSubscriber',
+  'OH_CommonEvent_Subscribe',
+  'OH_CommonEvent_UnSubscribe',
+  'OH_CommonEvent_AbortCommonEvent',
+  'OH_CommonEvent_FinishCommonEvent',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain the ${symbol} OpenHarmony symbol`);
+}
+
+const addon = require(path.resolve(prebuild));
+for (const name of [
+  'setMainWindowHandle',
+  'insertWndProcHook',
+  'removeWndProcHook',
+  'acquireShutdownBlock',
+  'releaseShutdownBlock',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+NODE
+}

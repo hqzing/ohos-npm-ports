@@ -1,0 +1,22 @@
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -25,7 +25,7 @@
+ let node_path = require("node:path");
+ node_path = __toESM(node_path, 1);
+ //#region src/addon.ts
+-const SUPPORTED_PLATFORMS = ["win32"];
++const SUPPORTED_PLATFORMS = ["win32", "openharmony"];
+ let addon = null;
+ if (SUPPORTED_PLATFORMS.includes(process.platform)) addon = (0, node_module.createRequire)(require("url").pathToFileURL(__filename).href)("node-gyp-build")(node_path.default.join(__dirname, ".."));
+ var addon_default = addon;
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -2,7 +2,7 @@
+ import { EventEmitter } from "node:events";
+ import path from "node:path";
+ //#region src/addon.ts
+-const SUPPORTED_PLATFORMS = ["win32"];
++const SUPPORTED_PLATFORMS = ["win32", "openharmony"];
+ let addon = null;
+ if (SUPPORTED_PLATFORMS.includes(process.platform)) addon = createRequire(import.meta.url)("node-gyp-build")(path.join(import.meta.dirname, ".."));
+ var addon_default = addon;
