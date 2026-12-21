@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+pkgname="jongleberry-vurst-markdown"
+upstream="@jongleberry/vurst-markdown"
+version="0.5.1"
+revision=1
+source="https://registry.npmjs.org/@jongleberry/vurst-markdown/-/vurst-markdown-${version}.tgz"
+sha256="460f0f7a34f7f9d03473cf4a5c8b33c5d4fc6ea28b0318bd3750a5387dc40b69"
+resource "upstream_source" \
+  "https://codeload.github.com/jonathanong/vurst/tar.gz/refs/tags/v${version}" \
+  "3187394f9725fbf44f3c5571d6de52902f065de6fcaec3e787559e68928379a4"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="vurst-markdown.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  # Build the N-API cdylib from the locked Rust workspace with the container's
+  # native OpenHarmony toolchain. The npm tarball already ships the generated
+  # loader whose OpenHarmony branch resolves ./vurst-markdown.openharmony-arm64.node.
+  cargo build --locked --release -p vurst-markdown-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libvurst_markdown_node.so
+
+  # Run the complete upstream JavaScript suite against the freshly built addon.
+  cp target/release/libvurst_markdown_node.so "packages/markdown/${native_binary}"
+  (cd packages/markdown && node --test __test__/*.test.mjs)
+  rm -f "packages/markdown/${native_binary}"
+
+  cd "$package_dir"
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./vurst-markdown.openharmony-arm64.node')" index.js
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly prepare
+
+  # Local registry publishing does not generate npm provenance.
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'provenance')) {
+  delete pkg.publishConfig.provenance;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+  node --check index.js
+  node --check streaming-buffer.js
+}
+
+package() {
+  cd "$package_dir"
+  cp "$source_dir/target/release/libvurst_markdown_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  node --check index.js
+  node --check streaming-buffer.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./vurst-markdown.openharmony-arm64.node')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('vurst-markdown.openharmony-arm64.node'), 'OpenHarmony binding must be published');
+assert.ok(!Object.hasOwn(pkg.publishConfig ?? {}, 'provenance'), 'npm provenance must stay disabled for local publishing');
+const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64-gnu', 'linux-x64-gnu'];
+const expected = platforms.map((platform) => `@jongleberry/vurst-markdown-${platform}`).sort();
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), expected, 'upstream optionalDependencies must remain intact');
+for (const platform of platforms) {
+  assert.equal(optional[`@jongleberry/vurst-markdown-${platform}`], version, `optionalDependencies drifted for ${platform}`);
+}
+const stat = fs.lstatSync('vurst-markdown.openharmony-arm64.node');
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('vurst-markdown.openharmony-arm64.node', 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+
+  # Verify the published entry point resolves the packaged OpenHarmony addon.
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const api = require('./');
+const exports = [
+  'chunk',
+  'extractMarkdownHashtags',
+  'extractMarkdownUrls',
+  'renderMarkdownToHtml',
+  'renderMarkdownToHtmlBatch',
+];
+assert.deepEqual(Object.keys(api).sort(), exports);
+for (const name of exports) {
+  assert.equal(typeof api[name], 'function');
+  assert.match(Function.prototype.toString.call(api[name]), /\[native code\]/, `${name} must be native`);
+}
+const { createMarkdownStreamBuffer } = require('./streaming-buffer.js');
+const buffer = createMarkdownStreamBuffer();
+assert.deepEqual(buffer.push('Hello world'), ['Hello world']);
+assert.equal(buffer.flush(), '');
+JS
+}
