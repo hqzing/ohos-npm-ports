@@ -1,0 +1,21 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -7,7 +7,7 @@
+ exports.sendDummyKeystroke = sendDummyKeystroke;
+ const bindings_1 = __importDefault(require("bindings"));
+ let binding;
+-if (process.platform === 'win32') {
++if (process.platform === 'win32' || process.platform === 'openharmony') {
+     binding = (0, bindings_1.default)({
+         bindings: 'simple-windows-notifications',
+         try: [
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -1,6 +1,6 @@
+ import loadBinding from 'bindings';
+ let binding;
+-if (process.platform === 'win32') {
++if (process.platform === 'win32' || process.platform === 'openharmony') {
+     binding = loadBinding({
+         bindings: 'simple-windows-notifications',
+         try: [

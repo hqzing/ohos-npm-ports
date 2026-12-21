@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+pkgname="indutny-simple-windows-notifications"
+upstream="@indutny/simple-windows-notifications"
+version="2.0.21"
+revision=1
+source="https://registry.npmjs.org/@indutny/simple-windows-notifications/-/simple-windows-notifications-${version}.tgz"
+sha256="76cbedd4192d19177619e6b1449c2db64cf1e451aca282a8c029616af2e8e28a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/@indutny+simple-windows-notifications.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+
+  cd "$package_dir"
+
+  # Upstream loads its native WinRT binding only on win32. Keep that branch
+  # and the Windows prebuilds intact, and add an OpenHarmony branch that loads
+  # the source-built local bridge binding from the upstream prebuilds layout.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" dist/index.js
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" dist/esm/index.js
+
+  # OpenHarmony Notification Kit publishing is only available inside the
+  # ArkTS application runtime, while this package runs in a Node process. The
+  # addon therefore performs synchronous loopback-bridge requests to the app's
+  # ArkTS notification host instead of pretending the WinRT API exists.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${prebuild_path%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$prebuild_path" "$NPMBUILD_DIR/ohos-notification-addon.cc"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Install the runtime loader dependency outside the package tree so the
+  # build checks resolve installed dependencies without polluting artifacts.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save 'bindings@^1.5.0'
+
+  node --check dist/index.js
+  node --check dist/esm/index.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const prebuild = process.argv[2];
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+  assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+  assert.equal(header[5], 1, 'addon must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+}
+
+assertAarch64Elf(prebuild);
+for (const windows of [
+  'prebuilds/win32-x64/@indutny+simple-windows-notifications.node',
+  'prebuilds/win32-arm64/@indutny+simple-windows-notifications.node',
+]) {
+  const stat = fs.lstatSync(windows);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${windows} must stay a regular file`);
+  assert.ok(stat.size > 0, `${windows} must not be empty`);
+}
+
+const packageRequire = createRequire(path.resolve('package.json'));
+const api = packageRequire('./');
+assert.equal(typeof api.Notifier, 'function');
+assert.equal(typeof api.sendDummyKeystroke, 'function');
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === path.resolve(prebuild)),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+
+process.env.OHOS_NOTIFICATION_BRIDGE = 'https://example.invalid:1234';
+const notifier = new api.Notifier('org.indutny.test');
+assert.throws(
+  () => notifier.show('<toast/>', { tag: 'tag', group: 'group' }),
+  (error) => error.code === 'ERR_OHOS_NOTIFICATION_BRIDGE' &&
+    error.message.includes('OHOS_NOTIFICATION_BRIDGE must use'),
+);
+assert.throws(
+  () => notifier.remove({ tag: 'tag', group: 'group' }),
+  (error) => error.code === 'ERR_OHOS_NOTIFICATION_BRIDGE',
+);
+assert.throws(
+  () => notifier.clearAll(),
+  (error) => error.code === 'ERR_OHOS_NOTIFICATION_BRIDGE',
+);
+assert.throws(
+  () => api.sendDummyKeystroke(),
+  (error) => error.code === 'ERR_OHOS_NOTIFICATION_BRIDGE',
+);
+
+const native = packageRequire(path.resolve(prebuild));
+assert.throws(
+  () => native.showNotification('app', 'xml', 'tag', 'group'),
+  { message: 'Invalid argument count' },
+);
+assert.throws(
+  () => native.showNotification('app', 'xml', 'tag', 'group', 'yes'),
+  { message: 'Invalid argument type' },
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test -s dist/index.js
+  test -s dist/index.d.ts
+  test -s dist/esm/index.js
+  node --check dist/index.js
+  node --check dist/esm/index.js
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" dist/index.js
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" dist/esm/index.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const [version, prebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.module, 'dist/esm/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'), 'prebuilds must stay published');
+assert.ok(pkg.files.includes('dist'), 'compiled JavaScript must stay published');
+assert.ok(pkg.files.includes('README.md'), 'README must stay published');
+assert.equal(pkg.scripts?.install, undefined, 'install script must not trigger a rebuild');
+assert.ok(pkg.dependencies?.bindings, 'bindings runtime dependency is missing');
+
+for (const entry of fs.readdirSync('prebuilds', { withFileTypes: true })) {
+  const child = path.join('prebuilds', entry.name);
+  assert.ok(entry.isDirectory(), `${child} must be a directory`);
+  for (const nested of fs.readdirSync(child, { withFileTypes: true })) {
+    const file = path.join(child, nested.name);
+    const stat = fs.lstatSync(file);
+    assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+    assert.ok(stat.size > 0, `${file} must not be empty`);
+  }
+}
+for (const windows of [
+  'prebuilds/win32-x64/@indutny+simple-windows-notifications.node',
+  'prebuilds/win32-arm64/@indutny+simple-windows-notifications.node',
+]) {
+  assert.equal(fs.existsSync(windows), true, `${windows} must remain packaged`);
+}
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const packageRequire = createRequire(path.resolve('package.json'));
+const api = packageRequire('./');
+assert.equal(typeof api.Notifier, 'function');
+assert.equal(typeof api.sendDummyKeystroke, 'function');
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === path.resolve(prebuild)),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+process.env.OHOS_NOTIFICATION_BRIDGE = '127.0.0.1:0';
+assert.throws(
+  () => new api.Notifier('org.indutny.test').show('<toast/>', { tag: 't', group: 'g' }),
+  (error) => error.code === 'ERR_OHOS_NOTIFICATION_BRIDGE' &&
+    error.message.includes('port is out of range'),
+);
+NODE
+}
