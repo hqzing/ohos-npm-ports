@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+pkgname="pulsar-client"
+upstream="pulsar-client"
+version="1.18.0"
+revision=1
+# The npm package pins pulsar-client-cpp 4.2.0 in pulsar-client-cpp.txt, so the
+# C++ source version and its checksum must be updated together manually.
+bump=false
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="e4fd9ed63b9f0c7ada67d2552e09d9fd6a8a1fe867afe6ee6591b0b601d1170c"
+
+pulsar_cpp_version="4.2.0"
+resource "pulsar_cpp_source" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-cpp-${pulsar_cpp_version}/apache-pulsar-client-cpp-${pulsar_cpp_version}.tar.gz" \
+  "cc48a168dc44dc2f89122edd692c2919736c794564c8a71c6a7acff86ca2d315"
+resource "darwin_arm64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-darwin-unknown-arm64.tar.gz" \
+  "5fea553c6787f4165da81634d6f1fa3f54a6a00eb96ee635c1c91062d5208a18"
+resource "darwin_x64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-darwin-unknown-x64.tar.gz" \
+  "84636d6e66654e7e7ca5612f70abbcb1fbc2aa39330846afb701f3a6b6857d8f"
+resource "linux_glibc_arm64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-linux-glibc-arm64.tar.gz" \
+  "03dbb38a1dda215165cf7062fa41e08b17375fc9399c8b0f92fe2a2029c675e1"
+resource "linux_glibc_x64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-linux-glibc-x64.tar.gz" \
+  "34cd227b42dbf35ba659157291403b0fa39652546db5c35937a34e0bc6697d00"
+resource "linux_musl_arm64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-linux-musl-arm64.tar.gz" \
+  "1b20a752a13745200c2d29e7f74ca8fc8cfd39680bbc0d4a224b09e6f22ba63c"
+resource "linux_musl_x64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-linux-musl-x64.tar.gz" \
+  "c4a7560b25572944373345b475ecc99522980c1767e5775eafd61d7c0de12e16"
+resource "win32_ia32" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-win32-unknown-ia32.tar.gz" \
+  "391784648b45349f996393250d14eaf5023a10fbcd3057b04865214d2dd3525d"
+resource "win32_x64" \
+  "https://archive.apache.org/dist/pulsar/pulsar-client-node/pulsar-client-node-${version}/napi-win32-unknown-x64.tar.gz" \
+  "40f607166e953e8521d7f94e1b41df08c57e3729163a3b6ee3c69563153d8b8c"
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+cpp_source_dir="$work_dir/apache-pulsar-client-cpp-${pulsar_cpp_version}"
+cpp_build_dir="$work_dir/pulsar-cpp-build"
+cpp_install_dir="$work_dir/pulsar-cpp-install"
+
+prepare() {
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja llvm@22 lld@22 boost protobuf snappy asio abseil \
+    patchelf curl openssl@4 zstd zlib-ng-compat
+
+  extract_source "$package_dir"
+  extract_resource "pulsar_cpp_source" "$cpp_source_dir"
+
+  extract_resource "darwin_arm64" "$package_dir/prebuilds/darwin-unknown-arm64" --strip-components=1
+  extract_resource "darwin_x64" "$package_dir/prebuilds/darwin-unknown-x64" --strip-components=1
+  extract_resource "linux_glibc_arm64" "$package_dir/prebuilds/linux-glibc-arm64" --strip-components=1
+  extract_resource "linux_glibc_x64" "$package_dir/prebuilds/linux-glibc-x64" --strip-components=1
+  extract_resource "linux_musl_arm64" "$package_dir/prebuilds/linux-musl-arm64" --strip-components=1
+  extract_resource "linux_musl_x64" "$package_dir/prebuilds/linux-musl-x64" --strip-components=1
+  extract_resource "win32_ia32" "$package_dir/prebuilds/win32-unknown-ia32" --strip-components=1
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-unknown-x64" --strip-components=1
+
+  test -f "$package_dir/package.json"
+  test -f "$cpp_source_dir/CMakeLists.txt"
+  test -f "$package_dir/prebuilds/darwin-unknown-arm64/pulsar.node"
+  test -f "$package_dir/prebuilds/linux-musl-x64/pulsar.node"
+  test -f "$package_dir/prebuilds/win32-unknown-x64/pulsar.node"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin jobs node_gyp_js openharmony_dir file
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  jobs="${JOBS:-$(nproc)}"
+  export PATH="$llvm_bin:$lld_bin:$brew_prefix/bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'pulsar_cpp_root' binding.gyp
+  grep -q 'module_name%' binding.gyp
+  grep -q 'prebuilds' src/pulsar-binding.js
+  grep -q 'openharmony-' src/pulsar-binding.js
+  node --check src/pulsar-binding.js
+
+  cd "$cpp_source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-pulsar-cpp-build.patch"
+  grep -q 'PULSAR_ASIO_INCLUDE_DIR' CMakeLists.txt
+  grep -q 'PULSAR_OPENSSL_INCLUDE_DIR' CMakeLists.txt
+
+  # Build the pinned Pulsar C++ client for OpenHarmony from the verified source
+  # archive using the Harmonybrew dependency libraries. Native TLS matches the
+  # protobuf shared library built in the same OpenHarmony toolchain.
+  rm -rf "$cpp_build_dir" "$cpp_install_dir"
+  cmake -S "$cpp_source_dir" -B "$cpp_build_dir" -G Ninja \
+    -DINTEGRATE_VCPKG=ON \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTS=OFF \
+    -DBUILD_DYNAMIC_LIB=ON \
+    -DBUILD_STATIC_LIB=OFF \
+    -DBUILD_PERF_TOOLS=OFF \
+    -DUSE_ASIO=ON \
+    -DCMAKE_C_FLAGS="-fno-emulated-tls" \
+    -DCMAKE_CXX_FLAGS="-fno-emulated-tls -Wno-error=unused-result" \
+    -DCMAKE_PREFIX_PATH="$brew_prefix/opt/boost;$brew_prefix/opt/openssl@4;$brew_prefix/opt/protobuf;$brew_prefix/opt/abseil;$brew_prefix/opt/snappy;$brew_prefix/opt/zstd;$brew_prefix/opt/curl;$brew_prefix/opt/zlib-ng-compat;$brew_prefix/opt/asio" \
+    -DOPENSSL_ROOT_DIR="$brew_prefix/opt/openssl@4"
+  cmake --build "$cpp_build_dir" --parallel "$jobs"
+  cmake --install "$cpp_build_dir" --prefix "$cpp_install_dir"
+  test -s "$cpp_install_dir/lib/libpulsar.so"
+  test -f "$cpp_install_dir/include/pulsar/Client.h"
+
+  cd "$package_dir"
+  rm -rf node_modules package-lock.json build lib
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  # node-addon-api 4.x cannot compile against current Node headers; the addon
+  # is built with a compatible Node-API header set and is not shipped as a dep.
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-addon-api@8.9.2
+  export PULSAR_CPP_ROOT="$cpp_install_dir"
+  node_gyp_js="$(npm root -g)/npm/node_modules/node-gyp/bin/node-gyp.js"
+  test -f "$node_gyp_js"
+  node "$node_gyp_js" rebuild --nodedir="$brew_prefix" --jobs="$jobs"
+  test -s build/Release/pulsar.node
+  test -s lib/binding/pulsar.node
+
+  openharmony_dir="$package_dir/prebuilds/openharmony-arm64"
+  mkdir -p "$openharmony_dir"
+  cp lib/binding/pulsar.node "$openharmony_dir/pulsar.node"
+  cp "$cpp_install_dir/lib/libpulsar.so" "$openharmony_dir/libpulsar.so"
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" "$openharmony_dir" "$brew_prefix"
+  for file in "$openharmony_dir"/*; do
+    llvm-strip --strip-unneeded "$file"
+    patchelf --set-rpath '$ORIGIN' "$file"
+    chmod 0644 "$file"
+  done
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$openharmony_dir"
+
+  node -e "require('./src/Client').genCertFile()"
+  test -s src/cert.pem
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const Pulsar = require('.');
+assert.equal(typeof Pulsar.Client, 'function');
+assert.equal(typeof Pulsar.Message, 'function');
+assert.equal(typeof Pulsar.MessageId, 'function');
+assert.equal(typeof Pulsar.AuthenticationBasic, 'function');
+assert.equal(typeof Pulsar.ProtobufNativeSchema.createSchemaInfoFromRoot, 'function');
+const id = Pulsar.MessageId.earliest();
+assert.equal(Pulsar.MessageId.deserialize(id.serialize()).toString(), id.toString());
+const root = Pulsar.ProtobufNativeSchema.createRootFromJson({
+  nested: { TestMessage: { fields: { id: { type: 'int32', id: 1 } } } },
+});
+const schema = Pulsar.ProtobufNativeSchema.createSchemaInfoFromRoot({
+  root,
+  rootMessageTypeName: 'TestMessage',
+  rootFileDescriptorName: 'test.proto',
+});
+assert.equal(schema.schemaType, 'ProtobufNative');
+assert.ok(schema.schema.length > 0);
+const client = new Pulsar.Client({
+  serviceUrl: 'pulsar://127.0.0.1:1',
+  operationTimeoutSeconds: 1,
+  authentication: new Pulsar.AuthenticationBasic({ username: 'user', password: 'secret' }),
+});
+(async () => {
+  await assert.rejects(() => client.createProducer({}), /Topic is required/);
+  assert.equal(await client.close(), null);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+
+  rm -rf build node_modules package-lock.json lib
+  rm -f binding.gyp
+  manifest_remove_script package.json preinstall install postinstall prepare prepack \
+    prepublish prepublishOnly configure build build:debug clean
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp bindings node-addon-api
+  manifest_set_files package.json index.js index.d.ts src prebuilds GenCertFile.js \
+    pulsar-client-cpp.txt README.md LICENSE NOTICE
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+delete pkg.binary;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  test ! -e build
+  test ! -d node_modules
+  test ! -e binding.gyp
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local openharmony_dir="$package_dir/prebuilds/openharmony-arm64"
+  local platform file
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test ! -e binding.gyp
+  test ! -e package-lock.json
+  test -s src/cert.pem
+
+  for platform in darwin-unknown-arm64 darwin-unknown-x64 \
+    linux-glibc-arm64 linux-glibc-x64 linux-musl-arm64 linux-musl-x64 \
+    win32-unknown-ia32 win32-unknown-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/pulsar.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$openharmony_dir"
+
+  for file in index.js GenCertFile.js src/*.js; do
+    node --check "$file"
+  done
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare', 'prepack',
+  'prepublish', 'prepublishOnly', 'configure', 'build', 'build:debug', 'clean']) {
+  assert.equal(pkg.scripts?.[name], undefined, `unexpected script: ${name}`);
+}
+for (const name of ['@mapbox/node-pre-gyp', 'bindings', 'node-addon-api']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `unexpected dependency: ${name}`);
+}
+assert.ok(pkg.dependencies?.protobufjs, 'protobufjs runtime dependency must remain');
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['index.js', 'index.d.ts', 'src', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+const cert = fs.readFileSync('src/cert.pem', 'utf8');
+assert.match(cert, /-----BEGIN CERTIFICATE-----/);
+const binding = require('./src/pulsar-binding');
+assert.equal(typeof binding.Client, 'function');
+assert.equal(typeof binding.Message, 'function');
+assert.equal(typeof binding.CryptoKeyReader, 'function');
+const addonPath = path.resolve('prebuilds/openharmony-arm64/pulsar.node');
+assert.ok(Object.keys(require.cache).includes(addonPath), 'loader did not load the packaged OpenHarmony addon');
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+assert.ok(maps.includes(path.resolve('prebuilds/openharmony-arm64/libpulsar.so')), 'bundled libpulsar.so was not loaded');
+const earliest = binding.MessageId.earliest();
+const serialized = earliest.serialize();
+assert.ok(Buffer.isBuffer(serialized) && serialized.length > 0);
+assert.equal(binding.MessageId.deserialize(serialized).toString(), earliest.toString());
+assert.notEqual(binding.MessageId.latest().toString(), earliest.toString());
+const basic = new binding.Authentication('basic', { username: 'user', password: 'secret' });
+assert.ok(basic);
+const client = new binding.Client({ serviceUrl: 'pulsar://127.0.0.1:1' });
+(async () => {
+  await assert.rejects(() => client.createProducer({}), /Topic is required/);
+  assert.equal(await client.close(), null);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}

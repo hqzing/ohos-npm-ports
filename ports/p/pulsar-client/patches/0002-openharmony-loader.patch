@@ -1,0 +1,37 @@
+--- a/src/pulsar-binding.js
++++ b/src/pulsar-binding.js
+@@ -16,10 +16,32 @@
+  * specific language governing permissions and limitations
+  * under the License.
+  */
++const fs = require('fs');
+ const path = require('path');
+-const binary = require('@mapbox/node-pre-gyp');
+
+-const bindingPath = binary.find(path.resolve(path.join(__dirname, '../package.json')));
++function detectLibc() {
++  if (process.platform !== 'linux') {
++    return 'unknown';
++  }
++  try {
++    const report = process.report && process.report.getReport();
++    return report && report.header && report.header.glibcVersionRuntime ? 'glibc' : 'musl';
++  } catch (error) {
++    return 'glibc';
++  }
++}
++
++function platformDirectory() {
++  if (process.platform === 'openharmony') {
++    return `openharmony-${process.arch}`;
++  }
++  return `${process.platform}-${detectLibc()}-${process.arch}`;
++}
++
++const bindingPath = path.join(__dirname, '..', 'prebuilds', platformDirectory(), 'pulsar.node');
++if (!fs.existsSync(bindingPath)) {
++  throw new Error(`Unsupported platform or missing prebuilt Pulsar binding: ${bindingPath}`);
++}
+ // eslint-disable-next-line import/no-dynamic-require
+ const binding = require(bindingPath);
+ // eslint-disable-next-line no-multi-assign

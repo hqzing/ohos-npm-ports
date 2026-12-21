@@ -1,0 +1,50 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -22,7 +22,7 @@
+ option(INTEGRATE_VCPKG "Integrate with Vcpkg" OFF)
+ if (INTEGRATE_VCPKG)
+     option(USE_ASIO "Use Asio instead of Boost.Asio" ON)
+-    if (NOT CMAKE_TOOLCHAIN_FILE)
++    if (NOT CMAKE_TOOLCHAIN_FILE AND EXISTS "${CMAKE_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
+         set(CMAKE_TOOLCHAIN_FILE "${CMAKE_SOURCE_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
+     endif ()
+     if (NOT USE_ASIO)
+@@ -138,6 +138,24 @@
+     find_package(absl CONFIG REQUIRED)
+     find_package(zstd CONFIG REQUIRED)
+     find_package(Snappy CONFIG REQUIRED)
++    find_path(PULSAR_ASIO_INCLUDE_DIR NAMES asio.hpp REQUIRED)
++    find_path(PULSAR_CURL_INCLUDE_DIR NAMES curl/curl.h REQUIRED)
++    find_path(PULSAR_OPENSSL_INCLUDE_DIR NAMES openssl/ssl.h REQUIRED)
++    find_path(PULSAR_ZLIB_INCLUDE_DIR NAMES zlib.h REQUIRED)
++    find_path(PULSAR_PROTOBUF_INCLUDE_DIR NAMES google/protobuf/message.h REQUIRED)
++    find_path(PULSAR_ABSL_INCLUDE_DIR NAMES absl/base/optimization.h REQUIRED)
++    find_path(PULSAR_SNAPPY_INCLUDE_DIR NAMES snappy.h REQUIRED)
++    find_path(PULSAR_ZSTD_INCLUDE_DIR NAMES zstd.h REQUIRED)
++    include_directories(
++        ${PULSAR_ASIO_INCLUDE_DIR}
++        ${PULSAR_CURL_INCLUDE_DIR}
++        ${PULSAR_OPENSSL_INCLUDE_DIR}
++        ${PULSAR_ZLIB_INCLUDE_DIR}
++        ${PULSAR_PROTOBUF_INCLUDE_DIR}
++        ${PULSAR_ABSL_INCLUDE_DIR}
++        ${PULSAR_SNAPPY_INCLUDE_DIR}
++        ${PULSAR_ZSTD_INCLUDE_DIR}
++    )
+     set(COMMON_LIBS CURL::libcurl
+         ZLIB::ZLIB
+         OpenSSL::SSL
+@@ -158,7 +176,12 @@
+         Snappy::snappy
+         )
+     if (USE_ASIO)
+-        find_package(asio CONFIG REQUIRED)
++        find_package(asio CONFIG QUIET)
++        if (NOT asio_FOUND)
++            add_library(asio::asio INTERFACE IMPORTED)
++            set_target_properties(asio::asio PROPERTIES
++                INTERFACE_INCLUDE_DIRECTORIES "${PULSAR_ASIO_INCLUDE_DIR}")
++        endif ()
+         set(COMMON_LIBS ${COMMON_LIBS} asio::asio)
+     endif ()
+     add_definitions(-DHAS_ZSTD -DHAS_SNAPPY)

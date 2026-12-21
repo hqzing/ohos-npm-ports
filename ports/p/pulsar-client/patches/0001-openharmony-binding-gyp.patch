@@ -1,0 +1,50 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -18,6 +18,11 @@
+ #
+
+ {
++  "variables": {
++    "module_name%": "pulsar",
++    "module_path%": "./lib/binding/",
++    "pulsar_cpp_root%": "<!(node -p \"process.env.PULSAR_CPP_ROOT || ''\")",
++  },
+   "targets": [
+     {
+       "target_name": "pulsar",
+@@ -107,16 +112,30 @@
+             "<!@(node -p \"require('node-addon-api').gyp\")"
+           ],
+           "conditions": [
+-            ['"<!(test -e <(module_root_dir)/pkg/linux/pulsar-cpp && echo true || echo false)"=="true"', {
++            ['"<(pulsar_cpp_root)"!=""', {
+               "include_dirs": [
+-                "<(module_root_dir)/pkg/linux/pulsar-cpp/include"
++                "<(pulsar_cpp_root)/include"
++              ],
++              "library_dirs": [
++                "<(pulsar_cpp_root)/lib"
+               ],
+               "libraries": [
+-                "<(module_root_dir)/pkg/linux/pulsar-cpp/lib/libpulsarwithdeps.a"
++                "-lpulsar"
+               ]
+             }, {
+-              "libraries": [
+-                "-lpulsar"
++              "conditions": [
++                ['"<!(test -e <(module_root_dir)/pkg/linux/pulsar-cpp && echo true || echo false)"=="true"', {
++                  "include_dirs": [
++                    "<(module_root_dir)/pkg/linux/pulsar-cpp/include"
++                  ],
++                  "libraries": [
++                    "<(module_root_dir)/pkg/linux/pulsar-cpp/lib/libpulsarwithdeps.a"
++                  ]
++                }, {
++                  "libraries": [
++                    "-lpulsar"
++                  ]
++                }]
+               ]
+             }]
+           ],
