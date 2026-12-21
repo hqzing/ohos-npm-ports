@@ -1,0 +1,36 @@
+--- a/index.js
++++ b/index.js
+@@ -436,8 +436,15 @@
+   }
+ }
+
++function bindingPackageName(suffix) {
++  return suffix === "openharmony-arm64"
++    ? "@ohos-npm-ports/solidjs-compiler-openharmony-arm64"
++    : `@solidjs/compiler-${suffix}`;
++}
++
+ function platformArchSuffix() {
+   const { platform, arch } = process;
++  if (platform === "openharmony" && arch === "arm64") return "openharmony-arm64";
+   if (platform === "darwin" && (arch === "x64" || arch === "arm64")) return `darwin-${arch}`;
+   if (platform === "linux" && (arch === "x64" || arch === "arm64")) return `linux-${arch}-gnu`;
+   if (platform === "win32" && arch === "x64") return "win32-x64-msvc";
+@@ -508,7 +515,7 @@
+   }
+
+   if (suffix) {
+-    const next = tryPackage(`@solidjs/compiler-${suffix}`);
++    const next = tryPackage(bindingPackageName(suffix));
+     if (next.binding) return next.binding;
+     if (next.error) nativeError = next.error;
+   }
+@@ -526,7 +533,7 @@
+   throw new Error(
+     `Could not find an @solidjs/compiler binding for ${process.platform}-${process.arch}` +
+       (suffix
+-        ? ` (expected @solidjs/compiler-${suffix}, @solidjs/compiler-wasm32-wasi, or a local build)`
++        ? ` (expected ${bindingPackageName(suffix)}, @solidjs/compiler-wasm32-wasi, or a local build)`
+         : " (no prebuilt binary is published for this platform)") +
+       ". Install with WASM support or run `pnpm run build` in packages/compiler."
+   );

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+pkgname="solidjs-compiler"
+upstream="@solidjs/compiler"
+version="2.0.5"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/@solidjs/compiler/-/compiler-${version}.tgz"
+sha256="ea40c3590980fb70bef814fdf582e75a3ebe09552059cea4e3fc0ae04f090874"
+resource "upstream" \
+  "https://codeload.github.com/solidjs/solid/tar.gz/refs/tags/@solidjs/compiler@${version}" \
+  "38e8af4922c7b9225eb2966423a7a1978aa8b6f35e52d3aa91fa772164b7293b"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+native_binary="compiler.openharmony-arm64.node"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq 'platform === "openharmony" && arch === "arm64"' index.js
+  grep -Fq '"@ohos-npm-ports/solidjs-compiler-openharmony-arm64"' index.js
+  grep -Fq '"openharmony-arm64"' index.js
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node - "$package_dir/package.json" "$slot_package" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const { existsSync, readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const [manifestPath, slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.main, "index.js");
+assert.equal(pkg.types, "types.d.ts");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes("index.js"));
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name === slotPackage) continue;
+  if (!name.startsWith("@solidjs/compiler-") || range !== version) {
+    throw new Error(`unexpected optionalDependency ${name}@${range}`);
+  }
+}
+const root = join(manifestPath, "..");
+assert.equal(existsSync(join(root, "compiler.node")), false);
+assert.equal(existsSync(join(root, "compiler.openharmony-arm64.node")), false);
+NODE
+  grep -Fq '"@ohos-npm-ports/solidjs-compiler-openharmony-arm64"' index.js
+  node --check index.js
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_resource "upstream" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir/packages/compiler"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libsolidjs_compiler.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  install -m 0644 "$build_dir/target/release/libsolidjs_compiler.so" \
+    "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+  node - "$slot_package_dir/package.json" "$version" "$native_binary" <<'NODE'
+const { writeFileSync } = require("node:fs");
+const [manifestPath, version, binary] = process.argv.slice(2);
+writeFileSync(manifestPath, `${JSON.stringify({
+  version,
+  license: "MIT",
+  os: ["openharmony"],
+  cpu: ["arm64"],
+  main: binary,
+  files: [binary, "LICENSE"],
+}, null, 2)}\n`);
+NODE
+  node - "$slot_package_dir/package.json" "$slot_package_dir/$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const { lstatSync, readFileSync } = require("node:fs");
+const [manifestPath, bindingPath, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.equal(pkg.main, "compiler.openharmony-arm64.node");
+assert.ok(pkg.files.includes(pkg.main));
+assert.ok(pkg.files.includes("LICENSE"));
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, "OpenHarmony binding must be a non-empty regular file");
+const bytes = readFileSync(bindingPath);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "binding is not ELF");
+assert.equal(bytes[4], 2, "binding is not 64-bit ELF");
+assert.equal(bytes[5], 1, "binding is not little-endian ELF");
+assert.equal(bytes.readUInt16LE(18), 183, "binding is not AArch64 ELF");
+assert.ok(bytes.includes(Buffer.from("napi_register_module_v1")), "N-API registration symbol is missing");
+const binding = require(bindingPath);
+for (const name of [
+  "transform",
+  "projectTsrxForTypecheck",
+  "transformDirectives",
+  "transformLazy",
+  "transformRefresh",
+  "transformSourceNames",
+]) {
+  assert.equal(typeof binding[name], "function", `missing native binding export ${name}`);
+}
+const transformed = binding.transform("const view = <div>Hello {name}</div>;", {
+  filename: "App.jsx",
+  moduleName: "r-dom",
+});
+assert.match(transformed.code, /Hello /);
+assert.match(transformed.code, /_\$insert\(_el\$, name, null\);/);
+const tsrx = binding.transform(
+  "export function Card({ label }: { label: string }) @{ <><style>.card { color: red }</style><section class=\"card\">{label}</section></> }",
+  { filename: "Card.tsrx", moduleName: "r-dom" },
+);
+assert.match(tsrx.cssHash, /^tsrx-[0-9a-f]{8}$/);
+assert.ok(tsrx.css.includes(`.card.${tsrx.cssHash}`));
+const directives = binding.transformDirectives(
+  "\"use server\";\nexport async function loadUser(id) { return { id }; }\n",
+  { filename: "/project/src/api.ts", root: "/project", mode: "server" },
+);
+assert.equal(directives.valid, true);
+assert.equal(directives.functions[0].id, "loadUser-9832c6f0");
+NODE
+}
