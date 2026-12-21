@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+pkgname="mountutils"
+upstream="mountutils"
+version="2.0.8"
+revision=1
+source="https://registry.npmjs.org/mountutils/-/mountutils-2.0.8.tgz"
+sha256="2ec9f3d1dc2724461b02f0511b13b987a6de3361c20823cab291a2c0970c2e51"
+dist_tag="latest"
+
+resource "upstream_source" \
+  "https://codeload.github.com/balena-io-modules/mountutils/tar.gz/refs/tags/v${version}" \
+  "dae52a553f692346d7b36124cf89fbb60d7af1ffab2bfa56e3b5f826cdaa50ea"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  # The npm tarball omits the upstream test suite; fetch the matching tag as a
+  # verified resource so build() can run it against the OpenHarmony addon.
+  extract_resource "upstream_source" "$upstream_dir"
+
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 lacks. Use llvm@22 to match the libc++ ABI of the Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+}
+
+build() {
+  local brew_prefix llvm_bin
+  local prebuild_path="prebuilds/openharmony-arm64/mountutils.node"
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  # Select the Linux mount implementation for OpenHarmony's Linux-based target.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  grep -q 'OS=="openharmony"' binding.gyp
+
+  # Install upstream dependencies and node-gyp without running lifecycle scripts.
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/MountUtils.node
+
+  # Ship the source-built addon in node-gyp-build's OpenHarmony prebuild slot.
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/MountUtils.node "$prebuild_path"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build output so loader checks and upstream tests exercise the
+  # packaged prebuild layout that consumers actually receive.
+  rm -rf build
+
+  cp -R "$upstream_dir/tests" tests
+  node --check index.js
+  mocha tests -R spec
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const mountutils = require('./');
+const prebuild = path.resolve(process.argv[2]);
+assert.equal(typeof mountutils.unmountDisk, 'function');
+assert.equal(typeof mountutils.eject, 'function');
+assert.match(Function.prototype.toString.call(mountutils.unmountDisk), /\[native code\]/);
+assert.match(Function.prototype.toString.call(mountutils.eject), /\[native code\]/);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'node-gyp-build did not select the packaged OpenHarmony prebuild',
+);
+NODE
+
+  rm -rf tests node_modules package-lock.json
+}
+
+package() {
+  local prebuild_path="prebuilds/openharmony-arm64/mountutils.node"
+
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e tests
+  test -s prebuilds/linux-x64/mountutils.node
+
+  node --check index.js
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  grep -q 'OS=="openharmony"' binding.gyp
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'),
+  'prebuilds must be included in the published files');
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const mountutils = require(prebuild);
+assert.equal(typeof mountutils.unmountDisk, 'function');
+assert.equal(typeof mountutils.eject, 'function');
+assert.match(Function.prototype.toString.call(mountutils.unmountDisk), /\[native code\]/);
+
+mountutils.unmountDisk(__dirname, (error) => {
+  assert.ok(error instanceof Error, 'directory unmount unexpectedly succeeded');
+  assert.match(error.message, /Unmount failed/);
+});
+NODE
+}

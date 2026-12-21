@@ -1,0 +1,12 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -22,8 +22,7 @@
+         }
+       },
+       'conditions': [
+-
+-        [ 'OS=="linux"', {
++        [ 'OS=="linux" or OS=="openharmony"', {
+           "sources": [
+             "src/linux/functions.cpp"
+           ],
