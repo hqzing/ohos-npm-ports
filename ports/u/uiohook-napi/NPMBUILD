@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+pkgname="uiohook-napi"
+upstream="uiohook-napi"
+version="1.5.5"
+revision=1
+source="https://registry.npmjs.org/uiohook-napi/-/uiohook-napi-1.5.5.tgz"
+sha256="21b489ee141e5d2e82ec595510e8b7dd6c2d9c91266f4094be3bfe04e0a33acd"
+dist_tag="latest"
+node_gyp_version="12.3.0"
+node_gyp_build_version="4.8.4"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_binary="prebuilds/openharmony-arm64/uiohook-napi.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+  local node_prefix
+
+  cd "$package_dir"
+
+  # Upstream only provides X11, Windows, and macOS backends. Build an
+  # OpenHarmony Input Kit backend into the node-gyp-build prebuild slot used by
+  # process.platform=openharmony on arm64 while preserving desktop prebuilds.
+  mkdir -p libuiohook/src/openharmony
+  cp "$NPMBUILD_DIR/files/openharmony_input.c" libuiohook/src/openharmony/input_hook.c
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-backend.patch"
+
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'OS=="openharmony"' binding.gyp
+  grep -q 'libuiohook/src/openharmony/input_hook.c' binding.gyp
+  grep -q 'OH_Input_AddKeyEventMonitor' libuiohook/src/openharmony/input_hook.c
+  grep -q 'OH_Input_AddMouseEventMonitor' libuiohook/src/openharmony/input_hook.c
+  grep -q 'OH_Input_AddAxisEventMonitor' libuiohook/src/openharmony/input_hook.c
+  grep -q 'OH_Input_InjectKeyEvent' libuiohook/src/openharmony/input_hook.c
+  grep -q 'UIOHOOK_ERROR_OPENHARMONY_INPUT_UNAVAILABLE' libuiohook/include/uiohook.h
+  grep -q 'UIOHOOK_ERROR_OPENHARMONY_PERMISSION_DENIED' src/lib/addon.c
+  grep -q 'hook_thread_status != UIOHOOK_SUCCESS' src/lib/uiohook_worker.c
+  test -s libuiohook/src/openharmony/input_hook.c
+  node --check dist/index.js
+
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund \
+    "node-gyp@${node_gyp_version}" "node-gyp-build@${node_gyp_build_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/uiohook_napi.node
+
+  mkdir -p "${native_binary%/*}"
+  cp build/Release/uiohook_napi.node "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  rm -rf build node_modules package-lock.json
+
+  export NODE_PATH="$tools_dir/node_modules"
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const nativeBinary = path.resolve(packageDir, process.argv[3]);
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, nativeBinary, 'node-gyp-build did not resolve the OpenHarmony prebuild');
+const api = require(packageDir);
+assert.equal(typeof api.uIOhook.on, 'function');
+assert.equal(typeof api.uIOhook.start, 'function');
+assert.equal(typeof api.uIOhook.stop, 'function');
+assert.equal(typeof api.uIOhook.keyTap, 'function');
+assert.equal(typeof api.uIOhook.keyToggle, 'function');
+assert.equal(api.UiohookKey.A, 0x001E);
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(loaded.includes(fs.realpathSync(nativeBinary)), `OpenHarmony addon was not loaded: ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+  local package_real
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for prebuild in \
+    prebuilds/darwin-arm64/uiohook-napi.node \
+    prebuilds/darwin-x64/uiohook-napi.node \
+    prebuilds/linux-arm64/uiohook-napi.node \
+    prebuilds/linux-loong64/uiohook-napi.node \
+    prebuilds/linux-x64/uiohook-napi.node \
+    prebuilds/win32-arm64/uiohook-napi.node \
+    prebuilds/win32-x64/uiohook-napi.node; do
+    test -s "$prebuild"
+  done
+
+  test -s libuiohook/src/openharmony/input_hook.c
+  grep -q 'libuiohook/src/openharmony/input_hook.c' binding.gyp
+  node --check dist/index.js
+  grep -q "require('node-gyp-build')" dist/index.js
+
+  package_real="$(cd "$package_dir" && pwd -P)"
+  export NODE_PATH="$tools_dir/node_modules"
+  node - "$package_dir" "$package_real" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDirArg, packageReal, nativeBinaryArg, version] = process.argv.slice(2);
+const packageDir = path.resolve(packageDirArg);
+const nativeBinary = path.resolve(packageDir, nativeBinaryArg);
+const pkg = require(path.join(packageDir, 'package.json'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+for (const entry of ['dist', 'binding.gyp', 'libuiohook/src', 'libuiohook/include', 'src/lib', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(fs.existsSync(path.join(packageDir, 'libuiohook/src/openharmony/input_hook.c')));
+assert.match(fs.readFileSync(path.join(packageDir, 'binding.gyp'), 'utf8'), /openharmony/);
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, path.join(packageReal, nativeBinaryArg));
+const api = require(packageDir);
+assert.equal(api.EventType.EVENT_KEY_PRESSED, 4);
+assert.equal(api.EventType.EVENT_MOUSE_WHEEL, 11);
+assert.equal(api.WheelDirection.VERTICAL, 3);
+assert.equal(api.WheelDirection.HORIZONTAL, 4);
+assert.equal(api.UiohookKey.Shift, 0x002A);
+assert.equal(api.UiohookKey.ArrowUp, 0xE048);
+assert.equal(typeof api.uIOhook.keyTap, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(loaded.includes(fs.realpathSync(nativeBinary)), 'OpenHarmony addon was not loaded');
+const addon = require(nativeBinary);
+for (const name of ['start', 'stop', 'keyTap']) {
+  assert.equal(typeof addon[name], 'function');
+  assert.match(Function.prototype.toString.call(addon[name]), /\[native code\]/);
+}
+NODE
+}

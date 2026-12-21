@@ -1,0 +1,95 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,4 +1,7 @@
+ {
++  "variables": {
++    "is_openharmony%": "<!(node -p \"process.platform === 'openharmony' ? 'true' : 'false'\")"
++  },
+   'targets': [
+     {
+       'target_name': 'uiohook_napi',
+@@ -35,7 +38,7 @@
+             'libuiohook/src/windows'
+           ]
+         }],
+-        ['OS=="linux"', {
++        ['OS=="linux" and is_openharmony=="false"', {
+           'defines': [
+             'USE_XRANDR', 'USE_EVDEV', 'USE_XT'
+           ],
+@@ -55,6 +58,23 @@
+             'libuiohook/src/x11'
+           ]
+         }],
++        ['OS=="openharmony" or is_openharmony=="true"', {
++          'defines': [
++            'UIOHOOK_OPENHARMONY'
++          ],
++          'cflags': ['-std=c99', '-Wall', '-O2', '-pthread'],
++          'link_settings': {
++            'libraries': [
++              '-ldl', '-lpthread'
++            ],
++          },
++          'sources': [
++            'libuiohook/src/openharmony/input_hook.c'
++          ],
++          'include_dirs': [
++            'libuiohook/src/openharmony'
++          ]
++        }],
+         ['OS=="mac"', {
+           "defines":[
+             "__MACOSX_CORE__","USE_IOKIT","USE_APPLICATION_SERVICES","USE_OBJC"
+--- a/libuiohook/include/uiohook.h
++++ b/libuiohook/include/uiohook.h
+@@ -38,6 +38,10 @@
+ #define UIOHOOK_ERROR_X_RECORD_ENABLE_CONTEXT    0x24
+ #define UIOHOOK_ERROR_X_RECORD_GET_CONTEXT       0x25
+
++// OpenHarmony specific errors.
++#define UIOHOOK_ERROR_OPENHARMONY_INPUT_UNAVAILABLE    0x50
++#define UIOHOOK_ERROR_OPENHARMONY_PERMISSION_DENIED    0x51
++
+ // Windows specific errors.
+ #define UIOHOOK_ERROR_SET_WINDOWS_HOOK_EX        0x30
+ #define UIOHOOK_ERROR_GET_MODULE_HANDLE          0x31
+--- a/src/lib/addon.c
++++ b/src/lib/addon.c
+@@ -223,6 +223,10 @@
+     NAPI_THROW(env, "UIOHOOK_ERROR_X_RECORD_CREATE_CONTEXT", "Unable to allocate XRecord context.", NULL);
+   case UIOHOOK_ERROR_X_RECORD_ENABLE_CONTEXT:
+     NAPI_THROW(env, "UIOHOOK_ERROR_X_RECORD_ENABLE_CONTEXT", "Failed to enable XRecord context.", NULL);
++  case UIOHOOK_ERROR_OPENHARMONY_INPUT_UNAVAILABLE:
++    NAPI_THROW(env, "UIOHOOK_ERROR_OPENHARMONY_INPUT_UNAVAILABLE", "Failed to load the OpenHarmony Input Kit library.", NULL);
++  case UIOHOOK_ERROR_OPENHARMONY_PERMISSION_DENIED:
++    NAPI_THROW(env, "UIOHOOK_ERROR_OPENHARMONY_PERMISSION_DENIED", "OpenHarmony Input Kit monitoring permission was denied.", NULL);
+   case UIOHOOK_ERROR_SET_WINDOWS_HOOK_EX:
+     NAPI_THROW(env, "UIOHOOK_ERROR_SET_WINDOWS_HOOK_EX", "Failed to register low level windows hook.", NULL);
+   case UIOHOOK_ERROR_AXAPI_DISABLED:
+--- a/src/lib/uiohook_worker.c
++++ b/src/lib/uiohook_worker.c
+@@ -105,10 +105,19 @@
+   // Set the hook status.
+   hook_thread_status = hook_run();
+
+-  // Make sure we signal that we have passed any exception throwing code for
+-  // the waiting hook_enable().
+-  uv_cond_signal(&hook_control_cond);
+-  uv_mutex_unlock(&hook_control_mutex);
++  if (hook_thread_status != UIOHOOK_SUCCESS) {
++    // On startup failure no EVENT_HOOK_ENABLED/DISABLED handler acquired the
++    // control mutex; lock it before signaling so a fast failure cannot miss
++    // the wakeup in hook_enable().
++    uv_mutex_lock(&hook_control_mutex);
++    uv_cond_signal(&hook_control_cond);
++    uv_mutex_unlock(&hook_control_mutex);
++  } else {
++    // Make sure we signal that we have passed any exception throwing code for
++    // the waiting hook_enable().
++    uv_cond_signal(&hook_control_cond);
++    uv_mutex_unlock(&hook_control_mutex);
++  }
+ }
+
+ int hook_enable() {
