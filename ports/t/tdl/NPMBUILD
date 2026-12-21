@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+pkgname="tdl"
+upstream="tdl"
+version="8.1.0"
+revision=1
+source="https://registry.npmjs.org/tdl/-/tdl-8.1.0.tgz"
+sha256="348d303f3dafe31d4cc8df380bd0e12575283ff8cbf58994aaa6191fb24e2246"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  patch -p1 <"$work_dir/patches/0001-openharmony-default-library.patch"
+  grep -q "case 'openharmony': return 'libtdjson.so';" dist/index.js
+  node --check dist/index.js
+  node --check dist/addon.js
+
+  # Install the runtime loader and node-addon-api headers without lifecycle
+  # scripts, plus node-gyp to compile the addon with the OpenHarmony toolchain.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  node_modules/.bin/node-gyp rebuild \
+    --nodedir="$(node -p 'process.config.variables.node_prefix')" \
+    --jobs=max
+  test -s build/Release/td.node
+
+  llvm-strip --strip-all build/Release/td.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/td.node prebuilds/openharmony-arm64/tdl.node
+  chmod 0644 prebuilds/openharmony-arm64/tdl.node
+
+  # Remove the local build tree so node-gyp-build resolves the packaged
+  # OpenHarmony prebuild rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/tdl.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.cwd();
+const resolved = require('node-gyp-build').resolve(root);
+const expected = path.join(root, 'prebuilds', 'openharmony-arm64', 'tdl.node');
+assert.equal(resolved, expected);
+const stat = fs.lstatSync(resolved);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const addon = require(resolved);
+for (const name of [
+  'tdoCreate', 'tdoSend', 'tdoReceive', 'tdoExecute', 'tdoDestroy',
+  'tdnInit', 'tdnRef', 'tdnUnref', 'tdnCreateClientId', 'tdnSend', 'tdnReceive',
+  'tdnExecute', 'setLogMessageCallback', 'loadTdjson',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing addon export ${name}`);
+}
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+
+  for prebuild in \
+    darwin-arm64/tdl.node \
+    darwin-x64/tdl.node \
+    linux-arm64/tdl.armv8.glibc.node \
+    linux-arm64/tdl.armv8.musl.node \
+    linux-x64/tdl.glibc.node \
+    linux-x64/tdl.musl.node \
+    win32-x64/tdl.node \
+    openharmony-arm64/tdl.node; do
+    test -s "prebuilds/${prebuild}"
+    test ! -L "prebuilds/${prebuild}"
+  done
+
+  grep -q "case 'openharmony': return 'libtdjson.so';" dist/index.js
+  for file in dist/*.js; do node --check "$file"; done
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.debug);
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['dist', 'addon', 'binding.gyp', 'prebuilds', 'index.d.ts', 'README.md', 'LICENSE']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+const binary = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tdl.node');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const addon = require(binary);
+for (const name of [
+  'tdoCreate', 'tdoSend', 'tdoReceive', 'tdoExecute', 'tdoDestroy',
+  'tdnInit', 'tdnRef', 'tdnUnref', 'tdnCreateClientId', 'tdnSend', 'tdnReceive',
+  'tdnExecute', 'setLogMessageCallback', 'loadTdjson',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing addon export ${name}`);
+}
+const addonLoader = fs.readFileSync('dist/addon.js', 'utf8');
+assert.ok(addonLoader.includes('node-gyp-build'), 'addon loader must use node-gyp-build');
+assert.ok(addonLoader.includes('loadTdjson'), 'addon loader must call loadTdjson');
+const index = fs.readFileSync('dist/index.js', 'utf8');
+assert.ok(index.includes("case 'openharmony': return 'libtdjson.so';"), 'OpenHarmony default library must be libtdjson.so');
+NODE
+}

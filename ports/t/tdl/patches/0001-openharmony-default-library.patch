@@ -1,0 +1,10 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -56,6 +56,7 @@
+     switch (process.platform) {
+         case 'win32': return 'tdjson.dll';
+         case 'darwin': return 'libtdjson.dylib';
++        case 'openharmony': return 'libtdjson.so';
+         default: return 'libtdjson.so';
+     }
+ })();
