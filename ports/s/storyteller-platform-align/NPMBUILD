@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+pkgname="storyteller-platform-align"
+upstream="@storyteller-platform/align"
+version="0.2.16"
+revision=1
+source="https://registry.npmjs.org/@storyteller-platform/align/-/align-0.2.16.tgz"
+sha256="483f71b111b5dc18e834431a98ad5544672cd0e498ad0a1c4ce1f876b7fb960d"
+ghost_story_version="0.3.4"
+crc32_version="1.10.8"
+node_addon_api_version="8.3.1"
+onnxruntime_node_version="1.30.0"
+transformers_version="4.3.0"
+resource "native_source" \
+  "https://gitlab.com/api/v4/projects/67994333/repository/archive.tar.gz?sha=align-v${version}&path=libraries/align/src/errorAlign/cpp" \
+  "2d48b37240933806106df0df052733c40534da948acf417d7c8b22e716e2ccc8"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "7ca0aa7ad8e07f8134d1b0b5d8677cdd5cf2c4ded5c8e035f337b9e8a97bbde6"
+resource "ghost_story" \
+  "https://registry.npmjs.org/@storyteller-platform/ghost-story/-/ghost-story-${ghost_story_version}.tgz" \
+  "9aa9fe3839aecc499364e6f74e9fbda5999839f0a7555fe8e73f5870d85562ea"
+dist_tag="latest"
+
+support_pkgname="storyteller-platform-align-ghost-story"
+packages=(
+  "@ohos-npm-ports/${support_pkgname}:build/${support_pkgname}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+support_dir="$build_dir/${support_pkgname}-${version}"
+native_source_dir="$build_dir/native-source"
+node_addon_api_dir="$build_dir/node_modules/node-addon-api"
+ghost_story_source_dir="$build_dir/ghost-story-source"
+native_prebuild="prebuilds/openharmony-arm64/@storyteller-platform+align.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "native_source" "$native_source_dir"
+  extract_resource "node_addon_api" "$node_addon_api_dir"
+  extract_resource "ghost_story" "$ghost_story_source_dir"
+}
+
+build() {
+  local npm_cli node_gyp_js
+
+  # Compile the error-align N-API addon for OpenHarmony arm64 from the tagged
+  # upstream C++ sources and ship it alongside the upstream desktop prebuilds.
+  cd "$package_dir"
+  mkdir -p src/errorAlign/cpp
+  install -m 0644 "$native_source_dir/libraries/align/src/errorAlign/cpp/"*.cpp src/errorAlign/cpp/
+  test -s src/errorAlign/cpp/edit_distance.cpp
+  test -s src/errorAlign/cpp/beam_search.cpp
+  test -s src/errorAlign/cpp/module.cpp
+  npm_cli="$(readlink -f "$(command -v npm)")"
+  node_gyp_js="$(dirname "$(dirname "$npm_cli")")/node_modules/node-gyp/bin/node-gyp.js"
+  test -f "$node_gyp_js"
+  export NODE_PATH="$build_dir/node_modules${NODE_PATH:+:$NODE_PATH}"
+  node "$node_gyp_js" rebuild --jobs=max --nodedir="$(brew --prefix)"
+  test -s build/Release/error_align_native.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/error_align_native.node "$native_prebuild"
+  llvm-strip --strip-all "$native_prebuild"
+  chmod 0644 "$native_prebuild"
+  rm -rf build src
+
+  # The npm tarball declares desktop-only support; add OpenHarmony while
+  # preserving the upstream desktop platform entries and prebuilds.
+  node - package.json <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert.ok(Array.isArray(pkg.os), 'package.json os must be an array');
+for (const platform of ['win32', 'darwin', 'linux', 'openharmony']) {
+  if (!pkg.os.includes(platform)) pkg.os.push(platform);
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+  grep -q 'node-gyp-build' dist/errorAlign/native.js
+  grep -q 'ERROR_ALIGN_NATIVE_BINDING' dist/errorAlign/native.js
+  manifest_set_dependency dependencies package.json '@storyteller-platform/ghost-story' \
+    "npm:@ohos-npm-ports/${support_pkgname}@${version}"
+  manifest_set_dependency dependencies package.json '@node-rs/crc32' "$crc32_version"
+  manifest_set_dependency dependencies package.json '@node-rs/crc32-wasm32-wasi' "$crc32_version"
+
+  # Repackage the pinned ghost-story dependency so it installs on OpenHarmony.
+  # Native backends stay optional and lazily imported: desktop platforms still
+  # install them normally, while OpenHarmony can load the package without the
+  # unavailable onnxruntime-node binaries.
+  rm -rf "$support_dir"
+  cp -R "$ghost_story_source_dir" "$support_dir"
+  cd "$support_dir"
+  patch -p1 <"$port_dir/patches/0001-ghost-story-lazy-native-imports.patch"
+  grep -q 'await import("onnxruntime-node")' dist/emission/ConvCtcOnnx.js
+  grep -q 'await import("@huggingface/transformers")' dist/emission/Wav2Vec2Onnx.js
+  if grep -q '^import .* from "onnxruntime-node"' dist/emission/ConvCtcOnnx.js; then
+    echo 'onnxruntime-node must remain a lazy import' >&2
+    exit 1
+  fi
+  if grep -q '^import .* from "@huggingface/transformers"' dist/emission/Wav2Vec2Onnx.js; then
+    echo '@huggingface/transformers must remain a lazy import' >&2
+    exit 1
+  fi
+  node --check dist/emission/ConvCtcOnnx.js
+  node --check dist/emission/Wav2Vec2Onnx.js
+  node - package.json "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert.ok(Array.isArray(pkg.os), 'ghost-story os must be an array');
+if (!pkg.os.includes('openharmony')) pkg.os.push('openharmony');
+pkg.version = version;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+  manifest_remove_dependency dependencies package.json onnxruntime-node @huggingface/transformers
+  manifest_set_dependency optionalDependencies package.json onnxruntime-node "$onnxruntime_node_version"
+  manifest_set_dependency optionalDependencies package.json @huggingface/transformers "$transformers_version"
+  grep -q '"openharmony"' package.json
+  grep -q "\"onnxruntime-node\": \"${onnxruntime_node_version}\"" package.json
+  grep -q "\"@huggingface/transformers\": \"${transformers_version}\"" package.json
+  node --check dist/index.js
+}
+
+package() {
+  cd "$package_dir"
+  for required in package.json dist/index.js dist/cli/bin.js dist/errorAlign/native.js \
+    dist/errorAlign/errorAlign.js "$native_prebuild" README.md LICENSE.txt; do
+    test -s "$required"
+  done
+  test ! -L "$native_prebuild"
+  test ! -e build
+  test ! -e src
+  test ! -e node_modules
+  node --check dist/index.js
+  node --check dist/cli/bin.js
+  node --check dist/errorAlign/native.js
+  node --check dist/errorAlign/errorAlign.js
+  grep -q 'node-gyp-build' dist/errorAlign/native.js
+  grep -q 'ERROR_ALIGN_NATIVE_BINDING' dist/errorAlign/native.js
+  node - "$package_dir" "$native_prebuild" "$version" "$crc32_version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, prebuild, version, crc32Version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin, './dist/cli/bin.js');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'));
+for (const platform of ['win32', 'darwin', 'linux', 'openharmony']) {
+  assert.ok(pkg.os.includes(platform), `package os must include ${platform}`);
+}
+for (const prebuilt of [
+  'prebuilds/darwin-arm64/@storyteller-platform+align.node',
+  'prebuilds/linux-arm64/@storyteller-platform+align.node',
+  'prebuilds/linux-x64/@storyteller-platform+align.node',
+  'prebuilds/win32-x64/@storyteller-platform+align.node',
+  prebuild,
+]) {
+  const file = path.join(root, prebuilt);
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${prebuilt} must be a regular file`);
+}
+assert.equal(
+  pkg.dependencies['@storyteller-platform/ghost-story'],
+  `npm:@ohos-npm-ports/storyteller-platform-align-ghost-story@${version}`,
+  'ghost-story dependency must alias the repackaged support package',
+);
+assert.equal(pkg.dependencies['@node-rs/crc32'], crc32Version);
+assert.equal(pkg.dependencies['@node-rs/crc32-wasm32-wasi'], crc32Version);
+const addonPath = path.join(root, prebuild);
+const addonStat = fs.lstatSync(addonPath);
+assert.equal(addonStat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = fs.readFileSync(addonPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'prebuild must be 64-bit ELF');
+assert.equal(header[5], 1, 'prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'prebuild must target AArch64');
+const addon = require(addonPath);
+assert.equal(typeof addon.computeLevenshteinDistanceMatrix, 'function');
+assert.equal(typeof addon.computeErrorAlignDistanceMatrix, 'function');
+assert.equal(typeof addon.errorAlignBeamSearch, 'function');
+assert.deepEqual(addon.computeLevenshteinDistanceMatrix('abc', 'axc'), [
+  [0, 1, 2, 3],
+  [1, 0, 1, 2],
+  [2, 1, 1, 2],
+  [3, 2, 2, 1],
+]);
+const tree = [];
+const walk = (directory) => {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    assert.ok(!entry.isSymbolicLink(), `package must not contain symlinks: ${file}`);
+    if (entry.isDirectory()) walk(file);
+    else tree.push(path.relative(root, file).split(path.sep).join('/'));
+  }
+};
+walk(root);
+assert.ok(!tree.some((file) => file.startsWith('src/') || file.startsWith('build/')));
+console.log('main align package manifest, loader wiring, and OpenHarmony addon OK');
+JS
+
+  cd "$support_dir"
+  for required in package.json dist/index.js dist/emission/ConvCtcOnnx.js \
+    dist/emission/Wav2Vec2Onnx.js README.md LICENSE.md; do
+    test -s "$required"
+  done
+  test ! -e node_modules
+  node --check dist/index.js
+  node --check dist/emission/ConvCtcOnnx.js
+  node --check dist/emission/Wav2Vec2Onnx.js
+  node - "$support_dir" "$version" "$onnxruntime_node_version" "$transformers_version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, onnxVersion, transformersVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.ok(pkg.os.includes('openharmony'), 'ghost-story os must include openharmony');
+for (const platform of ['win32', 'darwin', 'linux']) assert.ok(pkg.os.includes(platform));
+assert.equal(pkg.dependencies?.['onnxruntime-node'], undefined);
+assert.equal(pkg.dependencies?.['@huggingface/transformers'], undefined);
+assert.equal(pkg.optionalDependencies?.['onnxruntime-node'], onnxVersion);
+assert.equal(pkg.optionalDependencies?.['@huggingface/transformers'], transformersVersion);
+assert.ok(pkg.optionalDependencies?.['@storyteller-platform/mlx-audio']);
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+const conv = fs.readFileSync(path.join(root, 'dist/emission/ConvCtcOnnx.js'), 'utf8');
+assert.ok(conv.includes('await import("onnxruntime-node")'));
+assert.ok(!/^import .* from "onnxruntime-node"/m.test(conv));
+const wav = fs.readFileSync(path.join(root, 'dist/emission/Wav2Vec2Onnx.js'), 'utf8');
+assert.ok(wav.includes('await import("@huggingface/transformers")'));
+assert.ok(!/^import .* from "@huggingface\/transformers"/m.test(wav));
+const tree = [];
+const walk = (directory) => {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name);
+    assert.ok(!entry.isSymbolicLink(), `support package must not contain symlinks: ${file}`);
+    if (entry.isDirectory()) walk(file);
+    else tree.push(path.relative(root, file).split(path.sep).join('/'));
+  }
+};
+walk(root);
+console.log('ghost-story support package manifest and lazy native imports OK');
+JS
+}

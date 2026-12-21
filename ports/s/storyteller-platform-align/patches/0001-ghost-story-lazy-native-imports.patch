@@ -1,0 +1,33 @@
+--- a/dist/emission/ConvCtcOnnx.js
++++ b/dist/emission/ConvCtcOnnx.js
+@@ -1,7 +1,6 @@
+ import { existsSync } from "node:fs";
+ import { readFile } from "node:fs/promises";
+ import { join } from "node:path";
+-import { InferenceSession, Tensor } from "onnxruntime-node";
+ import { MelFrontend, PRE_EMPHASIS } from "./melFrontend.js";
+ export const CONV_CTC_ONNX_FILE = "model.onnx";
+ export const CONV_CTC_ONNX_FP16_FILE = "model_fp16.onnx";
+@@ -75,6 +74,7 @@
+  * sentencepiece ids, and everything else comes from the package's config.
+  */
+ export async function loadConvCtcOnnxModel(packageDir, tokenizer, device, dtype) {
++    const { InferenceSession, Tensor } = await import("onnxruntime-node");
+     const config = JSON.parse(await readFile(join(packageDir, "config.json"), "utf8"));
+     const vocab = await readVocab(join(packageDir, "vocab.txt"), tokenizer === "characters");
+     const frontend = new MelFrontend({
+--- a/dist/emission/Wav2Vec2Onnx.js
++++ b/dist/emission/Wav2Vec2Onnx.js
+@@ -1,4 +1,3 @@
+-import { Wav2Vec2CTCTokenizer, Wav2Vec2FeatureExtractor, Wav2Vec2ForCTC, log_softmax, } from "@huggingface/transformers";
+ /**
+  * The wav2vec2 pipeline: the transformers.js feature extractor normalises the
+  * raw waveform and the ONNX encoder turns it into per frame logits. Frames
+@@ -6,6 +5,7 @@
+  * and the smallest usable chunk both follow from the model config.
+  */
+ export async function loadWav2Vec2OnnxModel(modelId, modelDir, device, dtype) {
++    const { Wav2Vec2CTCTokenizer, Wav2Vec2FeatureExtractor, Wav2Vec2ForCTC, log_softmax, } = await import("@huggingface/transformers");
+     const model = await Wav2Vec2ForCTC.from_pretrained(modelId, {
+         cache_dir: modelDir,
+         device,
