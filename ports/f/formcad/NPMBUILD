@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+pkgname="formcad"
+upstream="formcad"
+version="0.36.1"
+revision=1
+source="https://registry.npmjs.org/formcad/-/formcad-${version}.tgz"
+sha256="479264f7e17538f9d3b4c1d8347da0aa2909984a7643b256686db1afe3bac769"
+resource "upstream_source" \
+  "https://codeload.github.com/phil65/formcad/tar.gz/refs/tags/v${version}" \
+  "cfb7980bbff18befcc474b3d9185d8c36cc7c2157caf285aae7085c09257cfff"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+slot_source_dir="$NPMBUILD_WORK_DIR/source"
+slot_target_dir="$NPMBUILD_WORK_DIR/target"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The npm tarball keeps its WebAssembly fallback and upstream desktop
+  # optional dependencies; teach its native loader about the OpenHarmony slot.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-target.patch"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+
+  grep -q '"@ohos-npm-ports/formcad-openharmony-arm64"' dist/native-packages.js
+  grep -q 'os: "openharmony"' dist/native-packages.js
+  grep -q '"linux" | "darwin" | "openharmony"' dist/native-packages.d.ts
+
+  node --check dist/native-packages.js
+  node --check dist/solid.js
+  node --check dist/index.js
+  node --check dist/cli.js
+
+  node --input-type=module - "$version" "$slot_package" <<'NODE'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { NATIVE_TARGETS, nativePackageFor } from "./dist/native-packages.js";
+
+const [version, slotPackage] = process.argv.slice(2);
+assert.equal(
+  nativePackageFor("openharmony", "arm64", () => {
+    throw new Error("musl probing must not run for OpenHarmony");
+  }),
+  slotPackage,
+);
+assert.equal(nativePackageFor("linux", "arm64", () => false), "formcad-linux-arm64-gnu");
+assert.equal(nativePackageFor("linux", "arm64", () => true), "formcad-linux-arm64-musl");
+assert.equal(nativePackageFor("darwin", "arm64", () => false), "formcad-darwin-arm64");
+assert.equal(nativePackageFor("win32", "x64", () => false), undefined);
+assert.equal(NATIVE_TARGETS.length, 6);
+
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const upstreamTargets = [
+  "formcad-linux-x64-gnu",
+  "formcad-linux-x64-musl",
+  "formcad-linux-arm64-gnu",
+  "formcad-linux-arm64-musl",
+  "formcad-darwin-arm64",
+];
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const name of upstreamTargets) {
+  assert.equal(pkg.optionalDependencies[name], version, `upstream optional dependency drifted: ${name}`);
+}
+assert.equal(pkg.type, "module");
+assert.equal(pkg.main, "./dist/index.js");
+assert.equal(pkg.types, "./dist/index.d.ts");
+assert.equal(pkg.bin.formcad, "dist/cli.js");
+for (const entry of ["pkg", "dist", "docs/agent", "README.md", "LICENSE", "NOTICE"]) {
+  assert.ok(pkg.files.includes(entry), `published file entry missing: ${entry}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle native addons' >&2
+    exit 1
+  fi
+  test -s pkg/formcad_bg.wasm
+  test -s dist/index.js
+  test -s dist/cli.js
+  test -s dist/native-packages.js
+  test -s LICENSE
+  test -s NOTICE
+
+  grep -q '"@ohos-npm-ports/formcad-openharmony-arm64"' dist/native-packages.js
+  grep -q 'os: "openharmony"' dist/native-packages.js
+  grep -q '"linux" | "darwin" | "openharmony"' dist/native-packages.d.ts
+
+  node --check dist/native-packages.js
+  node --check dist/solid.js
+  node --check dist/index.js
+  node --check dist/cli.js
+
+  node --input-type=module - "$version" "$slot_package" <<'NODE'
+import assert from "node:assert/strict";
+import { statSync, readFileSync } from "node:fs";
+import { NATIVE_TARGETS, nativePackageFor } from "./dist/native-packages.js";
+
+const [version, slotPackage] = process.argv.slice(2);
+assert.equal(nativePackageFor("openharmony", "arm64", () => false), slotPackage);
+assert.equal(NATIVE_TARGETS[0].os, "openharmony");
+assert.equal(NATIVE_TARGETS[0].cpu, "arm64");
+
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+assert.equal(pkg.main, "./dist/index.js");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.bin.formcad, "dist/cli.js");
+assert.equal(pkg.exports["./wasm"], "./pkg/formcad_bg.wasm");
+assert.ok(statSync("pkg/formcad_bg.wasm").size > 0, "WASM kernel is empty");
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_resource "upstream_source" "$slot_source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$slot_source_dir"
+  grep -q "^version = \"${version}\"" Cargo.toml
+  CARGO_TARGET_DIR="$slot_target_dir" cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$slot_target_dir/release/libformcad.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$slot_target_dir/release/libformcad.so" "$slot_package_dir/formcad.node"
+  chmod 0644 "$slot_package_dir/formcad.node"
+  llvm-strip --strip-all "$slot_package_dir/formcad.node"
+  cp "$slot_source_dir/LICENSE" "$slot_source_dir/NOTICE" "$slot_package_dir/"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "formcad.node",
+  "files": [
+    "formcad.node",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}
+EOF
+
+  test -s "$slot_package_dir/formcad.node"
+  test -s "$slot_package_dir/LICENSE"
+  test -s "$slot_package_dir/NOTICE"
+  test -s "$slot_package_dir/package.json"
+
+  node - "$slot_package_dir" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [dir, version] = process.argv.slice(2);
+const binary = path.join(dir, "formcad.node");
+const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, "Apache-2.0");
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.equal(pkg.main, "formcad.node");
+assert.deepEqual(pkg.files, ["formcad.node", "LICENSE", "NOTICE"]);
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony addon must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony addon is empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony addon must not be executable");
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, "r");
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, "OpenHarmony addon must be a 64-bit ELF");
+assert.equal(header[5], 1, "OpenHarmony addon must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "OpenHarmony addon must target AArch64");
+
+const addon = require(binary);
+for (const name of ["invoke", "tessellate", "exportStlBinary", "free", "liveSolidCount", "version"]) {
+  assert.equal(typeof addon[name], "function", `native addon is missing export ${name}`);
+}
+assert.equal(addon.version(), version);
+const before = addon.liveSolidCount();
+const { handle } = JSON.parse(
+  addon.invoke(JSON.stringify({ op: "makeBox", ox: 0, oy: 0, oz: 0, dx: 10, dy: 20, dz: 30 })),
+);
+assert.ok(Number.isInteger(handle) && handle > 0, "native addon did not create a box handle");
+const measurement = JSON.parse(JSON.parse(addon.invoke(JSON.stringify({ op: "measureJson", handle }))).value);
+assert.equal(measurement.volume, 6000);
+assert.equal(measurement.isManifold, true);
+addon.free(handle);
+assert.equal(addon.liveSolidCount(), before, "native addon leaked a solid handle");
+NODE
+}

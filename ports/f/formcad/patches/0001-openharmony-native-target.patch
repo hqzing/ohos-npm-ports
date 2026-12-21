@@ -1,0 +1,19 @@
+--- a/dist/native-packages.js
++++ b/dist/native-packages.js
+@@ -1,4 +1,5 @@
+ export const NATIVE_TARGETS = [
++    { name: "@ohos-npm-ports/formcad-openharmony-arm64", os: "openharmony", cpu: "arm64" },
+     { name: "formcad-linux-x64-gnu", os: "linux", cpu: "x64", libc: "glibc" },
+     { name: "formcad-linux-x64-musl", os: "linux", cpu: "x64", libc: "musl" },
+     { name: "formcad-linux-arm64-gnu", os: "linux", cpu: "arm64", libc: "glibc" },
+--- a/dist/native-packages.d.ts
++++ b/dist/native-packages.d.ts
+@@ -8,7 +8,7 @@
+     /** npm package name. */
+     name: string;
+     /** `process.platform`. */
+-    os: "linux" | "darwin";
++    os: "linux" | "darwin" | "openharmony";
+     /** `process.arch`. */
+     cpu: "x64" | "arm64";
+     /** Linux only: the C library the addon links against. */
