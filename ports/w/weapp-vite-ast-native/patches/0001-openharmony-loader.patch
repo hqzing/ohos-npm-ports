@@ -1,0 +1,13 @@
+--- a/index.js
++++ b/index.js
+@@ -16,7 +16,9 @@
+   throw new Error(`Unsupported @weapp-vite/ast-native platform: linux:${process.arch}:musl-or-unknown-libc`)
+ }
+
+-const target = targetByRuntime[`${process.platform}:${process.arch}`]
++const target = process.platform === 'openharmony' && process.arch === 'arm64'
++  ? { id: 'openharmony-arm64', packageName: './weapp_vite_ast_native.openharmony-arm64.node' }
++  : targetByRuntime[`${process.platform}:${process.arch}`]
+
+ if (!target) {
+   throw new Error(`Unsupported @weapp-vite/ast-native platform: ${process.platform}:${process.arch}`)
