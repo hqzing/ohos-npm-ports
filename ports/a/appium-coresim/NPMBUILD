@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+pkgname="appium-coresim"
+upstream="@appium/coresim"
+version="2.2.1"
+revision=1
+source="https://registry.npmjs.org/@appium/coresim/-/coresim-2.2.1.tgz"
+sha256="373a6d41dba5f09e0bf2ca256996947a4b25ee7701253a6d5c328d3c2003472b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # CoreSimulator.framework is an Apple macOS-only Objective-C framework with no
+  # OpenHarmony implementation. This port keeps the complete JavaScript and type
+  # API surface and adds an explicit typed platform error, while removing the
+  # macOS-only install script so npm never builds or downloads a native addon on
+  # OpenHarmony.
+  patch -p1 <"$port_dir/patches/0001-openharmony-platform-guard.patch"
+  grep -q "process.platform === 'openharmony'" lib/src/native-simctl.js
+  grep -q "process.platform === 'openharmony'" src/native-simctl.ts
+  grep -q "unavailable on OpenHarmony" lib/src/native-simctl.js
+  grep -q "unavailable on OpenHarmony" src/native-simctl.ts
+
+  # The upstream install script and binding.gyp only build the macOS
+  # Objective-C addon. Drop both from the published layout and disable
+  # implicit node-gyp rebuilds.
+  rm -rf scripts
+  rm -f binding.gyp
+  manifest_set_files package.json \
+    'src' 'lib/src' 'prebuilds' \
+    'package.json' 'README.md' 'CHANGELOG.md' 'LICENSE'
+  manifest_clear_scripts package.json
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+for (const dependency of ['@appium/support', 'asyncbox', 'lru-cache', 'node-addon-api', 'node-gyp-build']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing upstream runtime dependency ${dependency}`);
+}
+for (const entry of ['src', 'lib/src', 'prebuilds', 'README.md', 'CHANGELOG.md', 'LICENSE']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(!pkg.files.some((entry) => entry.includes('scripts/install.mjs')));
+assert.equal(fs.existsSync('binding.gyp'), false);
+NODE
+
+  test ! -e scripts
+  test ! -e binding.gyp
+  for file in $(find lib/src -type f -name '*.js' | sort); do
+    node --check "$file"
+  done
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e scripts
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -f lib/src/native-simctl.js
+  test -f src/native-simctl.ts
+  grep -q "process.platform === 'openharmony'" lib/src/native-simctl.js
+  grep -q "process.platform === 'openharmony'" src/native-simctl.ts
+  grep -q "unavailable on OpenHarmony" lib/src/native-simctl.js
+  grep -q "unavailable on OpenHarmony" src/native-simctl.ts
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for file in $(find lib/src -type f -name '*.js' | sort); do
+    node --check "$file"
+  done
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'lib/src/index.js');
+assert.equal(pkg.types, 'lib/src/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(fs.existsSync('scripts/install.mjs'), false);
+for (const entry of ['src', 'lib/src', 'prebuilds', 'README.md', 'CHANGELOG.md', 'LICENSE']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(!pkg.files.some((entry) => entry.includes('scripts/install.mjs')));
+assert.equal(fs.existsSync('binding.gyp'), false);
+for (const dependency of ['@appium/support', 'asyncbox', 'lru-cache', 'node-addon-api', 'node-gyp-build']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing upstream runtime dependency ${dependency}`);
+}
+const prebuild = fs.lstatSync('prebuilds/darwin-arm64/@appium+coresim.node');
+assert.ok(prebuild.isFile() && !prebuild.isSymbolicLink() && prebuild.size > 0);
+NODE
+}

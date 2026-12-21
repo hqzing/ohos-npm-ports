@@ -1,0 +1,47 @@
+--- a/src/native-simctl.ts
++++ b/src/native-simctl.ts
+@@ -321,3 +321,4 @@
+ // simulator, etc.) requires macOS, where CoreSimulator.framework exists. `npm install` never
+-// attempts to build the addon on other platforms either (see scripts/install.mjs). Any macOS arch
++// attempts to build the addon on other platforms either (this port also removes the upstream
++// macOS-only install script). Any macOS arch
+ // works — node-gyp-build falls back to compiling from source on an arch with no matching
+@@ -327,2 +328,10 @@
+ const loadNative = util.memoize(function loadNative(): NativeCoreSimModule {
++  if (process.platform === 'openharmony') {
++    throw new NativeSimUnavailableError(
++      `${PACKAGE_NAME} requires macOS and Apple CoreSimulator.framework, which is unavailable on OpenHarmony`,
++      'platform',
++      process.platform,
++      'n/a',
++    );
++  }
+   if (process.platform !== 'darwin') {
+--- a/lib/src/native-simctl.js
++++ b/lib/src/native-simctl.js
+@@ -216,3 +216,4 @@
+ // simulator, etc.) requires macOS, where CoreSimulator.framework exists. `npm install` never
+-// attempts to build the addon on other platforms either (see scripts/install.mjs). Any macOS arch
++// attempts to build the addon on other platforms either (this port also removes the upstream
++// macOS-only install script). Any macOS arch
+ // works — node-gyp-build falls back to compiling from source on an arch with no matching
+@@ -222,2 +223,5 @@
+ const loadNative = util.memoize(function loadNative() {
++    if (process.platform === 'openharmony') {
++        throw new NativeSimUnavailableError(`${PACKAGE_NAME} requires macOS and Apple CoreSimulator.framework, which is unavailable on OpenHarmony`, 'platform', process.platform, 'n/a');
++    }
+     if (process.platform !== 'darwin') {
+--- a/src/errors.ts
++++ b/src/errors.ts
+@@ -18,3 +18,3 @@
+    * @param message — human-readable description
+-   * @param kind — `'class'` | `'selector'` | `'framework'`
++   * @param kind — `'class'` | `'selector'` | `'framework'` | `'platform'`
+    * @param missing — the missing class/selector/framework name
+--- a/lib/src/errors.d.ts
++++ b/lib/src/errors.d.ts
+@@ -16,3 +16,3 @@
+      * @param message — human-readable description
+-     * @param kind — `'class'` | `'selector'` | `'framework'`
++     * @param kind — `'class'` | `'selector'` | `'framework'` | `'platform'`
+      * @param missing — the missing class/selector/framework name

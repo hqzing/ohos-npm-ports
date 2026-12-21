@@ -1,0 +1,3 @@
+# appium-coresim
+
+`@appium/coresim` binds to Apple's macOS-only `CoreSimulator.framework` and has no OpenHarmony native backend. This port keeps the complete upstream JavaScript API, type declarations, error hierarchy, and verified macOS prebuild while removing the macOS-only install-time build script; calling any simulator operation on OpenHarmony rejects with a typed `NativeSimUnavailableError` (`kind: "platform"`) before any native addon or `xcode-select` is touched. Pure JavaScript helpers such as display validation and resolution, error wrapping, stream queues, and the BulletinBoard store remain usable and are covered by the installed-package functional test on OpenHarmony. Code signing and sandbox behavior still require separate verification on a HarmonyOS device.
