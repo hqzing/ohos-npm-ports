@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+pkgname="boxide-remote-fs"
+upstream="@boxide/remote-fs"
+version="0.1.11"
+revision=1
+source="https://registry.npmjs.org/@boxide/remote-fs/-/remote-fs-0.1.11.tgz"
+sha256="4acccbe4ac72a87f762d578ec7bcc7efdc1e120bab4b8410301a87f8f3e2adf2"
+dist_tag="latest"
+resource "upstream" \
+  "https://codeload.github.com/boxide/boxide/tar.gz/refs/tags/v${version}" \
+  "bb02bd52bc361a62f1267c521f89bec6ed0e7cdd789453f495f28aad91648fd4"
+
+packages=("build/${pkgname}-${version}")
+native_binding="dist/remote-fs.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/source"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/source"
+
+  cd "$package_dir"
+  # The generated napi-rs loader already routes openharmony/arm64 to a sibling
+  # remote-fs.openharmony-arm64.node artifact, falling back to an optional
+  # package. Keep that premise checked while upstream has no OHOS prebuild.
+  grep -q "process.platform === 'openharmony'" dist/binding.cjs
+  grep -q "remote-fs.openharmony-arm64.node" dist/binding.cjs
+
+  cd "$source_dir"
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/target"
+  cargo build --release -p boxide-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libboxide_napi.so"
+
+  cp "$CARGO_TARGET_DIR/release/libboxide_napi.so" "$package_dir/$native_binding"
+  llvm-strip --strip-all "$package_dir/$native_binding"
+  chmod 0644 "$package_dir/$native_binding"
+
+  cd "$package_dir"
+  # Upstream excludes dist/*.node from the tarball; explicitly publish only the
+  # OpenHarmony binding that the loader resolves locally.
+  manifest_add_files package.json "$native_binding"
+  grep -qF "\"$native_binding\"" package.json
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  node --check dist/binding.cjs
+  node --check dist/index.mjs
+
+  node - "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, openSync, readSync, closeSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+
+const nativeBinding = process.argv[2];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.mjs');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes(nativeBinding), 'manifest must publish the OpenHarmony binding');
+for (const dependency of [
+  '@boxide/protocol-rbep',
+  '@bufbuild/protobuf',
+  '@moeru/std',
+  'es-toolkit',
+  'std-env',
+]) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency: ${dependency}`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@boxide/remote-fs-')) {
+    assert.equal(range, pkg.version, `${name} must track the upstream version`);
+  }
+}
+const packed = JSON.parse(
+  execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }),
+)[0];
+const paths = packed.files.map((entry) => entry.path);
+for (const required of [
+  'dist/binding.cjs',
+  'dist/index.mjs',
+  'dist/index.d.mts',
+  nativeBinding,
+  'package.json',
+]) {
+  assert.ok(paths.includes(required), `published tarball is missing ${required}`);
+}
+const header = Buffer.alloc(20);
+const fd = openSync(nativeBinding, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding is not ELF');
+assert.equal(header[5], 1, 'binding is not 64-bit ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding is not AArch64 ELF');
+NODE
+
+  node - "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const { realpathSync } = require('node:fs');
+const path = require('node:path');
+
+const [nativeBinding] = process.argv.slice(2);
+const addon = require('./dist/binding.cjs');
+assert.equal(addon.__napiBindingTarget, 'native');
+for (const name of ['NativeHostFs', 'fsCapabilities', 'isPathCaseSensitive', 'resolveRoot']) {
+  assert.ok(addon[name], `missing native export ${name}`);
+}
+const root = process.cwd();
+const canonicalRoot = realpathSync(root);
+const capabilities = addon.fsCapabilities(root);
+assert.equal(typeof capabilities.caseSensitive, 'boolean');
+assert.ok(Array.isArray(capabilities.rbepCapabilities));
+assert.ok(capabilities.rbepCapabilities.length > 0);
+assert.ok(capabilities.rbepCapabilities.every((entry) => entry.startsWith('fs.')));
+assert.equal(typeof addon.isPathCaseSensitive(root), 'boolean');
+assert.equal(addon.resolveRoot([root], root), canonicalRoot);
+const host = addon.NativeHostFs.open(root, { lockMode: 'local', readOnly: true });
+assert.equal(host.isReadOnly(), true);
+assert.equal(realpathSync(host.root()), canonicalRoot);
+assert.ok(Buffer.isBuffer(host.mountedReply('local')));
+assert.ok(host.capabilities().rbepCapabilities.length > 0);
+host.stopWatch();
+const loaded = process.report?.getReport?.().sharedObjects ?? [];
+assert.ok(
+  loaded.some((file) => path.basename(file) === path.basename(nativeBinding)),
+  'packaged OpenHarmony binding was not loaded',
+);
+NODE
+}
