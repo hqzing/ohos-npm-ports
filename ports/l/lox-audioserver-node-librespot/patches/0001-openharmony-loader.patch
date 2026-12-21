@@ -1,0 +1,12 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -46,6 +46,9 @@
+     if (platform === 'win32') {
+         return `win32-${arch}-msvc`;
+     }
++    if (platform === 'openharmony') {
++        return `openharmony-${arch}`;
++    }
+     throw new Error(`Unsupported platform ${platform}-${arch}`);
+ }
+ function resolveNativeBinding() {

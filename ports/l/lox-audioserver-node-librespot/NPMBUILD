@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+pkgname="lox-audioserver-node-librespot"
+upstream="@lox-audioserver/node-librespot"
+version="0.5.1"
+revision=1
+source="https://registry.npmjs.org/@lox-audioserver/node-librespot/-/node-librespot-0.5.1.tgz"
+sha256="73039a9fb5853c4cdfc784967e733ad4d484bd8938516b27adef149400c5b476"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+native_dir="prebuilds/openharmony-arm64"
+native_binary="$native_dir/librespot_addon.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The npm tarball contains Rust N-API sources and desktop prebuilds only.
+  # Build the addon with the container's aarch64-unknown-linux-ohos Rust host
+  # and publish it at the loader's OpenHarmony prebuild path.
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "platform === 'openharmony'" dist/index.js
+  grep -qF 'return `openharmony-${arch}`;' dist/index.js
+
+  export CARGO_TARGET_DIR="$work_dir/target"
+  cargo build --release --locked -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liblibrespot_addon.so"
+
+  mkdir -p "$native_dir"
+  cp "$CARGO_TARGET_DIR/release/liblibrespot_addon.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  grep -qF "\"$native_binary\"" package.json
+
+  node --check dist/index.js
+  node --check scripts/postinstall.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const binary = path.join(root, 'prebuilds/openharmony-arm64/librespot_addon.node');
+const contents = fs.readFileSync(binary);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding is not ELF');
+assert.equal(header[4], 2, 'binding is not 64-bit');
+assert.equal(header[5], 1, 'binding is not little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding is not AArch64');
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'binding is not linked for OpenHarmony');
+const api = require(root);
+assert.equal(typeof api.createSession, 'function');
+assert.equal(typeof api.native.setLogLevel, 'function');
+api.setLogLevel('debug');
+api.setLogLevel('info');
+assert.throws(() => api.setLogLevel('bogus'), /invalid log level/);
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(loaded.includes(binary), `loader selected ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check dist/index.js
+  node --check scripts/postinstall.js
+  node scripts/postinstall.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const binary = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.version, version);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'OpenHarmony prebuild missing from files');
+assert.ok(pkg.files.includes('prebuilds/**/*'), 'desktop prebuilds must remain published');
+assert.equal(pkg.scripts.postinstall, 'node scripts/postinstall.js');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const contents = fs.readFileSync(binary);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'OpenHarmony binding must be linked for OpenHarmony');
+const loader = fs.readFileSync('dist/index.js', 'utf8');
+assert.ok(loader.includes("platform === 'openharmony'"));
+assert.ok(loader.includes('return `openharmony-${arch}`;'));
+assert.ok(loader.includes("platform === 'linux'"));
+assert.ok(loader.includes("platform === 'darwin'"));
+assert.ok(loader.includes("platform === 'win32'"));
+NODE
+}
