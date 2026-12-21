@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+pkgname="mermanjs-node"
+upstream="@mermanjs/node"
+version="0.13.1"
+revision=1
+source="https://registry.npmjs.org/@mermanjs/node/-/node-${version}.tgz"
+sha256="b16969e09194c9e11ad99d9ead2de9f38d3ef25347fd8d8f264a3aeb3425d1cb"
+resource "upstream" \
+  "https://codeload.github.com/Latias94/merman/tar.gz/refs/tags/v${version}" \
+  "1d757307a6e99aa4dd66110def278406dfd79c16c06fdfe36d0c2e440b664ec7"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/source"
+target_dir="$NPMBUILD_WORK_DIR/target"
+slot_output_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+native_binary="merman.node"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-2}"
+
+  cd "$source_dir"
+  # The N-API addon is built from the matching upstream source tag on the
+  # container's aarch64-unknown-linux-ohos Rust host, never from desktop
+  # prebuilt binaries. Select the same transport and capability set as the
+  # published platform packages.
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p merman-node-candidate \
+    --no-default-features \
+    --features all-diagrams,draw-list,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,math,parity-svg,rough-svg,svg,transport-napi \
+    -j "$jobs"
+  test -s "$target_dir/release/libmerman_node.so"
+
+  install -m 0644 "$target_dir/release/libmerman_node.so" "$main_build_dir/$native_binary"
+  llvm-strip --strip-all "$main_build_dir/$native_binary"
+  chmod 0644 "$main_build_dir/$native_binary"
+  test -s "$main_build_dir/$native_binary"
+
+  node - "$main_build_dir/$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [addonPath, version] = process.argv.slice(2);
+const bytes = fs.readFileSync(addonPath);
+assert.ok(bytes.length > 0, "native addon is empty");
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "addon is not ELF");
+assert.equal(bytes[4], 2, "addon is not 64-bit ELF");
+assert.equal(bytes[5], 1, "addon is not little-endian ELF");
+assert.equal(bytes.readUInt16LE(18), 183, "addon is not AArch64 ELF");
+assert.ok(bytes.includes(Buffer.from("napi_register_module_v1")), "N-API registration symbol is missing");
+const addon = require(addonPath);
+assert.equal(typeof addon.NativeEngine, "function");
+assert.equal(typeof addon.transportIdentityJson, "function");
+const identity = JSON.parse(addon.transportIdentityJson());
+assert.equal(identity.package_version, version);
+assert.equal(identity.transport_kind, "napi");
+const engine = new addon.NativeEngine(JSON.stringify({
+  version: 4,
+  runtime_policy: "deterministic",
+  resources: { profile: "interactive" },
+}));
+try {
+  const catalog = JSON.parse(engine.runtimeCatalogJson());
+  assert.equal(catalog.package_version, version);
+  assert.equal(catalog.transport_api_version, 3);
+  for (const capability of [
+    "svg",
+    "draw-list",
+    "layout-cytoscape",
+    "layout-dagre",
+    "layout-elk",
+    "layout-shoal",
+    "math",
+    "parity-svg",
+    "rough-svg",
+  ]) {
+    assert.ok(catalog.capabilities.capability_ids.includes(capability), `missing capability ${capability}`);
+  }
+  const response = JSON.parse(engine.executeSync(JSON.stringify({
+    operation_id: "svg",
+    source: "flowchart TD\nA[Start] --> B[OpenHarmony]",
+    uri: null,
+  })));
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.equal(response.result.operation_id, "svg");
+  assert.match(response.result.data, /<svg\b/);
+  assert.match(response.result.data, /<\/svg>/);
+} finally {
+  engine.dispose();
+}
+NODE
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -Fq '"openharmony-arm64": "@ohos-npm-ports/mermanjs-node-openharmony-arm64"' dist/native-loader.mjs
+  grep -Fq 'platform === "openharmony" && arch === "arm64"' dist/native-loader.mjs
+  grep -Fq '.replace(/-\d+$/, "")' dist/native-loader.mjs
+  node --check dist/native-loader.mjs
+  node --check dist/index.mjs
+}
+
+package() {
+  cd "$package_dir"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -Fq "\"${slot_package}\": \"${version}\"" package.json
+  node --check dist/native-loader.mjs
+  node --check dist/index.mjs
+  if find . -name '*.node' -print | grep -q .; then
+    echo "native binding must live in the OpenHarmony platform slot package" >&2
+    exit 1
+  fi
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, "module");
+assert.equal(pkg.main, "./dist/index.mjs");
+assert.ok(pkg.files.includes("dist"), "compiled loader distribution must be published");
+for (const name of [
+  "LICENSE-APACHE",
+  "LICENSE-MIT",
+  "README.md",
+  "THIRD_PARTY_NOTICES.md",
+  "THIRD_PARTY_LICENSES",
+  "CHANGELOG.md",
+]) {
+  assert.ok(pkg.files.includes(name), `missing published file ${name}`);
+}
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const platform of [
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-arm64-gnu",
+  "linux-arm64-musl",
+  "linux-x64-gnu",
+  "linux-x64-musl",
+  "win32-x64-msvc",
+]) {
+  const name = `@mermanjs/node-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `missing or drifted optional dependency ${name}`);
+}
+const loader = fs.readFileSync("dist/native-loader.mjs", "utf8");
+assert.ok(loader.includes('"openharmony-arm64": "@ohos-npm-ports/mermanjs-node-openharmony-arm64"'));
+assert.ok(loader.includes('platform === "openharmony" && arch === "arm64"'));
+assert.ok(loader.includes("loaderPackageVersion"));
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  local main_package_dir="$main_build_dir/${pkgname}-${version}"
+  test -s "$main_build_dir/$native_binary"
+  test -d "$main_package_dir"
+
+  rm -rf "$slot_output_dir"
+  mkdir -p "$slot_output_dir"
+  install -m 0644 "$main_build_dir/$native_binary" "$slot_output_dir/$native_binary"
+  cp "$main_package_dir/LICENSE-APACHE" "$main_package_dir/LICENSE-MIT" \
+    "$main_package_dir/THIRD_PARTY_NOTICES.md" "$slot_output_dir/"
+  cp -R "$main_package_dir/THIRD_PARTY_LICENSES" "$slot_output_dir/THIRD_PARTY_LICENSES"
+
+  cat >"$slot_output_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT OR Apache-2.0",
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "THIRD_PARTY_LICENSES",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
+JSON
+}
+
+slot_openharmony_arm64_package() {
+  test -d "$slot_output_dir"
+  test -s "$slot_output_dir/$native_binary"
+  test ! -L "$slot_output_dir/$native_binary"
+  test ! -x "$slot_output_dir/$native_binary"
+  test -s "$slot_output_dir/THIRD_PARTY_NOTICES.md"
+  test -d "$slot_output_dir/THIRD_PARTY_LICENSES"
+
+  node - "$slot_output_dir" "$version" "$native_binary" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.equal(pkg.main, binary);
+assert.ok(pkg.files.includes(binary));
+for (const file of [
+  "LICENSE-APACHE",
+  "LICENSE-MIT",
+  "THIRD_PARTY_LICENSES",
+  "THIRD_PARTY_NOTICES.md",
+]) {
+  assert.ok(pkg.files.includes(file), `missing published file ${file}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "native binding must be a regular file");
+assert.equal(stat.mode & 0o111, 0, "native binding must not be executable");
+const bytes = fs.readFileSync(binaryPath);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(bytes[4], 2);
+assert.equal(bytes[5], 1);
+assert.equal(bytes.readUInt16LE(18), 183);
+assert.ok(bytes.includes(Buffer.from("napi_register_module_v1")), "N-API registration symbol is missing");
+const binding = require(binaryPath);
+assert.equal(typeof binding.NativeEngine, "function");
+assert.equal(typeof binding.transportIdentityJson, "function");
+const identity = JSON.parse(binding.transportIdentityJson());
+assert.equal(identity.package_version, version);
+assert.equal(identity.transport_kind, "napi");
+const engine = new binding.NativeEngine(JSON.stringify({
+  version: 4,
+  runtime_policy: "deterministic",
+  resources: { profile: "interactive" },
+}));
+try {
+  const response = JSON.parse(engine.executeSync(JSON.stringify({
+    operation_id: "svg",
+    source: "flowchart TD\nA[Start] --> B[OpenHarmony]",
+    uri: null,
+  })));
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+  assert.match(response.result.data, /<svg\b/);
+} finally {
+  engine.dispose();
+}
+NODE
+}

@@ -1,0 +1,17 @@
+--- a/dist/native-loader.mjs
++++ b/dist/native-loader.mjs
+@@ -22,2 +22,3 @@
+   "linux-x64-musl": "@mermanjs/node-linux-x64-musl",
++  "openharmony-arm64": "@ohos-npm-ports/mermanjs-node-openharmony-arm64",
+   "win32-x64-msvc": "@mermanjs/node-win32-x64-msvc",
+@@ -31,3 +32,5 @@
+ const loaderPackageManifest = requireFromPackage("../package.json");
+-const loaderPackageVersion = loaderPackageManifest?.version;
++// The OpenHarmony port publishes the loader with an npm revision suffix while
++// native artifacts keep the bare upstream package version they were built from.
++const loaderPackageVersion = loaderPackageManifest?.version?.replace(/-\d+$/, "");
+ const loaderLocalLayout = nodePackageLocalLayout(loaderPackageManifest);
+@@ -97,2 +100,3 @@
+   if (platform === "win32" && arch === "x64") return "win32-x64-msvc";
++  if (platform === "openharmony" && arch === "arm64") return "openharmony-arm64";
+   if (platform === "linux" && (arch === "arm64" || arch === "x64")) {
