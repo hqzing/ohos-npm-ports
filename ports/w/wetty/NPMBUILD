@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+pkgname="wetty"
+upstream="wetty"
+version="5.1.0"
+revision=1
+source="https://registry.npmjs.org/wetty/-/wetty-5.1.0.tgz"
+sha256="61f5490b09d10086921fa7d3d5a548aa9e9b4475bb39dd249bc347dece16dc98"
+resource "upstream_source" \
+  "https://codeload.github.com/butlerx/wetty/tar.gz/refs/tags/v${version}" \
+  "30130c07b38c4184e6f11bd9e5c33803b9ac9f3473a1ce8873fad7972e9675b7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="build/wetty_server.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patch >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  # The npm tarball ships the compiled client and CLI but no OpenHarmony
+  # addon. Build the Rust server from the matching verified upstream tag.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export CARGO_NET_RETRY=5
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  cargo build --locked --release --features node -p wetty-server -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libwetty_server.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  mkdir -p build
+  cp "$cargo_target_dir/release/libwetty_server.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_set_files package.json "build/" "conf/" "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node - package.json "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+delete pkg.publishConfig;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin, './build/main.js');
+assert.equal(pkg.exports, './build/server.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('build/wetty_server.openharmony-arm64.node'), 'bundled OpenHarmony addon must be published');
+assert.ok(pkg.files.includes('build/') && pkg.files.includes('conf/'), 'upstream client and configuration must stay published');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed');
+assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
+assert.equal(pkg.license, 'MIT', 'upstream license must be preserved');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@wettyoss/wetty-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+NODE
+  grep -q "process.platform === 'openharmony'" build/server/native/addon.js
+  grep -qF "wetty_server.openharmony-arm64.node" build/server/native/addon.js
+  grep -qF '"build/wetty_server.openharmony-arm64.node"' package.json
+  node --check build/server/native/addon.js
+  node --check build/server.js
+  node --check build/main.js
+
+  node --input-type=module - "$package_dir" "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+
+const [root, relative] = process.argv.slice(2);
+const binary = resolve(root, relative);
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+assert.ok(readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'addon must expose the N-API entry point');
+const addon = createRequire(import.meta.url)(binary);
+assert.equal(typeof addon.start, 'function');
+assert.equal(typeof addon.ServerHandle, 'function');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test -f build/server/native/addon.js
+  test -f build/main.js
+  test -f build/server.js
+  test -f conf/config.json5
+  grep -q "process.platform === 'openharmony'" build/server/native/addon.js
+  grep -qF "wetty_server.openharmony-arm64.node" build/server/native/addon.js
+  node --check build/server/native/addon.js
+  node --check build/server.js
+  node --check build/main.js
+
+  node --input-type=module - "$package_dir" "$version" "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { openSync, readFileSync, readSync, closeSync, lstatSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+
+const [root, version, relative] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin, './build/main.js');
+assert.equal(pkg.exports, './build/server.js');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.equal(pkg.publishConfig, undefined, 'publishConfig must be removed');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(relative), 'published files must include the OpenHarmony addon');
+assert.ok(pkg.files.includes('build/') && pkg.files.includes('conf/'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 10, 'desktop platform optional packages must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@wettyoss/wetty-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+
+const binaryPath = join(root, relative);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony addon must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(binaryPath, 'r');
+try {
+  assert.equal(readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const addon = createRequire(import.meta.url)(binaryPath);
+assert.equal(typeof addon.start, 'function');
+assert.equal(typeof addon.ServerHandle, 'function');
+const port = await new Promise((resolve, reject) => {
+  const probe = createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const port = probe.address().port;
+    probe.close((error) => (error ? reject(error) : resolve(port)));
+  });
+});
+const handle = await addon.start({
+  ssh: {
+    user: '',
+    host: 'localhost',
+    auth: 'password',
+    port: 22,
+    knownHosts: '/dev/null',
+    allowRemoteHosts: false,
+    allowRemoteCommand: false,
+    pass: undefined,
+    key: undefined,
+    config: undefined,
+  },
+  server: {
+    base: '/',
+    port,
+    host: '127.0.0.1',
+    socket: undefined,
+    title: 'WeTTY OpenHarmony Port',
+    allowIframe: false,
+    frameAncestors: [],
+    pingInterval: 1000,
+    pingTimeout: 3000,
+    transport: 'auto',
+    allowedOrigins: [`http://127.0.0.1:${port}`],
+    allowMissingOrigin: false,
+  },
+  command: 'sh',
+  forceSsh: false,
+  ssl: undefined,
+  logLevel: 'error',
+  buildDir: join(root, 'build'),
+  development: false,
+});
+try {
+  const base = `http://127.0.0.1:${port}`;
+  const page = await fetch(`${base}/`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.ok(html.includes('<title>WeTTY OpenHarmony Port</title>'));
+  assert.ok(html.includes('/client/wetty.js'));
+  assert.equal(page.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const asset = await fetch(`${base}/client/wetty.js`);
+  assert.equal(asset.status, 200);
+  assert.ok((await asset.text()).length > 1000);
+  const sw = await fetch(`${base}/sw.js`);
+  assert.equal(sw.status, 200);
+  const metrics = await fetch(`${base}/metrics`);
+  assert.equal(metrics.status, 200);
+  assert.match(metrics.headers.get('content-type') ?? '', /^text\/plain/);
+  const missing = await fetch(`${base}/nothing-here`);
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'not-found');
+  const shared = (process.report?.getReport?.().sharedObjects ?? []).map((file) => file.replaceAll('\\', '/'));
+  assert.ok(
+    shared.some((file) => file.endsWith('/build/wetty_server.openharmony-arm64.node')),
+    `process did not load the bundled OpenHarmony addon: ${shared.join(', ')}`,
+  );
+} finally {
+  handle.close();
+  await handle.wait();
+}
+JS
+}

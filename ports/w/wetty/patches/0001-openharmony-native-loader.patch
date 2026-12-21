@@ -1,0 +1,18 @@
+diff -ruN a/build/server/native/addon.js b/build/server/native/addon.js
+--- a/build/server/native/addon.js
++++ b/build/server/native/addon.js
+@@ -19,6 +19,14 @@
+     if (addon !== undefined)
+         return addon;
+     const require = createRequire(import.meta.url);
++    if (process.platform === 'openharmony') {
++        const bundled = resolve(buildDir, 'wetty_server.openharmony-arm64.node');
++        if (!existsSync(bundled)) {
++            throw new Error(`WeTTY OpenHarmony port is missing its bundled server at ${bundled}`);
++        }
++        addon = require(bundled);
++        return addon;
++    }
+     const local = resolve(buildDir, 'wetty_server.node');
+     if (existsSync(local)) {
+         addon = require(local);
