@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+pkgname="stll-regex-set"
+upstream="@stll/regex-set"
+version="1.1.3"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/@stll/regex-set/-/regex-set-${version}.tgz"
+sha256="18df87eef56388cdc6933bdf1ad9bb3c64fbd74240d3bf45ea8e9b165263c715"
+resource "upstream" \
+  "https://codeload.github.com/stella/regex-set/tar.gz/refs/tags/v${version}" \
+  "236c6abee877b9d0d5aa64f113328ca3b03ab2980cbdbdedddfe3ac1585f09a8"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+root_dir="$NPMBUILD_WORK_DIR"
+package_dir="$root_dir/${pkgname}-${version}"
+source_dir="$root_dir/upstream-${version}"
+
+prepare() {
+  # The npm tarball carries the published ESM wrapper and generated N-API loader;
+  # the GitHub tag provides the Rust sources for the OpenHarmony binding.
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local rust_host
+  rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+  if [ "$rust_host" != "aarch64-unknown-linux-ohos" ]; then
+    echo "Expected an aarch64-unknown-linux-ohos Rust host, got: ${rust_host}" >&2
+    exit 1
+  fi
+
+  cd "$source_dir"
+  cargo build --locked --release
+  test -s target/release/libstella_regex_set.so
+
+  cd "$package_dir"
+  # Upstream's generated loader already has an openharmony/arm64 branch that
+  # tries the package-local binding before the unpublished @stll platform package.
+  grep -q "process.platform === 'openharmony'" index.cjs
+  grep -q "require('./regex-set.openharmony-arm64.node')" index.cjs
+  grep -q "process.arch === 'arm64'" index.cjs
+
+  cp "$source_dir/target/release/libstella_regex_set.so" regex-set.openharmony-arm64.node
+  llvm-strip --strip-all regex-set.openharmony-arm64.node
+  chmod 0644 regex-set.openharmony-arm64.node
+  test -s regex-set.openharmony-arm64.node
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json 'regex-set.openharmony-arm64.node'
+  # Upstream scripts invoke Bun and @napi-rs/cli tooling that consumers do not run.
+  manifest_clear_scripts package.json
+  # Bun has no OpenHarmony release; drop the packageManager pin from the manifest.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+
+  test -s regex-set.openharmony-arm64.node
+  node --check index.cjs
+  node --check dist/index.mjs
+
+  node - "${version}" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(Array.isArray(pkg.files), "package files must be an array");
+assert.ok(pkg.files.includes("regex-set.openharmony-arm64.node"), "binding must be published");
+assert.equal("packageManager" in pkg, false, "packageManager must be removed");
+assert.equal("scripts" in pkg, false, "development scripts must be removed");
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith("@stll/regex-set-") && range !== version) {
+    throw new Error(`${name} drifted from upstream version ${version}: ${range}`);
+  }
+}
+const header = fs.readFileSync("regex-set.openharmony-arm64.node").subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString("hex"), "7f454c46", "binding must be ELF");
+assert.equal(header[4], 2, "binding must be 64-bit");
+assert.equal(header[5], 1, "binding must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "binding must be AArch64");
+console.log("main package manifest, loader, and OpenHarmony binding layout OK");
+NODE
+}
