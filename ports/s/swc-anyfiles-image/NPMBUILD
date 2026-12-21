@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+pkgname="swc-anyfiles-image"
+upstream="@swc/anyfiles-image"
+version="0.4.0"
+revision=1
+source="https://registry.npmjs.org/@swc/anyfiles-image/-/anyfiles-image-${version}.tgz"
+sha256="c7aa7510efaf14c88c604dc0b64085f0fb10ea08a9c9c4c58de3b7b3528fbe30"
+resource "source_archive" \
+  "https://codeload.github.com/swc-project/anyfiles/tar.gz/refs/tags/image@v${version}" \
+  "e2fc1eb5bff2c0d171778c6ee5498e32daa8b795a39a76407cef3c89ad3750df"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="anyfiles-image.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; upstream pins an
+  # unavailable nightly in rust-toolchain.toml. Its workspace requires Rust
+  # 1.101, while 1.100.1 compiles the binding, so lower the minimum instead of
+  # skipping Cargo's version check.
+  rm -f rust-toolchain.toml
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-rust-version.patch"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p anyfiles_image_node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libanyfiles_image_node.so"
+
+  cp "$CARGO_TARGET_DIR/release/libanyfiles_image_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+  test ! -L "$package_dir/$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  # The generated napi-rs loader already selects the packaged OpenHarmony
+  # arm64 binding before trying the optional platform packages.
+  manifest_add_files package.json "$native_binary"
+  for file in index.js binding.js shared.js compare.js transform.js hash.js palette.js palette-options.js; do
+    node --check "$file"
+  done
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "require('./${native_binary}')" binding.js
+
+  node - "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [nativeBinary, expectedVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.version, expectedVersion);
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+assert.ok(pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+for (const file of [
+  'index.js',
+  'shared.js',
+  'compare.js',
+  'transform.js',
+  'hash.js',
+  'palette-options.js',
+  'palette.js',
+  'index.d.ts',
+  'binding.js',
+  'binding.d.ts',
+  'THIRD_PARTY_NOTICES.md',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optionalDependencies = Object.entries(pkg.optionalDependencies ?? {});
+assert.ok(optionalDependencies.length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of optionalDependencies) {
+  if (name.startsWith('@swc/anyfiles-image-')) {
+    assert.equal(range, expectedVersion, `optionalDependencies["${name}"] must keep upstream ${expectedVersion}`);
+  }
+}
+
+const binaryPath = path.join(process.cwd(), nativeBinary);
+assert.ok(fs.existsSync(binaryPath), 'OpenHarmony binding is missing');
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+}

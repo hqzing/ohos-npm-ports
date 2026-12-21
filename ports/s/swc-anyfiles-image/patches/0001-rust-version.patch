@@ -1,0 +1,7 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -26,3 +26,3 @@
+ repository = "https://github.com/swc-project/anyfiles"
+-rust-version = "1.101"
++rust-version = "1.100"
+ version = "0.2.4"
