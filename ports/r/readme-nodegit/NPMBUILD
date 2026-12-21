@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+pkgname="readme-nodegit"
+upstream="@readme/nodegit"
+version="3.3.1"
+revision=1
+# @readme/nodegit 3.3.1 was published from a commit without a matching upstream
+# tag; keep the npm tarball and source snapshots pinned in lockstep.
+bump=false
+source="https://registry.npmjs.org/@readme/nodegit/-/nodegit-3.3.1.tgz"
+sha256="38a92dc0d989ff316de2f59d7c4f6c8b5ab484fc3061bf22793bbd9b00722ae8"
+dist_tag="latest"
+
+resource "upstream" \
+  "https://codeload.github.com/readmeio/nodegit/tar.gz/ae6a6077ab32859b033e40c91e448343ad6764af" \
+  "8428f7d744807a88845bd82406be56da97fcf9ff3a8d7beb702abe3f211d8644"
+resource "libgit2" \
+  "https://codeload.github.com/nodegit/libgit2/tar.gz/2644628edb8742338a952d40f5e9549b17480e3a" \
+  "41e6850c91c337b4d177b21bbe2a3e32472da568040778efe4c83b67d33ad243"
+resource "http_parser" \
+  "https://codeload.github.com/nodejs/http-parser/tar.gz/39c2c1e5733eb2cb7397a370cf50508ea1214bf7" \
+  "cecd868d86161d7269979f3083b208a59a93eb230efe748e0eb5a2a7e5a259a4"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+libgit2_dir="$build_dir/libgit2"
+http_parser_dir="$build_dir/http_parser"
+prebuild_dir="prebuilds/openharmony-arm64"
+
+prepare() {
+  # Node 26 headers require C++20 and the libc++ ABI; OpenSSL 3.5 headers match
+  # the OpenSSL symbols exported by the OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y openssl@3 krb5 patchelf llvm@22 lld@22
+
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+  extract_resource "libgit2" "$libgit2_dir"
+  extract_resource "http_parser" "$http_parser_dir"
+}
+
+build() {
+  local brew_prefix openssl_prefix krb5_prefix llvm_bin lld_bin node_abi prebuild_file file
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  openssl_prefix="$(brew --prefix openssl@3)"
+  krb5_prefix="$(brew --prefix krb5)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+
+  # The npm tarball omits source and tests; place the pinned submodule snapshots
+  # into the upstream checkout before generating the native wrapper sources.
+  rm -rf "$source_dir/vendor/libgit2" "$source_dir/vendor/http_parser"
+  mkdir -p "$source_dir/vendor/libgit2" "$source_dir/vendor/http_parser"
+  cp -a "$libgit2_dir/." "$source_dir/vendor/libgit2/"
+  cp -a "$http_parser_dir/." "$source_dir/vendor/http_parser/"
+
+  cd "$source_dir"
+  npm ci --ignore-scripts --no-audit --no-fund
+  node generate
+
+  grep -q 'LIBGIT2_VERSION           "1.9.1"' vendor/libgit2/include/git2/version.h
+  grep -q 'git_custom_tls_set_callbacks' vendor/libgit2/include/git2/sys/custom_tls.h
+  grep -q 'git_custom_tls_set_callbacks' src/thread_pool.cc
+  test -s binding.gyp
+  test -s src/nodegit.cc
+  test -s lib/nodegit.js
+  test -s lib/enums.js
+
+  export CPPFLAGS="-I$openssl_prefix/include"
+  export LDFLAGS="-L$openssl_prefix/lib -L$krb5_prefix/lib"
+  export PKG_CONFIG_PATH="$openssl_prefix/lib/pkgconfig:$krb5_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export npm_config_clang=1
+  export PATH="$llvm_bin:$lld_bin:$source_dir/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/nodegit.node
+
+  # Ship the source-built ABI-specific addon in node-gyp-build's OpenHarmony
+  # layout without a libc tag, so the loader selects it on OpenHarmony while
+  # upstream desktop prebuilds remain unchanged.
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild_file="$prebuild_dir/@readme+nodegit.abi${node_abi}.node"
+  mkdir -p "$prebuild_dir"
+  install -m 0644 "$source_dir/build/Release/nodegit.node" "$prebuild_file"
+
+  # Bundle the krb5 runtime libraries used by libgit2's GSSAPI transport and
+  # point every ELF file at its own directory so published packages are
+  # self-contained on OpenHarmony devices.
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    "$package_dir/$prebuild_file" "$package_dir/$prebuild_dir" "$krb5_prefix/lib"
+  for file in "$package_dir/$prebuild_dir"/*; do
+    case "$file" in
+      *.node|*.so.*) ;;
+      *) continue ;;
+    esac
+    "$brew_prefix/bin/patchelf" --set-rpath '$ORIGIN' "$file"
+    "$llvm_bin/llvm-strip" --strip-all "$file"
+    chmod 0644 "$file"
+  done
+
+  # Remove local node-gyp output so loader checks exercise the packaged prebuild.
+  rm -rf "$source_dir/build"
+
+  node --check lib/nodegit.js
+  node --check lib/index.js
+  node --check lifecycleScripts/preinstall.js
+  node --check lifecycleScripts/postinstall.js
+
+  # Upstream 3.3.1 ships no win32 prebuild and its npm tarball omits the native
+  # sources, so restrict the published package to platforms with a working
+  # binding instead of allowing npm to fall back to a broken node-gyp build.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['linux', 'darwin', 'openharmony'];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  NODE_PATH="$source_dir/node_modules" node - \
+    "$package_dir" "$prebuild_file" "$build_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [packageDir, prebuildRel, workDir] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'lib/nodegit.js');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.deepEqual(pkg.os, ['linux', 'darwin', 'openharmony']);
+
+const prebuild = path.join(packageDir, prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(path.resolve(resolved), path.resolve(prebuild), 'loader must select the OpenHarmony prebuild');
+
+const NodeGit = require(packageDir);
+assert.equal(NodeGit.version, pkg.version);
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(sharedObjects.includes(path.resolve(prebuild)), 'OpenHarmony prebuild was not loaded');
+
+const repoDir = fs.mkdtempSync(path.join(workDir, '.verify-'));
+(async () => {
+  try {
+    const repo = await NodeGit.Repository.init(repoDir, 0);
+    fs.writeFileSync(path.join(repoDir, 'artifact.txt'), 'OpenHarmony NodeGit\n');
+    const index = await repo.refreshIndex();
+    await index.addByPath('artifact.txt');
+    await index.write();
+    const signature = NodeGit.Signature.now('OpenHarmony Port', 'port@example.invalid');
+    const oid = await repo.createCommit(
+      'HEAD',
+      signature,
+      signature,
+      'verify native bindings',
+      await index.writeTree(),
+      [],
+    );
+    const commit = await repo.getCommit(oid);
+    const blob = await (await commit.getEntry('artifact.txt')).getBlob();
+    assert.equal(blob.toString(), 'OpenHarmony NodeGit\n');
+    assert.equal((await repo.getHeadCommit()).sha(), oid.toString());
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
+
+package() {
+  local brew_prefix llvm_bin node_abi prebuild_file
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export PATH="$llvm_bin:$PATH"
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild_file="$prebuild_dir/@readme+nodegit.abi${node_abi}.node"
+
+  test -s "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e src
+  test ! -e vendor
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  node --check lib/nodegit.js
+  node --check lib/index.js
+  node --check lifecycleScripts/preinstall.js
+  node --check lifecycleScripts/postinstall.js
+
+  NODE_PATH="$source_dir/node_modules" node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" \
+    "$package_dir" "$prebuild_dir"
+}
