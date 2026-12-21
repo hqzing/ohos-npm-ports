@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+pkgname="zookeeper"
+upstream="zookeeper"
+version="7.4.1"
+revision=1
+source="https://registry.npmjs.org/zookeeper/-/zookeeper-${version}.tgz"
+sha256="07e6c87dab0eafbe96436a67fec61eb41b7826bb2b0d7c47f60df9676314ea76"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's default
+  # OHOS SDK clang 15 lacks. Use llvm@22 to match the libc++ ABI node uses.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  test -f "$package_dir/package.json"
+  test -s "$package_dir/deps/zookeeper-client-c.tar.gz"
+}
+
+build() {
+  local brew_prefix llvm_bin node_abi addon_rel jobs
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  jobs="${JOBS:-$(nproc)}"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  grep -q 'OS==.*openharmony' binding.gyp
+
+  # Install runtime, upstream test, and build dependencies before the bundled
+  # ZooKeeper C client is compiled by node-gyp through scripts/build.js.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  test -d node_modules/nan
+  test -d node_modules/ava
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock node-gyp
+
+  rm -rf deps/zookeeper-client-c
+  tar --warning=no-unknown-keyword -xzf deps/zookeeper-client-c.tar.gz -C deps
+  test -x deps/zookeeper-client-c/configure
+
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$tools_dir/node_modules/.bin:$package_dir/node_modules/.bin:$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs="$jobs"
+  test -s build/Release/zookeeper.node
+  test -s deps/zookeeper-client-c/.libs/libzookeeper_st.a
+
+  # Publish the OpenHarmony addon in the layout selected by node-gyp-build,
+  # alongside the verified upstream desktop prebuilds.
+  node_abi="$(node -p 'process.versions.modules')"
+  addon_rel="prebuilds/openharmony-arm64/node.abi${node_abi}.node"
+  mkdir -p "${addon_rel%/*}"
+  "$llvm_bin/llvm-strip" --strip-all build/Release/zookeeper.node
+  install -m 0644 build/Release/zookeeper.node "$addon_rel"
+
+  # Remove local build output first so the complete upstream unit test suite
+  # exercises the packaged OpenHarmony prebuild through node-gyp-build.
+  rm -rf build
+  npm test
+  rm -rf deps node_modules scripts src tests examples package-lock.json binding.gyp "$tools_dir"
+
+  # No install-time compilation or downloads are needed: consumers load the
+  # packaged prebuild for OpenHarmony and the preserved upstream prebuilds.
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json nan shelljs tar
+  manifest_set_files package.json lib prebuilds
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addonRel = process.argv[2];
+assert.ok(fs.statSync(addonRel).isFile(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(fs.statSync(addonRel).size > 0, 'OpenHarmony prebuild must not be empty');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.main, './lib/index.js');
+assert.equal(pkg.dependencies.nan, undefined);
+assert.equal(pkg.dependencies.shelljs, undefined);
+assert.equal(pkg.dependencies.tar, undefined);
+assert.equal(typeof pkg.dependencies.async, 'string');
+assert.equal(typeof pkg.dependencies['node-gyp-build'], 'string');
+assert.deepEqual(pkg.files, ['lib', 'prebuilds']);
+NODE
+
+  # Keep only runtime dependencies for package-phase loader verification; they
+  # are removed again after package() and are never part of the tarball.
+  rm -rf node_modules package-lock.json
+  npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+  test -d node_modules/async
+  test -d node_modules/node-gyp-build
+  test ! -d node_modules/ava
+}
+
+package() {
+  local node_abi addon_rel file
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+  addon_rel="prebuilds/openharmony-arm64/node.abi${node_abi}.node"
+
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+  test ! -e build
+  test ! -e deps
+  test ! -e scripts
+  test ! -e src
+  test ! -e tests
+  test ! -e binding.gyp
+  test ! -e "$tools_dir"
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for file in lib/*.js; do
+    node --check "$file"
+  done
+
+  node - "$addon_rel" "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addonRel = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, 'zookeeper');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './lib/index.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.deepEqual(pkg.files, ['lib', 'prebuilds']);
+assert.equal(typeof pkg.dependencies.async, 'string');
+assert.equal(typeof pkg.dependencies['node-gyp-build'], 'string');
+for (const name of ['nan', 'shelljs', 'tar']) {
+  assert.equal(pkg.dependencies[name], undefined, `unexpected build dependency: ${name}`);
+}
+const stat = fs.lstatSync(addonRel);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+NODE
+
+  node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const ZooKeeper = require('./lib/index');
+const constants = require('./lib/constants');
+const base = require('./lib/zookeeper');
+const packageRequire = require('node:module').createRequire(path.resolve('package.json'));
+const NativeZk = packageRequire('node-gyp-build')(path.resolve('.')).ZooKeeper;
+const resolvedAddon = packageRequire.resolve(path.resolve(addonRel));
+assert.ok(packageRequire.cache[resolvedAddon], 'loader did not select packaged OpenHarmony prebuild');
+assert.equal(constants.ZOO_PERM_ALL, 31);
+assert.equal(constants.ZOK, 0);
+assert.equal(constants.ZNONODE, -101);
+assert.equal(constants.ZOO_CONNECTED_STATE, 3);
+assert.equal(constants.ZOO_CONFIG_NODE, '/zookeeper/config');
+const zk = new ZooKeeper({ connect: '127.0.0.1:1', timeout: 1000, debug_level: 0 });
+assert.ok(zk.native instanceof NativeZk);
+assert.ok(zk instanceof base);
+assert.throws(() => zk.native.add_auth('digest'), /expected 3 arguments/);
+assert.throws(() => zk.setLogger(42), /InvalidArgument/);
+assert.equal(typeof ZooKeeper.constants.ZOO_OPEN_ACL_UNSAFE.perms, 'number');
+NODE
+
+  rm -rf node_modules
+  test ! -e node_modules
+}

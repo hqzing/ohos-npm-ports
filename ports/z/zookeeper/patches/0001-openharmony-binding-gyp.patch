@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -34,7 +34,7 @@
+           }
+         ],
+         [
+-          "OS==\"linux\"",
++          "OS==\"linux\" or OS==\"openharmony\"",
+           {
+             "include_dirs": [
+               "<(module_root_dir)/deps/zookeeper-client-c/include",
