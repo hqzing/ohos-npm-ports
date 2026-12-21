@@ -1,0 +1,22 @@
+--- a/index.js
++++ b/index.js
+@@ -7,6 +7,8 @@
+   "linux-arm64": "@imferno/node-linux-arm64-gnu",
+   "win32-x64": "@imferno/node-win32-x64-msvc",
+   "win32-arm64": "@imferno/node-win32-arm64-msvc",
++  // OpenHarmony builds ship the AArch64 binding inside this package.
++  "openharmony-arm64": "./imferno-node.openharmony-arm64.node",
+ };
+
+ const key = `${process.platform}-${process.arch}`;
+--- a/index.mjs
++++ b/index.mjs
+@@ -12,6 +12,8 @@
+   "linux-arm64": "@imferno/node-linux-arm64-gnu",
+   "win32-x64": "@imferno/node-win32-x64-msvc",
+   "win32-arm64": "@imferno/node-win32-arm64-msvc",
++  // OpenHarmony builds ship the AArch64 binding inside this package.
++  "openharmony-arm64": "./imferno-node.openharmony-arm64.node",
+ };
+
+ const key = `${process.platform}-${process.arch}`;

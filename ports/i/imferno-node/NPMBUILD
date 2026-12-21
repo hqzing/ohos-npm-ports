@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+pkgname="imferno-node"
+upstream="@imferno/node"
+version="3.0.1"
+revision=1
+source="https://registry.npmjs.org/@imferno/node/-/node-${version}.tgz"
+sha256="98011ff3e2d52e9fc280c447ae7f5f6cd277609f3789ce6d18151e72db6bf999"
+resource "source_archive" \
+  "https://codeload.github.com/jpwesselink/imferno/tar.gz/refs/tags/imferno-v${version}" \
+  "672fd8b19d44643b993f2c2aaaa7c283e30037858e7bfc5181c6435d1c976cf4"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/imferno-source"
+native_file="imferno-node.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball only carries the JS wrapper; build the napi-rs binding from
+  # the matching upstream release tag on this OpenHarmony host. aws-s3 matches
+  # the feature set of upstream's published prebuilt binaries and needs cmake.
+  brew install -y cmake
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  local native_path
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_HOME="$NPMBUILD_WORK_DIR/cargo-home"
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/target"
+  cargo build --release -p imferno-napi --features aws-s3 -j "${CARGO_BUILD_JOBS:-2}"
+  native_path="$CARGO_TARGET_DIR/release/libimferno_napi.so"
+  test -s "$native_path"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -qF '"openharmony-arm64": "./imferno-node.openharmony-arm64.node"' index.js
+  grep -qF '"openharmony-arm64": "./imferno-node.openharmony-arm64.node"' index.mjs
+  node --check index.js
+  node --check index.mjs
+  manifest_add_files package.json "$native_file"
+  grep -q "\"${native_file}\"" package.json
+}
+
+package() {
+  local native_path
+  cd "$package_dir"
+  native_path="$NPMBUILD_WORK_DIR/target/release/libimferno_napi.so"
+  cp "$native_path" "$native_file"
+  chmod 0644 "$native_file"
+  llvm-strip --strip-all "$native_file"
+  test -s "$native_file"
+
+  node - "$native_file" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, openSync, readSync, closeSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const nativeFile = process.argv[2];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.module, 'index.mjs');
+assert.equal(pkg.types, 'index.d.ts');
+for (const file of pkg.files) assert.ok(existsSync(file), `missing published file: ${file}`);
+assert.ok(pkg.files.includes(nativeFile));
+const platformDeps = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(platformDeps.length, 6);
+for (const [name, range] of platformDeps) {
+  assert.ok(name.startsWith('@imferno/node-'), `unexpected optional dependency: ${name}`);
+  assert.equal(range, pkg.version, `version mismatch for ${name}`);
+}
+const header = Buffer.alloc(20);
+const fd = openSync(join(process.cwd(), nativeFile), 'r');
+try { readSync(fd, header, 0, header.length, 0); } finally { closeSync(fd); }
+assert.equal(header[0], 0x7f);
+assert.equal(header[1], 0x45);
+assert.equal(header[2], 0x4c);
+assert.equal(header[3], 0x46);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(16), 3);
+assert.equal(header.readUInt16LE(18), 183);
+const cjs = require('./');
+for (const name of ['getVersion', 'validate', 'validatePath', 'validateUri', 'parsePackage', 'buildReport', 'formatReport', 'listRules']) {
+  assert.equal(typeof cjs[name], 'function', `missing CJS export: ${name}`);
+}
+assert.equal(typeof cjs.codes, 'object');
+assert.match(cjs.getVersion(), /^\d+\.\d+\.\d+/);
+JS
+
+  node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const esm = await import(pathToFileURL(resolve('index.mjs')).href);
+for (const name of ['getVersion', 'validate', 'validatePath', 'validateUri', 'parsePackage', 'parsePackageFromPath', 'buildReport', 'buildReportFromUri', 'buildReportFromPath', 'formatReport', 'listRules']) {
+  assert.equal(typeof esm[name], 'function', `missing ESM export: ${name}`);
+}
+assert.equal(typeof esm.codes, 'object');
+JS
+}
