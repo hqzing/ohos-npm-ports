@@ -1,0 +1,11 @@
+--- a/package.json
++++ b/package.json
+@@ -6,7 +6,7 @@
+   "scripts": {
+     "pretest": "npm run build",
+     "test": "sh ./test.sh",
+-    "install": "node-gyp rebuild",
++    "install": "node scripts/install.js",
+     "prepack": "npm run build",
+     "build": "gen-esm-wrapper . ./.esm-wrapper.mjs"
+   },

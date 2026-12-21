@@ -1,0 +1,13 @@
+--- a/index.js
++++ b/index.js
+@@ -1,3 +1,9 @@
+-const { getMongoCryptSharedLibraryVersion } = require('bindings')('mongodb_crypt_library_version');
++const { existsSync } = require('node:fs');
++const { join } = require('node:path');
++
++const prebuilt = join(__dirname, 'prebuilds', `${process.platform}-${process.arch}`, 'mongodb_crypt_library_version.node');
++const { getMongoCryptSharedLibraryVersion } = existsSync(prebuilt)
++  ? require(prebuilt)
++  : require('bindings')('mongodb_crypt_library_version');
+
+ module.exports = getMongoCryptSharedLibraryVersion;

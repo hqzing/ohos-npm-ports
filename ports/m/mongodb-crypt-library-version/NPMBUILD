@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+pkgname="mongodb-crypt-library-version"
+upstream="mongodb-crypt-library-version"
+version="2.0.1"
+revision=1
+source="https://registry.npmjs.org/mongodb-crypt-library-version/-/mongodb-crypt-library-version-${version}.tgz"
+sha256="9c1821fd878e58b52bd41281c2f52448d8926b8eb4123ac5ff7419867d506c46"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/mongodb_crypt_library_version.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships index.js with CRLF endings; normalize them so the
+  # OpenHarmony loader patch applies cleanly with POSIX tooling.
+  sed -i 's/\r$//' index.js
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-install.patch"
+
+  mkdir -p scripts
+  cp "$NPMBUILD_DIR/install.js" scripts/install.js
+  chmod 0644 scripts/install.js
+
+  # Publish the OpenHarmony N-API prebuild and the conditional install helper.
+  # Desktop platforms still build the addon from source during npm install.
+  manifest_add_files package.json 'prebuilds' 'scripts/install.js'
+
+  grep -Fq 'prebuilds' index.js
+  grep -Fq 'process.platform' index.js
+  grep -Fq 'node scripts/install.js' package.json
+  node --check index.js
+  node --check scripts/install.js
+  node --check bin/mongodb-crypt-library-version.js
+
+  # Build the N-API addon from source for aarch64-unknown-linux-ohos.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+
+  test -s build/Release/mongodb_crypt_library_version.node
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/mongodb_crypt_library_version.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build outputs so loader checks exercise the published layout.
+  rm -rf build node_modules package-lock.json
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const pkg = require("./package.json");
+  assert.equal(pkg.version, process.argv[1]);
+  assert.equal(pkg.scripts.install, "node scripts/install.js");
+  assert.equal(pkg.gypfile, true);
+  assert.ok(pkg.files.includes("prebuilds"));
+  assert.ok(pkg.files.includes("scripts/install.js"));
+  assert.ok(pkg.dependencies.bindings);
+  assert.ok(pkg.dependencies["node-addon-api"]);
+  const header = fs.readFileSync(process.argv[2]).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2);
+  assert.equal(header[5], 1);
+  assert.equal(header.readUInt16LE(18), 183);
+  ' "${version}" "$prebuild_path"
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const prebuild = require("./" + process.argv[1]);
+  const loader = require("./");
+  assert.equal(loader, prebuild.getMongoCryptSharedLibraryVersion);
+  assert.equal(typeof loader, "function");
+  ' "$prebuild_path"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check scripts/install.js
+  node --check bin/mongodb-crypt-library-version.js
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const pkg = require("./package.json");
+  assert.equal(pkg.version, process.argv[1]);
+  assert.equal(pkg.main, "index.js");
+  assert.equal(pkg.scripts.install, "node scripts/install.js");
+  assert.equal(pkg.gypfile, true);
+  assert.ok(pkg.files.includes("prebuilds"));
+  assert.ok(pkg.files.includes("scripts/install.js"));
+  assert.ok(pkg.files.includes("binding.cc"));
+  assert.ok(pkg.files.includes("binding.gyp"));
+  ' "${version}"
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const prebuildPath = path.resolve(process.argv[1]);
+  const prebuild = require(prebuildPath);
+  const loader = require("./");
+  assert.equal(loader, prebuild.getMongoCryptSharedLibraryVersion);
+  assert.equal(typeof loader, "function");
+  assert.ok(require.cache[prebuildPath], "loader must load the OpenHarmony prebuild");
+  assert.equal(fs.lstatSync(prebuildPath).isSymbolicLink(), false);
+  assert.equal(fs.statSync(prebuildPath).mode & 0o111, 0);
+  ' "$prebuild_path"
+}
