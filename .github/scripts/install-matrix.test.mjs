@@ -12,6 +12,16 @@ test('generic install respects platform and architecture filters', () => {
   assert.equal(platformMatches({ os: ['!win32'] }, 'linux', 'x64'), true);
   assert.equal(platformMatches({ os: ['!win32'] }, 'win32', 'x64'), false);
   assert.equal(platformMatches({ os: 'openharmony', cpu: 'arm64' }, 'openharmony', 'arm64'), true);
+  assert.equal(platformMatches({ os: ['linux', 'darwin', 'openharmony'] }, 'win32', 'x64'), false);
+});
+
+test('generic install checks main package filters before creating a consumer project', async () => {
+  const { readFileSync } = await import('node:fs');
+  const runner = readFileSync('.github/scripts/run-install-matrix.mjs', 'utf8');
+  const filter = runner.indexOf('if (!platformMatches(mainMetadata))');
+  const project = runner.indexOf('const project = mkdtempSync');
+  assert.ok(filter > 0 && project > filter, 'main package filters must be checked before installing');
+  assert.match(runner, /main package os\/cpu filters do not match/);
 });
 
 test('installed dependency lookup handles aliases, nesting and cycles', () => {

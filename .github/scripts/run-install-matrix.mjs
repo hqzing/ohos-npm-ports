@@ -173,6 +173,12 @@ async function validatePort(dir, artifacts, tooling) {
     const mainName = `${scope}${port.pkgname}`;
     const main = own.find((artifact) => artifact.name === mainName);
     assert.ok(main, `${dir}: missing main artifact ${mainName}`);
+    const mainMetadata = published.get(`${main.name}@${main.version}`);
+    if (!platformMatches(mainMetadata)) {
+      console.log(`SKIP ${dir} on ${process.platform}/${process.arch}: main package os/cpu filters do not match`);
+      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `SKIP ${dir} on ${process.platform}/${process.arch}: main package os/cpu filters do not match\n`);
+      return;
+    }
     const project = mkdtempSync(join(temporary, 'project-'));
     writeFileSync(join(project, 'package.json'), `${JSON.stringify({
       name: 'generic-install-matrix', private: true,
