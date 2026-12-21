@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+pkgname="oxlint-darwin-arm64"
+upstream="@oxlint/darwin-arm64"
+version="1.43.0"
+revision=1
+source="https://registry.npmjs.org/@oxlint/darwin-arm64/-/darwin-arm64-${version}.tgz"
+sha256="807b205997be1334423c1fde86821ef9de04b83a25437c17bde05e9c30591aec"
+resource "upstream_source" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxlint_v${version}" \
+  "bcf09fda2749b3df123d2a08877dc9b8a7f7e14e8153d5e623e8056378c7986d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/target"
+native_binary="oxlint.openharmony-arm64.node"
+legacy_binary="oxlint.darwin-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_sdk
+    ohos_sdk="$(brew --prefix ohos-sdk-native 2>/dev/null || true)"
+    if [ ! -x "$ohos_sdk/build-tools/cmake/bin/cmake" ]; then
+      brew install -y ohos-sdk-native
+      ohos_sdk="$(brew --prefix ohos-sdk-native)"
+    fi
+    test -x "$ohos_sdk/build-tools/cmake/bin/cmake"
+    export PATH="$ohos_sdk/build-tools/cmake/bin:$PATH"
+  fi
+  command -v cmake >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  # Upstream publishes only a macOS arm64 N-API binding. Build the pinned
+  # oxlint N-API crate for the OpenHarmony AArch64 Rust host and package that
+  # ELF addon instead of the Mach-O binary.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export TARGET_CC=clang
+  cargo build --locked --release --lib -p oxlint --features allocator -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liboxlint.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/liboxlint.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  manifest_set_files package.json LICENSE "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.main = binary;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  test ! -e "$legacy_binary"
+  grep -q "\"main\": \"$native_binary\"" package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF "\"$native_binary\"" package.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f LICENSE
+
+  node - "$native_binary" "$legacy_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary, legacy] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.license, 'MIT');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!pkg.files.includes(legacy), 'macOS binary must not be published');
+assert.equal(fs.existsSync(legacy), false, 'macOS binary must not be installed');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony binding must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const bytes = fs.readFileSync(binary);
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve('.'));
+for (const name of ['getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.equal(addon.rawTransferSupported(), true);
+assert.equal(typeof addon.getBufferOffset(new Uint8Array(32)), 'number');
+JS
+}
