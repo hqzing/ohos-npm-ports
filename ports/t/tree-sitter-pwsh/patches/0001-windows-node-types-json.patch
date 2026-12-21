@@ -1,0 +1,9 @@
+--- a/bindings/node/index.js
++++ b/bindings/node/index.js
+@@ -11,4 +11,4 @@
+ try {
+-  const nodeTypes = await import(`${root}/src/node-types.json`, { with: { type: "json" } });
+-  binding.nodeTypeInfo = nodeTypes.default;
++  const nodeTypes = JSON.parse(readFileSync(new URL("../../src/node-types.json", import.meta.url), "utf8"));
++  binding.nodeTypeInfo = nodeTypes;
+ } catch { }
