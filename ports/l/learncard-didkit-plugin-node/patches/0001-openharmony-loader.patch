@@ -1,0 +1,44 @@
+--- a/dist/plugin.js
++++ b/dist/plugin.js
+@@ -83,9 +83,16 @@
+         // Use require.resolve to find package location (works from any context)
+         const packageJson = require.resolve('@learncard/didkit-plugin-node/package.json');
+         const packageRoot = path.dirname(packageJson);
++        if (process.platform === 'openharmony') {
++            if (process.arch !== 'arm64') {
++                throw new Error(`Unsupported architecture on OpenHarmony: ${process.arch}`);
++            }
++            nativeAddon = require(path.join(packageRoot, 'index.openharmony-arm64.node'));
++            return nativeAddon;
++        }
+         // Local CI and service deploys place the compiled binding in this package root.
+         const files = fs.readdirSync(packageRoot);
+-        const nodeFile = files.find((f) => f.startsWith('index.') && f.endsWith('.node'));
++        const nodeFile = files.find((f) => f.startsWith('index.') && f.endsWith('.node') && !f.includes('.openharmony-'));
+         if (nodeFile) {
+             nativeAddon = require(path.join(packageRoot, nodeFile));
+             return nativeAddon;
+--- a/src/plugin.ts
++++ b/src/plugin.ts
+@@ -93,9 +93,20 @@
+         const packageJson = require.resolve('@learncard/didkit-plugin-node/package.json');
+         const packageRoot = path.dirname(packageJson);
+
++        if (process.platform === 'openharmony') {
++            if (process.arch !== 'arm64') {
++                throw new Error(`Unsupported architecture on OpenHarmony: ${process.arch}`);
++            }
++            nativeAddon = require(path.join(packageRoot, 'index.openharmony-arm64.node')) as NativeAddon;
++            return nativeAddon;
++        }
++
+         // Local CI and service deploys place the compiled binding in this package root.
+         const files = fs.readdirSync(packageRoot);
+-        const nodeFile = files.find((f: string) => f.startsWith('index.') && f.endsWith('.node'));
++        const nodeFile = files.find(
++            (f: string) =>
++                f.startsWith('index.') && f.endsWith('.node') && !f.includes('.openharmony-')
++        );
+
+         if (nodeFile) {
+             nativeAddon = require(path.join(packageRoot, nodeFile)) as NativeAddon;

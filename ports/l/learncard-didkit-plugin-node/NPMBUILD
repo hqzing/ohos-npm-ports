@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+pkgname="learncard-didkit-plugin-node"
+upstream="@learncard/didkit-plugin-node"
+version="1.0.6"
+revision=1
+source="https://registry.npmjs.org/@learncard/didkit-plugin-node/-/didkit-plugin-node-${version}.tgz"
+sha256="cf6e73036781c2cf35889f8fedac7c443630af1da7daab3de1a7806c5d1d7454"
+dist_tag="latest"
+bump=false
+
+# didkit and ssi are path-dependency submodules of the LearnCard monorepo at
+# the release commit matching 1.0.6. Keep the pinned submodule commits and the
+# package version in sync when upgrading.
+resource "didkit_source" \
+  "https://codeload.github.com/learningeconomy/didkit/tar.gz/4aee5f30375376e691986d0dd359f6ddb0d89ba7" \
+  "f23567f2ab03db9d8381e967ef2f941241899a14b2833cb92a93e6895a3335ac"
+resource "ssi_source" \
+  "https://codeload.github.com/learningeconomy/ssi/tar.gz/121b622cad348b45d441874d4e17d5761aeb72d5" \
+  "8549fe3415c3f3aeea5dea08a61bc44e9dd73aa7b0fbf1c24aa379a29616caf5"
+
+packages=("build/${pkgname}-${version}")
+
+workspace_dir="$NPMBUILD_WORK_DIR/workspace"
+source_dir="$workspace_dir/packages/plugins/didkit-plugin-node"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+cargo_target_dir="$NPMBUILD_WORK_DIR/cargo-target"
+native_lib="libdidkit_plugin_node.so"
+native_binary="index.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$source_dir"
+  extract_resource "didkit_source" "$workspace_dir/lib/didkit"
+  extract_resource "ssi_source" "$workspace_dir/lib/ssi"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir/native"
+  # The published lockfile was generated with the monorepo workspace and also
+  # lists unused crates and disabled optional DID methods. Cargo prunes those
+  # dead lock entries for this standalone build while keeping pinned versions.
+  CARGO_TARGET_DIR="$cargo_target_dir" cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/${native_lib}"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  cp "$cargo_target_dir/release/${native_lib}" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  rm -rf "$package_dir"
+  mkdir -p "$package_dir"
+  cp -a "$source_dir/." "$package_dir/"
+  cd "$package_dir"
+
+  node --check dist/plugin.js
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/plugin.js
+  grep -q "index.openharmony-arm64.node" dist/plugin.js
+  grep -q "!f.includes('.openharmony-')" dist/plugin.js
+  grep -q "process.platform === 'openharmony'" src/plugin.ts
+  grep -q "index.openharmony-arm64.node" src/plugin.ts
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const binaryRel = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.files.includes(binaryRel), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('dist'), 'published files must include dist');
+assert.ok(pkg.files.includes('native/Cargo.toml'), 'published files must include the native manifest');
+const binaryPath = path.resolve(binaryRel);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const native = require(binaryPath);
+for (const name of [
+  'generateEd25519KeyFromBytes',
+  'generateSecp256K1KeyFromBytes',
+  'keyToDid',
+  'keyToVerificationMethod',
+  'issueCredential',
+  'verifyCredential',
+  'createJwe',
+  'decryptJwe',
+  'createDagJwe',
+  'decryptDagJwe',
+  'contextLoader',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+const jwk = JSON.parse(native.generateEd25519KeyFromBytes(Buffer.alloc(32, 1)));
+assert.equal(jwk.kty, 'OKP');
+assert.equal(jwk.crv, 'Ed25519');
+assert.equal(
+  native.keyToDid('key', JSON.stringify(jwk)),
+  'did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX',
+);
+const context = JSON.parse(native.contextLoader('https://www.w3.org/2018/credentials/v1'));
+assert.ok(context['@context'], 'embedded credentials v1 context must load');
+
+(async () => {
+  const { getDidKitPlugin } = require('./dist/index.js');
+  const plugin = await getDidKitPlugin();
+  assert.equal(plugin.name, 'DIDKit');
+  assert.equal(typeof plugin.methods.issueCredential, 'function');
+  assert.equal(typeof plugin.methods.verifyPresentation, 'function');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check dist/plugin.js
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/plugin.js
+  grep -q "index.openharmony-arm64.node" dist/plugin.js
+  grep -q "!f.includes('.openharmony-')" dist/plugin.js
+  grep -q "process.platform === 'openharmony'" src/plugin.ts
+  grep -q "index.openharmony-arm64.node" src/plugin.ts
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(pkg.files.includes('dist'));
+assert.ok(pkg.files.includes('src'));
+assert.ok(pkg.files.includes(binaryRel), 'OpenHarmony binding must be published');
+for (const script of ['preinstall', 'install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected ${script} script`);
+}
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@learncard/didkit-plugin-node-')) {
+    assert.equal(range, version, `${name} must keep the upstream version`);
+  }
+}
+const binaryPath = path.resolve(binaryRel);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const loader = fs.readFileSync('dist/plugin.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"));
+assert.ok(loader.includes("index.openharmony-arm64.node"));
+assert.ok(loader.includes("!f.includes('.openharmony-')"));
+
+(async () => {
+  const { getDidKitPlugin } = require('./dist/index.js');
+  const plugin = await getDidKitPlugin();
+  assert.equal(plugin.name, 'DIDKit');
+  assert.equal(typeof plugin.context.resolveStaticDocument, 'function');
+  assert.equal(typeof plugin.methods.generateEd25519KeyFromBytes, 'function');
+  const keypair = plugin.methods.generateEd25519KeyFromBytes({}, Buffer.alloc(32, 1));
+  assert.equal(
+    plugin.methods.keyToDid({}, 'key', keypair),
+    'did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX',
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
