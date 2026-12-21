@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+pkgname="webbluetooth"
+upstream="webbluetooth"
+version="7.1.1"
+revision=1
+source="https://registry.npmjs.org/webbluetooth/-/webbluetooth-${version}.tgz"
+sha256="e7ffd1b7df65921e4f3aa3fb35a52a7902cff1cb7c1a0bd15219755b3f8f7f1d"
+resource "upstream_source" \
+  "https://codeload.github.com/thegecko/webbluetooth-rs/tar.gz/refs/tags/v${version}" \
+  "49da79405513edec68a4e3dd60e5f6070022fc1612c5ffd3e81ff619f95bc823"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+slot_dir="$build_dir/${slot_name}-${version}"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="webbluetooth.openharmony-arm64.node"
+native_library="libwebbluetooth.so"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The napi-rs loader already probes the packaged OpenHarmony binding first.
+  # Ship the generated OpenHarmony platform package through an optional alias
+  # so desktop consumers keep every upstream prebuilt binding.
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -q "@webbluetooth/webbluetooth-openharmony-arm64" index.js
+  node --check index.js
+  node --check dist/index.js
+  node --check dist/uuid.js
+  node --check dist/browser.js
+
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json \
+    "@webbluetooth/webbluetooth-openharmony-arm64" "npm:${slot_package}@${version}"
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+const systems = new Set([...(Array.isArray(pkg.os) ? pkg.os : []), 'linux', 'darwin', 'win32', 'openharmony']);
+pkg.os = [...systems];
+delete pkg.publishConfig;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(pkg.os.includes('openharmony'), 'main package must install on OpenHarmony');
+for (const system of ['linux', 'darwin', 'win32']) {
+  assert.ok(pkg.os.includes(system), `desktop platform ${system} must remain supported`);
+}
+assert.equal(pkg.publishConfig, undefined, 'central registry publishConfig must be removed');
+assert.ok(pkg.dependencies?.['@types/web-bluetooth'], 'upstream runtime dependency must remain');
+NODE
+  grep -q '"openharmony"' package.json
+  ! grep -q '"publishConfig"' package.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'main package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node --check index.js
+  node --check dist/index.js
+  node --check dist/uuid.js
+  node --check dist/browser.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -q "@webbluetooth/webbluetooth-openharmony-arm64" index.js
+
+  node - "$package_dir" "$version" "$slot_package" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, slotPackage, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.browser, 'dist/browser.js');
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.publishConfig, undefined, 'upstream registry pin must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const entry of ['dist', 'index.d.ts', 'index.js']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+for (const system of ['linux', 'darwin', 'win32', 'openharmony']) {
+  assert.ok(Array.isArray(pkg.os) && pkg.os.includes(system), `package os must include ${system}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+for (const [name, range] of Object.entries(optional)) {
+  if (name === '@webbluetooth/webbluetooth-openharmony-arm64') {
+    assert.equal(range, `npm:${slotPackage}@${version}`, 'OpenHarmony binding must alias the slot package');
+  } else {
+    assert.ok(name.startsWith('@webbluetooth/webbluetooth-'), `unexpected optional dependency ${name}`);
+    assert.equal(range, version, `${name} must stay at upstream ${version}`);
+  }
+}
+for (const file of [
+  'index.js',
+  'index.d.ts',
+  'dist/index.js',
+  'dist/index.d.ts',
+  'dist/uuid.js',
+  'dist/uuid.d.ts',
+  'dist/browser.js',
+  'dist/browser.d.ts',
+]) {
+  assert.ok(fs.existsSync(path.join(root, file)), `missing published file ${file}`);
+}
+const loader = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`require('./${nativeBinary}')`), 'loader must probe the OpenHarmony binding');
+assert.ok(loader.includes('@webbluetooth/webbluetooth-openharmony-arm64'), 'loader must keep the OpenHarmony package fallback');
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-backend.patch"
+  cp "$NPMBUILD_DIR/openharmony.rs" src/openharmony.rs
+  chmod 0644 src/openharmony.rs
+  grep -q 'target_env = "ohos"' src/lib.rs
+  grep -q 'mod openharmony;' src/lib.rs
+  grep -q 'OH_Bluetooth_GetBluetoothSwitchState' src/openharmony.rs
+  grep -q 'libbluetooth_ndk.so' src/openharmony.rs
+
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/$native_library"
+
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$cargo_target_dir/release/$native_library" "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  cp "$source_dir/LICENSE.md" "$slot_dir/LICENSE.md"
+  chmod 0644 "$slot_dir/LICENSE.md"
+  cat >"$slot_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${native_binary}",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "files": ["${native_binary}", "LICENSE.md"]
+}
+JSON
+
+  test -s "$slot_dir/$native_binary"
+  test ! -L "$slot_dir/$native_binary"
+  grep -q '"openharmony"' "$slot_dir/package.json"
+
+  node - "$slot_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(manifest.main, binary);
+assert.deepEqual(manifest.os, ['openharmony']);
+assert.deepEqual(manifest.cpu, ['arm64']);
+assert.ok(manifest.files.includes(binary));
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const bytes = fs.readFileSync(binaryPath);
+for (const marker of [
+  'napi_register_module_v1',
+  'OH_Bluetooth_GetBluetoothSwitchState',
+  'libbluetooth_ndk.so',
+]) {
+  assert.ok(bytes.includes(Buffer.from(marker)), `binding must contain ${marker}`);
+}
+const addon = require(binaryPath);
+for (const name of [
+  'AdapterEmitter',
+  'BluetoothDevice',
+  'BluetoothRemoteGattCharacteristic',
+  'BluetoothRemoteGattDescriptor',
+  'BluetoothRemoteGattServer',
+  'BluetoothRemoteGattService',
+  'getAdapters',
+  'getAvailability',
+  'nativeGetDevices',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+const emitter = new addon.AdapterEmitter();
+for (const method of [
+  'startScan', 'stopScan', 'addConnect', 'removeConnect',
+  'addDisconnect', 'removeDisconnect', 'addServicesModified', 'removeServicesModified',
+]) {
+  assert.equal(typeof emitter[method], 'function', `missing AdapterEmitter.${method}`);
+}
+for (const [name, methods] of Object.entries({
+  BluetoothDevice: ['gatt', 'nativeForget', 'watchAdvertisements', 'unwatchAdvertisements'],
+  BluetoothRemoteGattDescriptor: ['nativeReadValue', 'nativeWriteValue'],
+  BluetoothRemoteGattCharacteristic: [
+    'getDescriptors', 'nativeReadValue', 'nativeWriteValueWithResponse',
+    'nativeWriteValueWithoutResponse', 'nativeStartNotifications', 'nativeStopNotifications',
+  ],
+  BluetoothRemoteGattService: ['getCharacteristics', 'getIncludedService', 'getIncludedServices'],
+  BluetoothRemoteGattServer: ['nativeConnect', 'nativeDisconnect', 'nativeGetPrimaryServices'],
+})) {
+  for (const method of methods) {
+    assert.equal(typeof addon[name].prototype[method], 'function', `missing ${name}.${method}`);
+  }
+}
+(async () => {
+  assert.equal(typeof await addon.getAvailability(0), 'boolean');
+  let adapters = null;
+  try {
+    adapters = await addon.getAdapters();
+  } catch (error) {
+    assert.match(error.message, /getAdapters error|adapter error/);
+  }
+  if (adapters !== null) {
+    assert.ok(Array.isArray(adapters));
+    for (const adapter of adapters) {
+      assert.equal(typeof adapter.index, 'number');
+      assert.equal(typeof adapter.address, 'string');
+      assert.equal(typeof adapter.active, 'boolean');
+    }
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
+
+slot_openharmony_arm64_package() {
+  cd "$slot_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node - "$slot_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(manifest.version, version, 'slot manifest must keep the bare upstream version until normalize');
+assert.equal(manifest.main, binary);
+assert.deepEqual(manifest.os, ['openharmony']);
+assert.deepEqual(manifest.cpu, ['arm64']);
+assert.ok(Array.isArray(manifest.files) && manifest.files.includes(binary));
+assert.ok(fs.existsSync(path.join(root, 'LICENSE.md')));
+const stat = fs.lstatSync(path.join(root, binary));
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(path.join(root, binary));
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('OH_Bluetooth_GetBluetoothSwitchState')), 'OpenHarmony NDK backend marker is missing');
+assert.ok(bytes.includes(Buffer.from('libbluetooth_ndk.so')), 'OpenHarmony NDK library name is missing');
+const addon = require(path.join(root, binary));
+for (const name of [
+  'AdapterEmitter', 'BluetoothDevice', 'BluetoothRemoteGattCharacteristic',
+  'BluetoothRemoteGattDescriptor', 'BluetoothRemoteGattServer',
+  'BluetoothRemoteGattService', 'getAdapters', 'getAvailability', 'nativeGetDevices',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+(async () => {
+  assert.equal(typeof await addon.getAvailability(0), 'boolean');
+  let adapters = null;
+  try {
+    adapters = await addon.getAdapters();
+  } catch (error) {
+    assert.match(error.message, /getAdapters error|adapter error/);
+  }
+  if (adapters !== null) assert.ok(Array.isArray(adapters));
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}

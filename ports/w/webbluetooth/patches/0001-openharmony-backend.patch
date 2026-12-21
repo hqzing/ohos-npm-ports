@@ -1,0 +1,58 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,9 @@
+
+ mod bluetooth_device;
+
++#[cfg(target_env = "ohos")]
++mod openharmony;
++
+ use bluetooth_device::{BluetoothAdapterInfo, BluetoothDevice};
+ use btleplug::api::{Central, CentralEvent, Manager as _, ScanFilter};
+ use btleplug::platform::Manager;
+@@ -37,6 +40,18 @@
+ }
+
+ async fn adapter(adapterIndex: u32) -> Result<btleplug::platform::Adapter> {
++    #[cfg(target_env = "ohos")]
++    if let Some(available) = openharmony::availability() {
++        if !available {
++            return Err(Error::from_reason(
++                "adapter error: OpenHarmony Bluetooth is disabled",
++            ));
++        }
++        if adapterIndex != 0 {
++            return Err(Error::from_reason("adapter error: adapter not found"));
++        }
++    }
++
+     let manager = Manager::new()
+         .await
+         .map_err(|err| Error::from_reason(format!("adapter error: {err}")))?;
+@@ -309,6 +324,15 @@
+
+ #[napi]
+ pub async fn getAdapters() -> Result<Vec<BluetoothAdapterInfo>> {
++    #[cfg(target_env = "ohos")]
++    if let Some((address, active)) = openharmony::adapter_info() {
++        return Ok(vec![BluetoothAdapterInfo {
++            index: 0,
++            address,
++            active,
++        }]);
++    }
++
+     let manager = Manager::new()
+         .await
+         .map_err(|err| Error::from_reason(format!("getAdapters error: {err}")))?;
+@@ -330,5 +354,10 @@
+
+ #[napi]
+ pub async fn getAvailability(adapterIndex: u32) -> Result<bool> {
++    #[cfg(target_env = "ohos")]
++    if let Some(available) = openharmony::availability() {
++        return Ok(available);
++    }
++
+     Ok(adapter(adapterIndex).await.is_ok())
+ }
