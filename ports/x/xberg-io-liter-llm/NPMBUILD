@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+pkgname="xberg-io-liter-llm"
+upstream="@xberg-io/liter-llm"
+version="3.0.7"
+revision=1
+source="https://registry.npmjs.org/@xberg-io/liter-llm/-/liter-llm-${version}.tgz"
+sha256="ffe9ae3e484bf1df0f0f32b4ff7e0d9bcb8bf3813e46730026912705131f526f"
+resource "upstream_source" \
+  "https://codeload.github.com/xberg-io/liter-llm/tar.gz/refs/tags/v${version}" \
+  "6f664640d397f88055bc20e7362494d321ff83f95ad591e0f58af3c48b254bcc"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/cargo-target"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+native_binary="liter-llm-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  # Upstream publishes desktop binaries and optional platform packages only.
+  # Teach its napi-rs loader to try the package-local OpenHarmony binding and
+  # then the OpenHarmony slot package built from the tagged Rust workspace.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q "openharmony-arm64" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -qF "$slot_package" index.js
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+}
+
+package() {
+  cd "$package_dir"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+
+  node - "$version" "$slot_package" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.exports['.'].require, './index.js');
+assert.equal(pkg.exports['.'].import, './index.mjs');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const entry of ['index.js', 'binding.cjs', 'index.mjs', 'index.d.ts', '*.node']) {
+  assert.ok(pkg.files.includes(entry), `published files missing ${entry}`);
+}
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith('@xberg-io/liter-llm-')) {
+    assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+  }
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.ok(loader.includes(`["openharmony", "arm64", null, "./${binary}", "${slotPackage}"]`));
+assert.equal(fs.existsSync(binary), false, 'OpenHarmony binding belongs to the slot package');
+for (const file of [
+  'liter-llm-node.linux-x64-gnu.node',
+  'liter-llm-node.linux-arm64-gnu.node',
+  'liter-llm-node.darwin-arm64.node',
+  'liter-llm-node.win32-x64-msvc.node',
+  'liter-llm-node.win32-arm64-msvc.node',
+]) {
+  assert.ok(fs.existsSync(file), `upstream desktop binding is missing: ${file}`);
+}
+console.log('main package manifest and OpenHarmony loader wiring OK');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! brew list --versions ohos-sdk-native >/dev/null 2>&1; then
+    brew install -y ohos-sdk-native
+  fi
+  local ohos_sdk
+  ohos_sdk="$(brew --prefix ohos-sdk-native)"
+  test -x "$ohos_sdk/build-tools/cmake/bin/cmake"
+  # aws-lc-sys builds its bundled crypto library with CMake when hf-hub's
+  # ureq TLS feature enables aws-lc-rs; use the OpenHarmony native toolchain
+  # and disable CPU jitter entropy on OHOS.
+  export PATH="$ohos_sdk/build-tools/cmake/bin:$PATH"
+  export OHOS_SDK_NATIVE="$ohos_sdk"
+  export LIBCLANG_PATH="$ohos_sdk/llvm/lib"
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+  grep -q "version = \"${version}\"" Cargo.toml
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p liter-llm-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libliter_llm_node.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$target_dir/release/libliter_llm_node.so" "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$source_dir/crates/liter-llm-node/LICENSE" "$slot_package_dir/LICENSE"
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE"],
+  "engines": { "node": ">=22" }
+}
+EOF
+  node - "$slot_package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binary);
+assert.ok(pkg.files.includes(binary));
+assert.ok(pkg.files.includes('LICENSE'));
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require(binaryPath);
+assert.equal(typeof native.allProviders, 'function');
+assert.equal(typeof native.capabilities, 'function');
+assert.equal(typeof native.completionCost, 'function');
+assert.equal(typeof native.encodeDataUrl, 'function');
+const providers = native.allProviders();
+assert.ok(providers.length > 100, 'provider registry must be embedded');
+assert.ok(providers.some((provider) => provider.name === 'openai'));
+assert.equal(native.capabilities('openai').functionCalling, true);
+assert.equal(native.capabilities('openharmony-unknown').vision, false);
+const cost = native.completionCost('gpt-4o', 1000, 500);
+assert.ok(Math.abs(cost - 0.0075) < 1e-9, `unexpected gpt-4o cost ${cost}`);
+assert.equal(native.completionCost('openharmony-unknown-model', 100, 50), null);
+assert.equal(native.encodeDataUrl(Buffer.from('hi'), 'text/plain'), 'data:text/plain;base64,aGk=');
+const decoded = native.decodeDataUrl('data:text/plain;base64,aGk=');
+assert.equal(decoded.mime, 'text/plain');
+assert.equal(Buffer.from(decoded.data).toString(), 'hi');
+assert.equal(native.decodeDataUrl('https://example.com/image.png'), null);
+native.validateTools('openai', [{ toolType: 'function', function: { name: 'get_weather', parameters: { type: 'object', properties: {} } } }]);
+assert.throws(() => native.validateTools('anthropic', [{ toolType: 'function', function: { name: 'get.weather', parameters: { type: 'object' } } }]));
+console.log('OpenHarmony native binding loads and implements the core API OK');
+JS
+}

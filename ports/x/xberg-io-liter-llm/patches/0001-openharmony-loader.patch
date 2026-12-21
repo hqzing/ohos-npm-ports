@@ -1,0 +1,10 @@
+--- a/index.js
++++ b/index.js
+@@ -40,6 +40,7 @@
+   // Optional-dep packages are named after `napi.packageName` (npm subpackage names),
+   // which inherits any scope prefix from the parent package.
+   const targets = [
++    ["openharmony", "arm64", null, "./liter-llm-node.openharmony-arm64.node", "@ohos-npm-ports/xberg-io-liter-llm-openharmony-arm64"],
+     ["linux", "x64", "gnu", "./liter-llm-node.linux-x64-gnu.node", "@xberg-io/liter-llm-linux-x64-gnu"],
+     ["linux", "arm64", "gnu", "./liter-llm-node.linux-arm64-gnu.node", "@xberg-io/liter-llm-linux-arm64-gnu"],
+     ["darwin", "arm64", null, "./liter-llm-node.darwin-arm64.node", "@xberg-io/liter-llm-darwin-arm64"],
