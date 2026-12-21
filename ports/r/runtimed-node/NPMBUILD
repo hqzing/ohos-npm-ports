@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+pkgname="runtimed-node"
+upstream="@runtimed/node"
+version="0.9.0"
+revision=1
+# The npm release records its source commit in package.json nteractRelease;
+# no matching GitHub release tag is guaranteed, so keep the pin manual.
+bump=false
+source="https://registry.npmjs.org/@runtimed/node/-/node-${version}.tgz"
+sha256="69edd8b58f2ae449b1da9ad9987eb1afe06e840072a7ca842f51c4e638194fa2"
+resource "upstream_source" \
+  "https://codeload.github.com/nteract/nteract/tar.gz/66ed4ce9bcad632a047e159b65866c8d4b79e476" \
+  "6ad6c89c80e48679d7a2d9f39c53864d9416e1dbd76df6dc4f993b1c8553d8f8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="src/runtimed-node.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+
+  # The container Rust toolchain already targets OpenHarmony aarch64. Drop
+  # upstream's rustup channel pin so cargo never tries to install it.
+  rm -f rust-toolchain.toml
+
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p runtimed-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libruntimed_node.so"
+
+  cd "$package_dir"
+
+  # The npm tarball ships only the JS wrapper, types, and generated napi-rs
+  # loader. Build the cdylib from the matching source commit and place it in
+  # the package-local path probed by the upstream OpenHarmony arm64 branch.
+  cp "$CARGO_TARGET_DIR/release/libruntimed_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  grep -q "process.platform === 'openharmony'" src/binding.cjs
+  grep -q "./runtimed-node.openharmony-arm64.node" src/binding.cjs
+  for file in src/*.cjs; do
+    node --check "$file"
+  done
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './src/index.cjs');
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+for (const entry of ['README.md', 'src/index.cjs', 'src/binding.cjs', 'src/session.cjs', 'src/execution-store.cjs', binary]) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'upstream desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must track ${version}`);
+}
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'native binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'native binding must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'native binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'native binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'native binding must target AArch64');
+
+const binding = require('./src/binding.cjs');
+for (const name of [
+  'defaultSocketPath',
+  'socketPathForChannel',
+  'initializeEnvironmentYml',
+  'createNotebook',
+  'openNotebook',
+  'openNotebookPath',
+  'createRelay',
+  'connectRelay',
+  'openRelayPath',
+  'queryDaemonInfo',
+  'readParquetFile',
+  'summarizeParquetFile',
+  'readArrowFile',
+  'readArrowChunks',
+  'summarizeArrowFile',
+  'summarizeArrowChunks',
+  'blobStorePath',
+  'resolveBlobPath',
+  'openTelemetryRegistration',
+]) {
+  assert.equal(typeof binding[name], 'function', `missing native export ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binary)),
+  `OpenHarmony loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+assert.match(binding.defaultSocketPath(), /runtimed\.sock$/);
+assert.equal(typeof binding.socketPathForChannel('stable'), 'string');
+assert.equal(typeof binding.socketPathForChannel('nightly'), 'string');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -d node_modules
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "process.platform === 'openharmony'" src/binding.cjs
+  grep -q "./runtimed-node.openharmony-arm64.node" src/binding.cjs
+  for file in src/*.cjs; do
+    node --check "$file"
+  done
+
+  node - "$version" "$native_binary" \
+    "$source_dir/packages/sift/public/polars-utf8view.arrow" \
+    "$source_dir/packages/sift/public/datasets/mathnet-image-sample.parquet" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const [version, binary, arrowFixture, parquetFixture] = process.argv.slice(2);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './src/index.cjs');
+assert.equal(pkg.types, './src/index.d.ts');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.scripts, undefined);
+assert.ok(pkg.files.includes(binary), 'OpenHarmony binding must be published');
+assert.ok(pkg.files.includes('src/binding.cjs'));
+assert.ok(pkg.files.includes('src/session.cjs'));
+assert.ok(pkg.files.includes('src/execution-store.cjs'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5);
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] drifted`);
+}
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const binding = require('./src/binding.cjs');
+const relay = require('./src/relay.cjs');
+const electron = require('./src/electron.cjs');
+assert.equal(typeof relay.RelaySession, 'function');
+assert.equal(typeof relay.createRelay, 'function');
+assert.equal(typeof electron.serveElectronNotebookHost, 'function');
+assert.equal(electron.ELECTRON_HOST_PROTOCOL_VERSION, 1);
+
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binary)),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+
+(async () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'runtimed-node-package-'));
+  try {
+    const envDir = path.join(scratch, 'env');
+    fs.mkdirSync(envDir);
+    const manifest = await binding.initializeEnvironmentYml({
+      directory: envDir,
+      name: 'package-check',
+      dependencies: ['numpy>=2', 'pandas'],
+      python: '>=3.11,<3.13',
+      channels: ['conda-forge'],
+    });
+    assert.match(manifest, /environment\.yml$/);
+    const manifestText = fs.readFileSync(manifest, 'utf8');
+    assert.match(manifestText, /name: "package-check"/);
+    assert.match(manifestText, /python>=3\.11,<3\.13/);
+    assert.match(manifestText, /numpy>=2/);
+    assert.match(manifestText, /pandas/);
+
+    const blobRoot = path.join(scratch, 'blobs');
+    const socketPath = path.join(scratch, 'daemon.sock');
+    const blobFile = path.join(blobRoot, 'ab', 'cdef0123456789');
+    fs.mkdirSync(path.dirname(blobFile), { recursive: true });
+    fs.writeFileSync(blobFile, 'blob');
+    assert.equal(path.resolve(binding.blobStorePath(socketPath)), path.resolve(blobRoot));
+    assert.equal(path.resolve(binding.resolveBlobPath('abcdef0123456789', socketPath)), path.resolve(blobFile));
+    assert.equal(binding.resolveBlobPath('not-a-hash', socketPath), null);
+
+    assert.equal(binding.summarizeArrowFile(arrowFixture).numRows, 100);
+    assert.deepEqual(binding.readArrowFile(arrowFixture, 0, 2).rows.map((row) => row[0]), ['0', '1']);
+    assert.equal(binding.summarizeArrowChunks([arrowFixture, arrowFixture]).numRows, 200);
+    assert.deepEqual(
+      binding.readArrowChunks([arrowFixture, arrowFixture], 98, 3).rows.map((row) => row[0]),
+      ['98', '99', '0'],
+    );
+    assert.equal(binding.summarizeParquetFile(parquetFixture).numRows, 5);
+    assert.equal(binding.readParquetFile(parquetFixture, 0, 2).rows.length, 2);
+
+    assert.equal(await binding.queryDaemonInfo({ socketPath: path.join(scratch, 'missing.sock') }), null);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
