@@ -1,0 +1,14 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -30,6 +30,11 @@
+             "<!@(node -p \"require('fs').readdirSync('src').map(f=>'src/'+f).join(' ')\")"
+           ]
+         }],
++        ['OS=="openharmony"', {
++          "sources": [
++            "<!@(node -p \"require('fs').readdirSync('src').map(f=>'src/'+f).join(' ')\")"
++          ]
++        }],
+         ['OS=="win"', {
+           'defines': [
+             '_Static_assert=static_assert'

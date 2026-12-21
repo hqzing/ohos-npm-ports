@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+pkgname="stoprocent-bluetooth-hci-socket"
+upstream="@stoprocent/bluetooth-hci-socket"
+version="2.3.0"
+revision=1
+source="https://registry.npmjs.org/@stoprocent/bluetooth-hci-socket/-/bluetooth-hci-socket-${version}.tgz"
+sha256="e0c0d8422c000b5c93ef975d2b03109034dce1d6aab47ee9b9a826eb7b08d7dd"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/@stoprocent+bluetooth-hci-socket.napi.node"
+
+prepare() {
+  extract_source "$package_dir"
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    node-gyp@12.4.0 node-addon-api@8.3.1 node-gyp-build@4.8.4
+}
+
+build() {
+  local node_prefix
+
+  node_prefix="$(brew --prefix)"
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-driver-selection.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-binding-gyp.patch"
+  grep -Fq "platform === 'openharmony'" index.js
+  grep -Fq 'OS=="openharmony"' binding.gyp
+
+  node - <<'NODE'
+const fs = require('node:fs');
+const file = 'package.json';
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+const osList = Array.isArray(pkg.os) ? pkg.os : [];
+if (!osList.includes('openharmony')) osList.push('openharmony');
+pkg.os = osList;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -Fq '"openharmony"' package.json
+
+  export NODE_PATH="$tools_dir/node_modules"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  test -x "$tools_dir/node_modules/.bin/node-gyp"
+
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/bluetooth_hci_socket.node
+
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/bluetooth_hci_socket.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  rm -rf build tools
+
+  node --check index.js
+  node --check lib/native.js
+  node --check lib/uart.js
+  node --check lib/usb.js
+  node --check lib/unsupported.js
+  node --check lib/uart/hci-serial-parser.js
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuildRel = process.argv[2];
+const prebuild = path.resolve(prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(prebuild);
+assert.equal(typeof native.BluetoothHciSocket, 'function');
+const pkg = require('./package.json');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+
+const BluetoothHciSocket = require('./');
+assert.equal(BluetoothHciSocket.name, 'BluetoothHciSocketWrapped');
+const socket = new BluetoothHciSocket();
+socket.on('error', () => {});
+for (const method of [
+  'bindRaw', 'bindUser', 'bindControl', 'isDevUp', 'getDeviceList',
+  'setFilter', 'start', 'stop', 'write', 'reset', 'cleanup',
+]) {
+  assert.equal(typeof socket[method], 'function', `missing native method: ${method}`);
+}
+assert.ok(Array.isArray(socket.getDeviceList()));
+assert.equal(typeof socket.isDevUp(), 'boolean');
+const loaded = Object.keys(require.cache).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${prebuildRel}`)),
+  'node-gyp-build did not load the packaged OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e tools
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s prebuilds/linux-arm64/@stoprocent+bluetooth-hci-socket.armv8.node
+  test -s prebuilds/darwin-x64+arm64/@stoprocent+bluetooth-hci-socket.node
+  test -s prebuilds/win32-x64/@stoprocent+bluetooth-hci-socket.node
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    return 1
+  fi
+
+  grep -Fq "platform === 'openharmony'" index.js
+  grep -Fq 'OS=="openharmony"' binding.gyp
+  node --check index.js
+  node --check lib/native.js
+  node --check lib/uart.js
+  node --check lib/usb.js
+  node --check lib/unsupported.js
+  node --check lib/uart/hci-serial-parser.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuildRel = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+
+const prebuild = path.resolve(prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(prebuild);
+assert.equal(typeof native.BluetoothHciSocket, 'function');
+const BluetoothHciSocket = require('./');
+assert.equal(BluetoothHciSocket.name, 'BluetoothHciSocketWrapped');
+const socket = new BluetoothHciSocket();
+socket.on('error', () => {});
+assert.ok(Array.isArray(socket.getDeviceList()));
+assert.equal(typeof socket.isDevUp(), 'boolean');
+const loaded = Object.keys(require.cache).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${prebuildRel}`)),
+  'node-gyp-build did not select the packaged OpenHarmony addon',
+);
+NODE
+}
