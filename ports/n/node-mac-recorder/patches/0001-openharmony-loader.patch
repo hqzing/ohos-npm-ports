@@ -1,0 +1,113 @@
+--- a/index.js
++++ b/index.js
+@@ -31,7 +31,9 @@
+
+ // Native modülü yükle
+ let nativeBinding;
+-if (!USE_ELECTRON_SAFE) {
++if (process.platform === "openharmony") {
++  nativeBinding = require("./openharmony-backend.js");
++} else if (!USE_ELECTRON_SAFE) {
+   try {
+     nativeBinding = require("./build/Release/mac_recorder.node");
+   } catch (error) {
+--- a/window-selector.js
++++ b/window-selector.js
+@@ -3,17 +3,21 @@
+
+ // Native modülü yükle
+ let nativeBinding;
+-try {
+-	nativeBinding = require("./build/Release/mac_recorder.node");
+-} catch (error) {
++if (process.platform === "openharmony") {
++	nativeBinding = require("./openharmony-backend.js");
++} else {
+ 	try {
+-		nativeBinding = require("./build/Debug/mac_recorder.node");
+-	} catch (debugError) {
+-		throw new Error(
+-			'Native module not found. Please run "npm run build" to compile the native module.\n' +
+-				"Original error: " +
+-				error.message
+-		);
++		nativeBinding = require("./build/Release/mac_recorder.node");
++	} catch (error) {
++		try {
++			nativeBinding = require("./build/Debug/mac_recorder.node");
++		} catch (debugError) {
++			throw new Error(
++				'Native module not found. Please run "npm run build" to compile the native module.\n' +
++					"Original error: " +
++					error.message
++			);
++		}
+ 	}
+ }
+
+--- a/recorder-worker.js
++++ b/recorder-worker.js
+@@ -15,18 +15,22 @@
+
+ // Load native binding directly
+ let nativeBinding;
+-try {
+-    nativeBinding = require('./build/Release/mac_recorder.node');
+-} catch (error) {
++if (process.platform === 'openharmony') {
++    nativeBinding = require('./openharmony-backend.js');
++} else {
+     try {
+-        nativeBinding = require('./build/Debug/mac_recorder.node');
+-    } catch (debugError) {
+-        sendToParent({
+-            type: 'error',
+-            message: 'Native module not found',
+-            error: error.message
+-        });
+-        process.exit(1);
++        nativeBinding = require('./build/Release/mac_recorder.node');
++    } catch (error) {
++        try {
++            nativeBinding = require('./build/Debug/mac_recorder.node');
++        } catch (debugError) {
++            sendToParent({
++                type: 'error',
++                message: 'Native module not found',
++                error: error.message
++            });
++            process.exit(1);
++        }
+     }
+ }
+
+--- a/electron-safe-index.js
++++ b/electron-safe-index.js
+@@ -6,6 +6,11 @@
+ let electronSafeNativeBinding;
+
+ function loadElectronSafeModule() {
++	if (process.platform === "openharmony") {
++		electronSafeNativeBinding = require("./openharmony-backend.js");
++		console.log("✅ Loaded OpenHarmony compatibility backend");
++		return true;
++	}
+ 	try {
+ 		// Try to load electron-safe build first
+ 		electronSafeNativeBinding = require("./build/Release/mac_recorder_electron.node");
+--- a/install.js
++++ b/install.js
+@@ -4,6 +4,13 @@
+
+ console.log("🔨 Building native macOS recorder module...\n");
+
++// OpenHarmony uses the packaged compatibility backend and does not build the
++// macOS Objective-C++ addon during installation.
++if (process.platform === "openharmony") {
++	console.log("✅ OpenHarmony compatibility backend selected; skipping macOS native build");
++	process.exit(0);
++}
++
+ // Check if we're on macOS
+ if (process.platform !== "darwin") {
+ 	console.error("❌ This package only works on macOS");

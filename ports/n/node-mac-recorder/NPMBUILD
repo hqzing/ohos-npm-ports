@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+pkgname="node-mac-recorder"
+upstream="node-mac-recorder"
+version="2.24.30"
+revision=1
+source="https://registry.npmjs.org/node-mac-recorder/-/node-mac-recorder-2.24.30.tgz"
+sha256="690a1e8fa4f0ba9bf5dc5b9bed28cb31f4464069080f8a7f39c1866ae6345e0c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+backend_file="openharmony-backend.js"
+media_addon="openharmony-media.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_include
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream macOS loader and native build paths, and route
+  # OpenHarmony to the portable compatibility backend without Xcode.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" index.js
+  grep -Fq 'require("./openharmony-backend.js")' index.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" window-selector.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" recorder-worker.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" electron-safe-index.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" install.js
+  grep -Fq "process.platform !== \"darwin\"" install.js
+  node --check index.js
+  node --check window-selector.js
+  node --check recorder-worker.js
+  node --check electron-safe-index.js
+  node --check install.js
+
+  # Build the small N-API bridge that dlopens OpenHarmony display, audio and
+  # screen-capture libraries at runtime. It has no link-time dependency on
+  # those libraries so headless hosts can still load it.
+  node_include="$(node -p 'process.config.variables.node_prefix')/include/node"
+  test -f "$node_include/node_api.h"
+  clang -shared -fPIC -O2 -std=gnu99 \
+    -I"$node_include" \
+    "$NPMBUILD_DIR/openharmony-media.c" \
+    -ldl \
+    -o "$media_addon"
+  test -s "$media_addon"
+  test ! -L "$media_addon"
+  llvm-strip --strip-all "$media_addon"
+  chmod 0644 "$media_addon"
+
+  cp "$NPMBUILD_DIR/$backend_file" "$backend_file"
+  cp "$NPMBUILD_DIR/README.md" README.md
+  chmod 0644 "$backend_file" README.md
+  test -s "$backend_file"
+  test ! -L "$backend_file"
+
+  manifest_add_files package.json "$backend_file" "$media_addon"
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+const systems = new Set(Array.isArray(pkg.os) ? pkg.os : []);
+systems.add('openharmony');
+pkg.os = [...systems];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(pkg.os.includes('openharmony'), 'package must declare OpenHarmony support');
+assert.ok(pkg.os.includes('darwin'), 'macOS support must be preserved');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('openharmony-backend.js'), 'backend must be published');
+assert.ok(pkg.files.includes('openharmony-media.node'), 'OpenHarmony media bridge must be published');
+assert.equal(pkg.gypfile, true, 'macOS gypfile metadata must be preserved');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string', 'macOS build dependency must be preserved');
+NODE
+
+  grep -Fq '"openharmony"' package.json
+  grep -Fq '"openharmony-backend.js"' package.json
+  grep -Fq '"openharmony-media.node"' package.json
+  node --check "$backend_file"
+
+  node - "$package_dir" "$media_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const [root, mediaAddon] = process.argv.slice(2);
+
+(async () => {
+const stat = fs.lstatSync(mediaAddon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'media bridge must be a regular file');
+assert.ok(stat.size > 0, 'media bridge must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'media bridge must not be executable');
+const binary = fs.readFileSync(mediaAddon);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'media bridge must be ELF');
+assert.equal(header[4], 2, 'media bridge must be 64-bit ELF');
+assert.equal(header[5], 1, 'media bridge must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'media bridge must target AArch64');
+for (const marker of [
+  'libnative_display_manager.so',
+  'libohaudio.so',
+  'libnative_avscreen_capture.so',
+  'OH_NativeDisplayManager_GetDefaultDisplayWidth',
+  'OH_AudioRoutingManager_GetDevices',
+  'OH_AVScreenCapture_StartScreenRecording',
+]) {
+  assert.ok(binary.includes(Buffer.from(marker)), `media bridge is missing ${marker}`);
+}
+const bridge = require(path.resolve(mediaAddon));
+for (const name of [
+  'capabilities', 'getDisplays', 'getAudioDevices',
+  'startScreenRecording', 'stopScreenRecording', 'isScreenRecording',
+]) {
+  assert.equal(typeof bridge[name], 'function', `missing bridge export ${name}`);
+}
+assert.equal(typeof bridge.capabilities().displayManager, 'boolean');
+assert.ok(Array.isArray(bridge.getDisplays()));
+assert.ok(Array.isArray(bridge.getAudioDevices()));
+
+process.env.OHOS_RECORDER_HEADLESS_CAPTURE = '1';
+const MacRecorder = require(root);
+assert.equal(typeof MacRecorder, 'function');
+assert.equal(typeof MacRecorder.WindowSelector, 'function');
+const recorder = new MacRecorder();
+assert.ok((await recorder.getDisplays()).length > 0);
+assert.ok((await recorder.getWindows()).length > 0);
+assert.ok(Array.isArray(await recorder.getAudioDevices()));
+assert.ok(Array.isArray(await recorder.getCameraDevices()));
+const cursor = recorder.getCursorPosition();
+assert.equal(typeof cursor.x, 'number');
+assert.equal(typeof cursor.y, 'number');
+const thumbnail = await recorder.getWindowThumbnail(101, { maxWidth: 64, maxHeight: 48 });
+assert.ok(thumbnail.startsWith('data:image/png;base64,'));
+
+const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'node-mac-recorder-build-'));
+try {
+  const output = path.join(workDir, 'capture.mov');
+  const result = await recorder.startRecording(output, { frameRate: 30, quality: 'low' });
+  assert.equal(recorder.getStatus().isRecording, true);
+  const stopped = await recorder.stopRecording();
+  assert.equal(stopped.code, 0);
+  assert.ok(fs.existsSync(stopped.outputPath));
+  assert.equal(fs.readFileSync(stopped.outputPath).subarray(4, 8).toString('ascii'), 'ftyp');
+  assert.ok(result.endsWith('.mov'));
+} finally {
+  fs.rmSync(workDir, { recursive: true, force: true });
+}
+
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(root, 'openharmony-media.node')),
+  'OpenHarmony media bridge was not loaded',
+);
+assert.ok(
+  !loaded.some((file) => file.endsWith('mac_recorder.node')),
+  'macOS addon must not be loaded on OpenHarmony',
+);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(root, 'openharmony-backend.js')),
+  'OpenHarmony backend was not loaded',
+);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$backend_file"
+  test -s "$media_addon"
+  test -s README.md
+  test ! -L "$backend_file"
+  test ! -L "$media_addon"
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" index.js
+  grep -Fq 'require("./openharmony-backend.js")' index.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" window-selector.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" recorder-worker.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" electron-safe-index.js
+  grep -Eq "process\.platform === [\"'\"]openharmony[\"'\"]" install.js
+  grep -Fq 'build/Release/mac_recorder.node' index.js
+  grep -Fq 'build/Release/mac_recorder.node' window-selector.js
+  grep -Fq 'build/Release/mac_recorder.node' recorder-worker.js
+  node --check index.js
+  node --check window-selector.js
+  node --check recorder-worker.js
+  node --check electron-safe-index.js
+  node --check install.js
+  node --check "$backend_file"
+  node install.js
+
+  node - "$package_dir" "$version" "$backend_file" "$media_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, backendFile, mediaAddon] = process.argv.slice(2);
+(async () => {
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.license, 'MIT');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'), 'package must declare OpenHarmony');
+assert.ok(pkg.os.includes('darwin'), 'package must preserve macOS support');
+assert.equal(pkg.gypfile, true, 'macOS gypfile metadata must be preserved');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string', 'macOS build dependency must be preserved');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(backendFile), 'backend must be published');
+assert.ok(pkg.files.includes(mediaAddon), 'media bridge must be published');
+assert.ok(pkg.files.includes('install.js'), 'install script must remain published');
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+for (const file of [backendFile, mediaAddon]) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+}
+const addonStat = fs.lstatSync(mediaAddon);
+assert.equal(addonStat.mode & 0o111, 0, 'media bridge must not be executable');
+const binary = fs.readFileSync(mediaAddon);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'media bridge must be ELF');
+assert.equal(header[4], 2, 'media bridge must be 64-bit ELF');
+assert.equal(header[5], 1, 'media bridge must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'media bridge must target AArch64');
+for (const marker of [
+  'libnative_display_manager.so',
+  'libohaudio.so',
+  'libnative_avscreen_capture.so',
+  'OH_AVScreenCapture_Create',
+]) {
+  assert.ok(binary.includes(Buffer.from(marker)), `media bridge is missing ${marker}`);
+}
+
+process.env.OHOS_RECORDER_HEADLESS_CAPTURE = '1';
+const MacRecorder = require(root);
+const recorder = new MacRecorder();
+const displays = await recorder.getDisplays();
+assert.ok(displays.length > 0, 'at least one display must be reported');
+const windows = await recorder.getWindows();
+assert.ok(windows.length > 0, 'at least one window must be reported');
+assert.equal(typeof recorder.getCursorPosition().cursorType, 'string');
+assert.deepEqual(await recorder.checkPermissions(), {
+  screenRecording: true,
+  accessibility: true,
+  microphone: true,
+});
+const thumbnail = await recorder.getWindowThumbnail(windows[0].id, { maxWidth: 64, maxHeight: 48 });
+assert.ok(thumbnail.startsWith('data:image/png;base64,'));
+const png = Buffer.from(thumbnail.split(',')[1], 'base64');
+assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const displayThumbnail = await recorder.getDisplayThumbnail(displays[0].id, { maxWidth: 64, maxHeight: 48 });
+assert.ok(displayThumbnail.startsWith('data:image/png;base64,'));
+
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(root, 'openharmony-media.node')),
+  'OpenHarmony media bridge was not loaded',
+);
+assert.ok(!loaded.some((file) => file.endsWith('mac_recorder.node')), 'macOS addon must not be loaded');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(root, 'openharmony-backend.js')),
+  'OpenHarmony backend was not loaded',
+);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
