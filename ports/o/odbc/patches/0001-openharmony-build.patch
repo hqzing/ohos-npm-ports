@@ -1,0 +1,29 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,4 +1,8 @@
+ {
++  'variables' : {
++    'module_name' : 'odbc',
++    'module_path' : './lib/bindings/napi-v8',
++  },
+   'targets' : [
+     {
+       'target_name' : 'odbc',
+@@ -13,11 +17,15 @@
+         '<!@(node -p "require(\'node-addon-api\').include")'
+       ],
+       'defines' : [
+-        'NAPI_VERSION=<(napi_build_version)'
++        'NAPI_VERSION=8'
+       ],
+       'conditions' : [
+-        [ 'OS == "linux"', {
++        [ 'OS == "linux" or OS == "openharmony"', {
++          'include_dirs' : [
++            '<!(pkg-config --variable=includedir odbc)'
++          ],
+           'libraries' : [
++            '-L<!(pkg-config --variable=libdir odbc)',
+             '-lodbc'
+           ],
+           'cflags' : [

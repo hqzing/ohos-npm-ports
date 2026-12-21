@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+pkgname="odbc"
+upstream="odbc"
+version="2.6.0"
+revision=1
+source="https://registry.npmjs.org/odbc/-/odbc-${version}.tgz"
+sha256="d2f074726a546f3fb35629075362cee961c5d20fb437498d17e4a6f78170b2c9"
+dist_tag="latest"
+
+resource "darwin_arm64" \
+  "https://github.com/IBM/node-odbc/releases/download/v${version}/odbc-v${version}-darwin-arm64-napi-v8.tar.gz" \
+  "47d568e31cb626f2a258813e6f25bae0d3b71a687910fd04c1fa507949b9bf0a"
+resource "darwin_x64" \
+  "https://github.com/IBM/node-odbc/releases/download/v${version}/odbc-v${version}-darwin-x64-napi-v8.tar.gz" \
+  "de99b7831571124b2d94cc413a6565f6caf8287858db0a5bb98f7318ef6e4018"
+resource "linux_x64" \
+  "https://github.com/IBM/node-odbc/releases/download/v${version}/odbc-v${version}-linux-x64-napi-v8.tar.gz" \
+  "289fbe98d515bab2de28a06fd9e1fc2825994d38156a08a7be7f46fda5872160"
+resource "win32_x64" \
+  "https://github.com/IBM/node-odbc/releases/download/v${version}/odbc-v${version}-win32-x64-napi-v8.tar.gz" \
+  "f6ae8c9f167ed17d73844c15a6d16c832784ffb26cc82ac41598e838680b2228"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # Harmonybrew supplies the unixODBC development files and patchelf used to
+  # repair runtime paths in the packaged OpenHarmony driver manager.
+  brew install -y unixodbc patchelf
+  extract_source "$package_dir"
+  # Preserve the verified upstream desktop prebuilds in a platform layout
+  # that the patched loader can select without install-time downloads.
+  extract_resource "darwin_arm64" "$package_dir/prebuilds/darwin-arm64" --strip-components=1
+  extract_resource "darwin_x64" "$package_dir/prebuilds/darwin-x64" --strip-components=1
+  extract_resource "linux_x64" "$package_dir/prebuilds/linux-x64" --strip-components=1
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-x64" --strip-components=1
+}
+
+build() {
+  local brew_prefix
+  brew_prefix="$(brew --prefix)"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'OS == "linux" or OS == "openharmony"' binding.gyp
+  grep -q 'pkg-config --variable=includedir odbc' binding.gyp
+  grep -q 'NAPI_VERSION=8' binding.gyp
+  grep -q 'prebuilds' lib/odbc.js
+  grep -q 'prebuilds' lib/Pool.js
+
+  export PKG_CONFIG_PATH="$brew_prefix/opt/unixodbc/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export CC=clang
+  export CXX=clang++
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
+    --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/odbc.node
+
+  # Ship the OpenHarmony N-API addon with the unixODBC driver manager and its
+  # libltdl dependency co-located so consumers only need to add an ODBC driver.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/odbc.node prebuilds/openharmony-arm64/odbc.node
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    prebuilds/openharmony-arm64/odbc.node \
+    prebuilds/openharmony-arm64 \
+    "$brew_prefix/opt/unixodbc/lib" \
+    "$brew_prefix/opt/libtool/lib"
+  for file in prebuilds/openharmony-arm64/*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    llvm-strip --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  rm -rf build package-lock.json lib/bindings "$NPMBUILD_WORK_DIR/tools"
+
+  # The package is prebuilt for its supported platforms; no install-time
+  # download or node-gyp rebuild is needed, and no binding.gyp should trigger
+  # npm's implicit native rebuild.
+  manifest_remove_script package.json install build
+  manifest_remove_dependency dependencies package.json '@mapbox/node-pre-gyp' node-addon-api
+  manifest_set_files package.json 'src/' 'lib/' 'prebuilds/' 'CHANGELOG.md'
+  node -e '
+const fs = require("fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.gypfile = false;
+delete pkg.binary;
+fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+'
+  node --check lib/odbc.js
+  node --check lib/Pool.js
+  node --check lib/Connection.js
+  node --check lib/Cursor.js
+  node --check lib/Statement.js
+}
+
+package() {
+  local platform
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -e lib/bindings
+  for platform in darwin-arm64 darwin-x64 linux-x64 win32-x64; do
+    test -s "prebuilds/${platform}/odbc.node"
+    test ! -L "prebuilds/${platform}/odbc.node"
+  done
+  test -s prebuilds/openharmony-arm64/odbc.node
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  node --check lib/odbc.js
+  node --check lib/Pool.js
+  node --check lib/Connection.js
+  node --check lib/Cursor.js
+  node --check lib/Statement.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const version = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.name, 'odbc');
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('lib/') && pkg.files.includes('prebuilds/'));
+assert.ok(!pkg.files.includes('binding.gyp'));
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare', 'build']) {
+  assert.equal(pkg.scripts?.[name], undefined, 'unexpected script: ' + name);
+}
+for (const name of ['@mapbox/node-pre-gyp', 'node-addon-api']) {
+  assert.equal(pkg.dependencies?.[name], undefined, 'unexpected dependency: ' + name);
+}
+assert.ok(pkg.dependencies?.async, 'async runtime dependency is required by Pool');
+
+const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odbc-port-package-'));
+try {
+  fs.writeFileSync(path.join(configDir, 'odbcinst.ini'), '');
+  fs.writeFileSync(path.join(configDir, 'odbc.ini'), '');
+  process.env.ODBCSYSINI = configDir;
+  process.env.ODBCINI = path.join(configDir, 'odbc.ini');
+
+  const expectedBinding = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'odbc.node');
+  const odbc = require('./lib/odbc.js');
+  require('./lib/Pool.js');
+  assert.ok(require.cache[expectedBinding], 'loader did not load the packaged OpenHarmony binding');
+  assert.equal(odbc.ODBCVER, 896);
+  assert.equal(odbc.SQL_CHAR, 1);
+  assert.equal(odbc.SQL_VARCHAR, 12);
+  assert.equal(odbc.SQL_INTEGER, 4);
+  assert.equal(odbc.SQL_BIGINT, -5);
+  assert.equal(odbc.SQL_TYPE_TIMESTAMP, 93);
+  assert.equal(odbc.SQL_COMMIT, 0);
+  assert.equal(odbc.SQL_ROLLBACK, 1);
+  assert.equal(typeof odbc.connect, 'function');
+  assert.equal(typeof odbc.pool, 'function');
+
+  const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+  const bundled = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'libodbc.so.2');
+  assert.ok(maps.includes(bundled), 'bundled unixODBC driver manager was not loaded');
+
+  odbc.connect('DSN=odbc_port_missing').then(
+    () => {
+      throw new Error('connection to a missing DSN unexpectedly succeeded');
+    },
+    (error) => {
+      assert.ok(Array.isArray(error.odbcErrors) && error.odbcErrors.length > 0);
+      assert.equal(error.odbcErrors[0].state, 'IM002');
+      assert.match(error.message, /Error connecting to the database/);
+    }
+  ).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+} finally {
+  process.on('exit', () => fs.rmSync(configDir, { recursive: true, force: true }));
+}
+NODE
+  rm -rf node_modules
+  test ! -d node_modules
+}

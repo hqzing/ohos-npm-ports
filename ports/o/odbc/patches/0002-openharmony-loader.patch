@@ -1,0 +1,46 @@
+--- a/lib/odbc.js
++++ b/lib/odbc.js
+@@ -1,6 +1,16 @@
+-const binary = require('@mapbox/node-pre-gyp');
++const fs = require('fs');
+ const path = require('path');
+-
++
+-const bindingPath = binary.find(path.resolve(path.join(__dirname, '../package.json')));
+-
++const bindingPath = path.resolve(
++  __dirname,
++  '..',
++  'prebuilds',
++  `${process.platform}-${process.arch}`,
++  'odbc.node'
++);
++
++if (!fs.existsSync(bindingPath)) {
++  throw new Error(`[node-odbc]: No prebuilt binding for ${process.platform}-${process.arch}: ${bindingPath}`);
++}
++
+ const nativeOdbc = require(bindingPath);
+--- a/lib/Pool.js
++++ b/lib/Pool.js
+@@ -1,10 +1,15 @@
+ const EventEmitter = require('events');
+ const async = require('async');
+-const binary = require('@mapbox/node-pre-gyp');
+ const path = require('path');
+-
++
+ const { Connection } = require('./Connection');
+-
++
+-const bindingPath = binary.find(path.resolve(path.join(__dirname, '../package.json')));
+-
++const bindingPath = path.resolve(
++  __dirname,
++  '..',
++  'prebuilds',
++  `${process.platform}-${process.arch}`,
++  'odbc.node'
++);
++
+ const odbc = require(bindingPath);
