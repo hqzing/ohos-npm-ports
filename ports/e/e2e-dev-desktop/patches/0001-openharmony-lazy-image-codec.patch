@@ -1,0 +1,62 @@
+--- a/dist/png.js
++++ b/dist/png.js
+@@ -1,17 +1,25 @@
+ /** Screenshot masking: a window capture decoded with @napi-rs/image, cropped to the window, its secure regions painted black, encoded again; the layout code turns the addon's pixels into 8-bit RGBA. */
+ import { endianness } from 'node:os';
+-import { FilterType, JsColorType, Transformer } from '@napi-rs/image';
++import { createRequire } from 'node:module';
++const ownRequire = createRequire(import.meta.url);
++let imageCodec;
++/** Loads the native PNG codec only when a screenshot is decoded or encoded, so importing the engine on OpenHarmony never loads a missing desktop addon. */
++function loadImage() {
++    return (imageCodec ??= ownRequire('@napi-rs/image'));
++}
+ const LITTLE_ENDIAN = endianness() === 'LE';
+ /** Channels per pixel, and whether each is a 16-bit sample, for every color type a decode reads: 8-bit RGB is widened by the addon before that. */
+-const LAYOUTS = {
+-    [JsColorType.L8]: { channels: 1, wide: false },
+-    [JsColorType.La8]: { channels: 2, wide: false },
+-    [JsColorType.Rgba8]: { channels: 4, wide: false },
+-    [JsColorType.L16]: { channels: 1, wide: true },
+-    [JsColorType.La16]: { channels: 2, wide: true },
+-    [JsColorType.Rgb16]: { channels: 3, wide: true },
+-    [JsColorType.Rgba16]: { channels: 4, wide: true },
+-};
++function layouts(JsColorType) {
++    return {
++        [JsColorType.L8]: { channels: 1, wide: false },
++        [JsColorType.La8]: { channels: 2, wide: false },
++        [JsColorType.Rgba8]: { channels: 4, wide: false },
++        [JsColorType.L16]: { channels: 1, wide: true },
++        [JsColorType.La16]: { channels: 2, wide: true },
++        [JsColorType.Rgb16]: { channels: 3, wide: true },
++        [JsColorType.Rgba16]: { channels: 4, wide: true },
++    };
++}
+ /** How far, in image pixels, the window in a capture may differ from the size its bounds give: points times scale, rounded. */
+ const SIZE_TOLERANCE = 1;
+ /** The widest outline macOS draws around a window in a capture, in image pixels on each side. */
+@@ -129,13 +137,14 @@
+  * alpha channel, several times faster than `spread` does it.
+  */
+ function decodeRgba(bytes) {
++    const { JsColorType, Transformer } = loadImage();
+     const decoder = new Transformer(bytes);
+     const { width, height, format, colorType } = decoder.metadataSync();
+     if (format !== 'png')
+         throw new Error(`not a PNG: the bytes are ${format}`);
+     const rgb = colorType === JsColorType.Rgb8;
+     const raw = (rgb ? decoder.opacity(1) : decoder).rawPixelsSync();
+-    const layout = LAYOUTS[rgb ? JsColorType.Rgba8 : colorType];
++    const layout = layouts(JsColorType)[rgb ? JsColorType.Rgba8 : colorType];
+     if (layout === undefined)
+         throw new Error(`unsupported PNG color type ${colorType}`);
+     const { channels, wide } = layout;
+@@ -151,6 +160,7 @@
+  * default writes no filter, which makes screenshots markedly larger.
+  */
+ function encodeRgba(image) {
++    const { FilterType, Transformer } = loadImage();
+     const png = Transformer.fromRgbaPixels(image.data, image.width, image.height).pngSync({ filterType: FilterType.Adaptive });
+     return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+ }

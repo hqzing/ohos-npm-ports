@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+pkgname="e2e-dev-desktop"
+upstream="@e2e-dev/desktop"
+version="0.1.1"
+revision=1
+source="https://registry.npmjs.org/@e2e-dev/desktop/-/desktop-0.1.1.tgz"
+sha256="a0dfcbb2c4e74bdc8cb6d2f97bd216624c36ec6df04715011707a4d2da10624a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream eagerly imports @napi-rs/image from dist/png.js, but that package
+  # has no OpenHarmony binding. Load the codec only when a screenshot is
+  # decoded or encoded, so importing the engine on OpenHarmony reaches its
+  # documented unsupported-platform path; macOS screenshot behavior is unchanged.
+  patch -p1 <"$port_dir/patches/0001-openharmony-lazy-image-codec.patch"
+
+  local file
+  for file in dist/*.js; do
+    node --check "$file"
+  done
+
+  ! grep -qE "^import .*from '@napi-rs/image'" dist/png.js
+  grep -q "createRequire(import.meta.url)" dist/png.js
+  grep -q "ownRequire('@napi-rs/image')" dist/png.js
+  grep -q "const { JsColorType, Transformer } = loadImage();" dist/png.js
+  grep -q "const { FilterType, Transformer } = loadImage();" dist/png.js
+
+  # Upstream development scripts assume a monorepo checkout, and the upstream
+  # publish registry must not redirect npm-ports publishing.
+  manifest_clear_scripts package.json
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'registry')) {
+  delete pkg.publishConfig.registry;
+  if (Object.keys(pkg.publishConfig).length === 0) {
+    delete pkg.publishConfig;
+  }
+  fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+
+  # dist/png.js must be importable without node_modules, proving it does not
+  # touch the unavailable OpenHarmony image codec at module load time.
+  node --input-type=module - "$package_dir" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.equal(pkg.exports['./engine'].default, './dist/engine-entry.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist') && pkg.files.includes('NOTICE'));
+assert.equal(pkg.scripts, undefined, 'development scripts must be cleared');
+assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
+const png = await import(`./dist/png.js`);
+for (const name of ['windowImage', 'describeCapture', 'encodePng']) {
+  assert.equal(typeof png[name], 'function', `missing png export ${name}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  local file
+  for file in dist/*.js; do
+    test -s "$file"
+    node --check "$file"
+  done
+
+  ! grep -qE "^import .*from '@napi-rs/image'" dist/png.js
+  grep -q "createRequire(import.meta.url)" dist/png.js
+  grep -q "ownRequire('@napi-rs/image')" dist/png.js
+  grep -q "const { JsColorType, Transformer } = loadImage();" dist/png.js
+  grep -q "const { FilterType, Transformer } = loadImage();" dist/png.js
+
+  node --input-type=module - "$version" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const version = process.argv[2];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.equal(pkg.exports['./engine'].default, './dist/engine-entry.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist') && pkg.files.includes('NOTICE'));
+assert.equal(pkg.scripts, undefined, 'development scripts must be cleared');
+assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
+assert.equal(pkg.dependencies['@napi-rs/image'], '1.16.0');
+assert.equal(pkg.optionalDependencies['@e2e-dev/desktop-darwin-arm64'], version);
+assert.equal(pkg.optionalDependencies['@e2e-dev/desktop-darwin-x64'], version);
+const png = await import(`./dist/png.js`);
+for (const name of ['windowImage', 'describeCapture', 'encodePng']) {
+  assert.equal(typeof png[name], 'function', `missing png export ${name}`);
+}
+NODE
+}
