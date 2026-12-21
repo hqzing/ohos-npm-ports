@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+pkgname="getgrit-gritql"
+upstream="@getgrit/gritql"
+version="0.0.3"
+revision=1
+source="https://registry.npmjs.org/@getgrit/gritql/-/gritql-${version}.tgz"
+sha256="b2fc41593c79b22849f691a139a3bc9bc27f5abd49f4a1a3cd41ad0eaaecd2db"
+dist_tag="latest"
+
+# Source tag v0.0.3 for the Rust workspace; the npm tarball only carries the JS
+# wrapper and generated loader. Vendor tree-sitter crates are pinned to the
+# submodule commits recorded by that tag.
+resource "upstream_source" \
+  "https://github.com/biomejs/gritql/archive/refs/tags/v${version}.tar.gz" \
+  "09eca1e3d4ec5df7ee2fd5082157f728d292ce457d6c4edb05290922cbf5d2e2"
+resource "tree_sitter_facade" \
+  "https://github.com/getgrit/tree-sitter-facade/archive/a26c147cea7049a5d2c42006499371b346b52648.tar.gz" \
+  "bb0ed7d6ca292c97d7e84861ebddbe712b3a36250e38f14ddbbc085bca35f490"
+resource "tree_sitter_gritql" \
+  "https://github.com/getgrit/tree-sitter-gritql/archive/f9d98660bd7ae78c9211cb52e295bcd6531a8121.tar.gz" \
+  "1833096a60ed449417053bcb4f954eca6e74cfacb3ce23f5e950d3372e2a0253"
+resource "web_tree_sitter" \
+  "https://github.com/getgrit/web-tree-sitter/archive/9a01e452ec7288851405722e13aca08d9d90b6b1.tar.gz" \
+  "d42925a4d986c3d875184f006e8f247eeea209e864c5b25ddd65be30a814bfd0"
+
+# Fixed crate sources that predate OpenHarmony target support in their tables.
+resource "target_lexicon" \
+  "https://static.crates.io/crates/target-lexicon/target-lexicon-0.12.14.crate" \
+  "e1fc403891a21bcfb7c37834ba66a547a8f402146eba7265b5a6d88059c9ff2f"
+resource "openssl_src" \
+  "https://static.crates.io/crates/openssl-src/openssl-src-300.2.3%2B3.2.1.crate" \
+  "5cff92b6f71555b61bb9315f7c64da3ca43d87531622120fea0195fc761b4843"
+resource "homedir" \
+  "https://static.crates.io/crates/homedir/homedir-0.2.1.crate" \
+  "22074da8bba2ef26fc1737ae6c777b5baab5524c2dc403b5c6a76166766ccda5"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream_source" "$NPMBUILD_WORK_DIR/upstream-${version}"
+  extract_resource "tree_sitter_facade" "$NPMBUILD_WORK_DIR/upstream-${version}/vendor/tree-sitter-facade"
+  extract_resource "tree_sitter_gritql" "$NPMBUILD_WORK_DIR/upstream-${version}/vendor/tree-sitter-gritql"
+  extract_resource "web_tree_sitter" "$NPMBUILD_WORK_DIR/upstream-${version}/vendor/web-tree-sitter"
+  extract_resource "target_lexicon" "$NPMBUILD_WORK_DIR/target-lexicon"
+  extract_resource "openssl_src" "$NPMBUILD_WORK_DIR/openssl-src"
+  extract_resource "homedir" "$NPMBUILD_WORK_DIR/homedir"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local target_lexicon_dir="$NPMBUILD_WORK_DIR/target-lexicon"
+  local openssl_src_dir="$NPMBUILD_WORK_DIR/openssl-src"
+  local homedir_dir="$NPMBUILD_WORK_DIR/homedir"
+  local node_file
+
+  cd "$source_dir"
+  # Upstream pins rustup 1.82.0, but this container's rustc already targets
+  # aarch64-unknown-linux-ohos; avoid rustup looking for a missing toolchain.
+  rm -f rust-toolchain.toml
+
+  patch -p1 -d "$target_lexicon_dir" <"$NPMBUILD_DIR/patches/0002-target-lexicon-ohos-environment.patch"
+  grep -q '"ohos" => Unknown' "$target_lexicon_dir/src/targets.rs"
+
+  patch -p1 -d "$openssl_src_dir" <"$NPMBUILD_DIR/patches/0003-openssl-src-ohos-target.patch"
+  grep -q '"aarch64-unknown-linux-ohos" => "linux-aarch64"' "$openssl_src_dir/src/lib.rs"
+
+  patch -p1 -d "$homedir_dir" <"$NPMBUILD_DIR/patches/0004-homedir-disable-nix-default-features.patch"
+  grep -q '^default-features = false$' "$homedir_dir/Cargo.toml"
+
+  # Wire the OHOS-compatible vendored crates into the upstream workspace.
+  printf '\n[patch.crates-io]\ntarget-lexicon = { path = "../target-lexicon" }\nopenssl-src = { path = "../openssl-src" }\nhomedir = { path = "../homedir" }\n' >>Cargo.toml
+
+  cargo build -p gritql_napi --release
+
+  node_file="$source_dir/target/release/libgritql_napi.so"
+  test -s "$node_file"
+  cp "$node_file" "$package_dir/__generated__/gritql.openharmony-arm64.node"
+  chmod 0644 "$package_dir/__generated__/gritql.openharmony-arm64.node"
+  llvm-strip --strip-all "$package_dir/__generated__/gritql.openharmony-arm64.node"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  manifest_set_files package.json \
+    '__generated__/index.js' \
+    '__generated__/index.d.ts' \
+    '__generated__/gritql.openharmony-arm64.node'
+
+  grep -q "case 'openharmony':" __generated__/index.js
+  grep -q "require('./gritql.openharmony-arm64.node')" __generated__/index.js
+  node --check __generated__/index.js
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+  test -f __generated__/gritql.openharmony-arm64.node
+  test ! -L __generated__/gritql.openharmony-arm64.node
+  test -f __generated__/index.d.ts
+  node --check __generated__/index.js
+  grep -q "case 'openharmony':" __generated__/index.js
+  grep -q "require('./gritql.openharmony-arm64.node')" __generated__/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, '__generated__/index.js');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('__generated__/index.js'));
+assert.ok(pkg.files.includes('__generated__/index.d.ts'));
+assert.ok(pkg.files.includes('__generated__/gritql.openharmony-arm64.node'));
+const node = fs.readFileSync('__generated__/gritql.openharmony-arm64.node');
+assert.equal(node.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(node[5], 1);
+assert.equal(node.readUInt16LE(18), 183);
+NODE
+}

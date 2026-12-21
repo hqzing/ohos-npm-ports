@@ -1,0 +1,10 @@
+--- a/src/targets.rs
++++ b/src/targets.rs
+@@ -1468,6 +1468,7 @@
+             "musleabihf" => Musleabihf,
+             "muslabi64" => Muslabi64,
+             "msvc" => Msvc,
++            "ohos" => Unknown,
+             "newlib" => Newlib,
+             "kernel" => Kernel,
+             "uclibc" => Uclibc,
