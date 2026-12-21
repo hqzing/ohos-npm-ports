@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="octocodeai-octocode-engine"
+upstream="@octocodeai/octocode-engine"
+version="19.1.0"
+revision=1
+source="https://registry.npmjs.org/@octocodeai/octocode-engine/-/octocode-engine-${version}.tgz"
+sha256="bf3f64c5cbfa23acf0e729a8d16ea5aca34a925e51afcbedcf9e2361772a11eb"
+# The npm tarball contains the compiled JavaScript distribution but not the
+# Rust addon sources. Pin the exact commit recorded in the npm manifest's
+# gitHead for @octocodeai/octocode-engine@19.1.0; upgrades must pair both.
+source_commit="006439cff664acefe21be3098465bc45797b4e5a"
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/bgauryy/octocode/tar.gz/${source_commit}" \
+  "bb625ca70c619e345469e74c05769ed1299882f415684df1d865feced0be9f63"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+engine_source_dir="$source_dir/packages/octocode-engine"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="octocode-engine.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$engine_source_dir"
+  # The container Rust host is already aarch64-unknown-linux-ohos; drop the
+  # rustup toolchain pin so the native Harmonybrew toolchain is used directly.
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  # Link PCRE2 statically so the addon does not depend on a harmonybrew-only
+  # libpcre2-8.so.0 at runtime. OpenHarmony libc also has no __clear_cache
+  # symbol for sljit's JIT code, so build PCRE2 without JIT.
+  export PCRE2_SYS_STATIC=1
+  export CFLAGS="-USUPPORT_JIT${CFLAGS:+ $CFLAGS}"
+  cargo build --locked --release -p octocode-engine -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/liboctocode_engine.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -q "platform === 'openharmony' && arch === 'arm64'" index.cjs
+  grep -q "return 'openharmony-arm64'" index.cjs
+  node --check index.cjs
+  node --check index.js
+
+  cp "$cargo_target_dir/release/liboctocode_engine.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --input-type=module - "$native_binary" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const nativeBinary = process.argv[2];
+assert.equal(process.platform, 'openharmony', 'build host must be OpenHarmony');
+const header = readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = await import(pathToFileURL(resolve('index.js')).href);
+for (const name of [
+  'minifyContentSync',
+  'minifyContentResult',
+  'minifyCSSQuality',
+  'extractSignatures',
+  'extractGraphFacts',
+  'structuralSearchDetailed',
+  'structuralSearch',
+  'sanitizeContent',
+  'maskSensitiveData',
+  'patternCount',
+  'computeLineDiff',
+  'filterPatch',
+  'jsonToYamlString',
+]) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+assert.equal(api.default.getMINIFY_CONFIG().fileTypes.ts.strategy, 'conservative');
+const sanitized = api.sanitizeContent('token=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+assert.equal(sanitized.hasSecrets, true);
+assert.ok(!sanitized.content.includes('ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
+assert.equal(api.minifyContentResult('{ "a": 1 }', 'data.json').content, '{"a":1}');
+const detailed = api.structuralSearchDetailed('target(value);\n', 'a.ts', 'target($X)', null);
+assert.equal(detailed.status, 'ok');
+assert.equal(detailed.matches.length, 1);
+const loaded = process.report?.getReport?.().sharedObjects ?? [];
+assert.ok(
+  loaded.some((file) => basename(file.replaceAll('\\', '/')) === nativeBinary),
+  `loader did not select bundled ${nativeBinary}: ${loaded.join(', ')}`,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.cjs
+  node --check index.js
+  grep -q "platform === 'openharmony' && arch === 'arm64'" index.cjs
+  grep -q "return 'openharmony-arm64'" index.cjs
+  grep -q "if (platform === 'darwin')" index.cjs
+  grep -q "if (platform === 'linux')" index.cjs
+  grep -q "platform === 'win32' && arch === 'x64'" index.cjs
+
+  node --input-type=module - "$native_binary" "$version" <<'NODE'
+import assert from 'node:assert/strict';
+import { lstatSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'index.cjs');
+assert.equal(pkg.types, 'index.d.ts');
+assert.deepEqual(pkg.exports['.'], {
+  types: './index.d.ts',
+  import: './index.js',
+  require: './index.cjs',
+  default: './index.js',
+});
+for (const file of ['dist', 'docs/**', 'index.cjs', 'index.js', 'index.d.ts', 'README.md', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 6, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@octocodeai/octocode-engine-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track upstream ${version}`);
+}
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'install'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'postinstall'), false);
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = await import(pathToFileURL(resolve('index.js')).href);
+const security = await import(pathToFileURL(resolve('dist/security/index.js')).href);
+assert.deepEqual(security.getSecurityBackendStatus(), { backend: 'native' });
+assert.equal(api.minifyContentResult('{ "a": 1 }', 'data.json').content, '{"a":1}');
+const sanitized = security.ContentSanitizer.sanitizeContent('token=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+assert.equal(sanitized.hasSecrets, true);
+assert.ok(!sanitized.content.includes('ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'));
+assert.equal(api.computeLineDiff('a\nb\nc\n', 'a\nB\nc\n').filter((op) => op.opType !== 'same').length, 2);
+NODE
+}

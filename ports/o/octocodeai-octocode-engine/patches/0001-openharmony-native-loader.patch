@@ -1,0 +1,11 @@
+--- a/index.cjs
++++ b/index.cjs
+@@ -61,6 +61,8 @@
+     if (arch === 'arm64' && libc === 'gnu') return 'linux-arm64-gnu'
+   }
+
++  if (platform === 'openharmony' && arch === 'arm64') return 'openharmony-arm64'
++
+   if (platform === 'win32' && arch === 'x64') return 'win32-x64-msvc'
+
+   throw new Error(`${packageName} does not ship a native binary for ${platform}-${arch}`)
