@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+pkgname="usocket"
+upstream="usocket"
+version="1.1.0"
+revision=1
+source="https://registry.npmjs.org/usocket/-/usocket-1.1.0.tgz"
+sha256="16bd418dc9bf1a052a2164e1e0912b13434ba876eba23c008f52ebb80ccd7b23"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_rel="prebuilds/openharmony-arm64/uwrap.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang does not provide. llvm@22 matches the runtime's libc++ ABI.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q 'prebuilds' index.js
+  node --check index.js
+
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+  node --check install.js
+  node <<'NODE'
+const fs = require('node:fs');
+const pkgPath = 'package.json';
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+pkg.os = ['linux', 'darwin', 'openharmony'];
+pkg.scripts = { ...(pkg.scripts || {}), install: 'node install.js' };
+fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  manifest_set_files package.json index.js install.js binding.gyp src prebuilds README.md LICENSE
+
+  export PATH="$(pwd)/node_modules/.bin:$llvm_bin:$lld_bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  test -x node_modules/.bin/node-gyp
+
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/uwrap.node
+  mkdir -p "${prebuild_rel%/*}"
+  "$llvm_bin/llvm-strip" --strip-all build/Release/uwrap.node
+  cp build/Release/uwrap.node "$prebuild_rel"
+  chmod 0644 "$prebuild_rel"
+  rm -rf build
+
+  node - "$prebuild_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const usocket = require('.');
+assert.equal(typeof usocket.USocket, 'function');
+assert.equal(typeof usocket.UServer, 'function');
+const prebuilt = path.resolve(addonRel);
+assert.ok(Object.keys(require.cache).some((file) => path.resolve(file) === prebuilt), 'loader did not load OpenHarmony prebuild');
+const addon = require(prebuilt);
+assert.equal(typeof addon.USocketWrap, 'function');
+assert.equal(typeof addon.UServerWrap, 'function');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -f "$prebuild_rel"
+  test -s "$prebuild_rel"
+  test ! -L "$prebuild_rel"
+  test ! -e build
+  test -f binding.gyp
+  test -f src/uwrap.cc
+  test -f install.js
+  grep -q 'prebuilds' index.js
+  node --check index.js
+  node --check install.js
+
+  node - "$prebuild_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.deepEqual(pkg.os, ['linux', 'darwin', 'openharmony']);
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(Array.isArray(pkg.files), 'published files whitelist is missing');
+for (const entry of ['index.js', 'install.js', 'binding.gyp', 'src', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+for (const dependency of ['bindings', 'debug', 'nan', 'node-gyp']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency: ${dependency}`);
+}
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = require(path.resolve(addonRel));
+assert.equal(typeof addon.USocketWrap, 'function');
+assert.equal(typeof addon.UServerWrap, 'function');
+const usocket = require('./');
+assert.equal(typeof usocket.USocket, 'function');
+assert.equal(typeof usocket.UServer, 'function');
+const prebuilt = path.resolve(addonRel);
+assert.ok(Object.keys(require.cache).some((file) => path.resolve(file) === prebuilt), 'loader did not load OpenHarmony prebuild');
+NODE
+
+  rm -rf node_modules package-lock.json
+}

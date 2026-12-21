@@ -1,0 +1,20 @@
+--- a/index.js
++++ b/index.js
+@@ -5,3 +5,16 @@
+ var EventEmitter = require('events');
+-var uwrap = require('bindings')('uwrap');
++var fs = require('fs');
++var path = require('path');
++
++// Load the prebuilt addon when one is shipped for this platform/arch
++// (including OpenHarmony), and otherwise fall back to a local node-gyp build.
++var prebuilt = path.join(
++	__dirname,
++	'prebuilds',
++	process.platform + '-' + process.arch,
++	'uwrap.node'
++);
++var uwrap = fs.existsSync(prebuilt)
++	? require(prebuilt)
++	: require('bindings')('uwrap');
+ var debug = require('debug')("usocket");
