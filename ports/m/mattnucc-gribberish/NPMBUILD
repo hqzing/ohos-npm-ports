@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+pkgname="mattnucc-gribberish"
+upstream="@mattnucc/gribberish"
+version="1.13.0"
+revision=1
+source="https://registry.npmjs.org/@mattnucc/gribberish/-/gribberish-${version}.tgz"
+sha256="5f0117d435fef957a104e871554c0527c102debbfa30c817caeb7ca7c68b7c75"
+resource "upstream_source" \
+  "https://codeload.github.com/mpiannucci/gribberish/tar.gz/refs/tags/${version}" \
+  "4ad0eeb02c382cbf2cdc2beadf08a9a2b3250e209e54d76466e74c5fc5ea2911"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="gribberish-js.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  # The container rustc host target is already aarch64-unknown-linux-ohos, so
+  # cargo builds the N-API cdylib natively for OpenHarmony. The npm tarball
+  # already contains the napi-rs OpenHarmony loader branch but ships no
+  # OpenHarmony binding, so compile it from the matching upstream tag and bundle
+  # it in the main package.
+  cargo build --locked --release -p gribberish_js -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libgribberish_js.so"
+
+  cd "$package_dir"
+  install -m 0644 "$target_dir/release/libgribberish_js.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+  node --check index.js
+  node --check zarr.mjs
+  node --check browser.mjs
+
+  # Load the compiled OpenHarmony addon through the package entrypoint and
+  # exercise GRIB parsing against a small upstream fixture before packaging.
+  node - "$package_dir" "$native_binary" "$source_dir/test-data/hrrr.t06z.wrfsfcf01-CFRZR.grib2" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const [root, nativeBinary, fixture] = process.argv.slice(2);
+const api = require(root);
+assert.equal(typeof api.GribMessage.parseFromBuffer, 'function');
+const messages = api.parseMessagesFromBuffer(readFileSync(fixture));
+assert.ok(messages.length > 0, 'fixture must decode to at least one GRIB message');
+const first = messages[0];
+assert.ok(first.varName.length > 0);
+assert.equal(first.data.length, first.gridShape.rows * first.gridShape.cols);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${nativeBinary}`)),
+  `loader did not select the bundled OpenHarmony binding: ${loaded.join(', ')}`,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l -print | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  # Remove development-only Yarn metadata and the upstream publishConfig so npm
+  # never redirects publishing to the central registry during validation.
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.packageManager;
+delete pkg.publishConfig;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+  node --check index.js
+  node --check zarr.mjs
+  node --check browser.mjs
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { existsSync, lstatSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const [root, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.browser, 'browser.mjs');
+assert.equal(pkg.exports['.'].default, './index.js');
+assert.equal(pkg.exports['./zarr'].default, './zarr.mjs');
+assert.equal(pkg.exports['./wasm/gribberish_bg.wasm'], './wasm/gribberish_bg.wasm');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const file of [
+  nativeBinary,
+  'index.js',
+  'index.d.ts',
+  'browser.mjs',
+  'wasm.mjs',
+  'zarr.mjs',
+  'zarr-codec.mjs',
+  'wasm/gribberish.js',
+  'wasm/gribberish_bg.wasm',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal('scripts' in pkg, false, 'development scripts must be removed');
+assert.equal(pkg.packageManager, undefined, 'packageManager must not require Yarn 4');
+assert.equal(pkg.publishConfig, undefined, 'publishConfig must not point at the central registry');
+assert.deepEqual(Object.keys(pkg.optionalDependencies ?? {}).sort(), [
+  '@mattnucc/gribberish-darwin-arm64',
+  '@mattnucc/gribberish-linux-x64-gnu',
+  '@mattnucc/gribberish-win32-x64-msvc',
+]);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+const binaryPath = join(root, nativeBinary);
+assert.ok(existsSync(binaryPath), 'OpenHarmony binding is missing');
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony binding must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const wasm = readFileSync(join(root, 'wasm/gribberish_bg.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'browser WASM must stay valid');
+NODE
+}
