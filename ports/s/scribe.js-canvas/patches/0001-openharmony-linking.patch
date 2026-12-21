@@ -1,0 +1,39 @@
+--- a/build.rs
++++ b/build.rs
+@@ -172,6 +172,36 @@
+           println!("cargo:rustc-link-lib=static=c++");
+           println!("cargo:rustc-link-lib=static=c++abi");
+         }
++        "ohos" => {
++          // OpenHarmony uses musl libc with libc++. Link the Skia archives
++          // against the port's staged static codec, font, and ICU libraries.
++          println!("cargo:rustc-cdylib-link-arg=-Wl,--allow-multiple-definition");
++          println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,$ORIGIN");
++          if let Ok(system_lib_dir) = env::var("SKIA_SYSTEM_LIB_DIR") {
++            println!("cargo:rustc-link-search={system_lib_dir}");
++            for lib in [
++              "c++",
++              "c++abi",
++              "freetype",
++              "bz2",
++              "png16",
++              "z",
++              "harfbuzz",
++              "harfbuzz-subset",
++              "icuuc",
++              "icudata",
++              "jpeg",
++              "webp",
++              "webpdemux",
++              "webpmux",
++              "sharpyuv",
++              "expat",
++            ] {
++              println!("cargo:rustc-link-lib=static={lib}");
++            }
++            println!("cargo:rustc-link-lib=dylib=graphite2");
++          }
++        }
+         _ => {}
+       }
+     }

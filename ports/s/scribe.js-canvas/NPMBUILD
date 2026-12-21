@@ -1,0 +1,340 @@
+#!/usr/bin/env bash
+pkgname="scribe.js-canvas"
+upstream="@scribe.js/canvas"
+version="0.1.97-scribe.1"
+revision=1
+dist_tag="latest"
+# The npm prerelease has no reliable tag mapping; pin the published source
+# commit and its Skia submodule explicitly.
+bump=false
+source="https://registry.npmjs.org/@scribe.js/canvas/-/canvas-${version}.tgz"
+sha256="7cdeb1ac41e417db3cd1e990fb55d3673fad458c3779b334cbc61d8b84a7bca0"
+
+resource "upstream_source" \
+  "https://codeload.github.com/scribe-js/canvas/tar.gz/94605c6beb5830a0e6486bd32251d252884553d8" \
+  "f19d16a435d5dcb98eb4fc5cc40487d39a33bd7dcb25cc971dc70fa4e9cc8102"
+resource "skia_source" \
+  "https://codeload.github.com/google/skia/tar.gz/10ee4b30cc2c363e6064d8eb44c9cd7d5f779f73" \
+  "7d06d65f9ce09045b9e01548392b4dfb70b71eb096cd169e2cb721e2a6cd8064"
+resource "wuffs_source" \
+  "https://raw.githubusercontent.com/google/wuffs-mirror-release-c/e3f919ccfe3ef542cfc983a82146070258fb57f8/release/c/wuffs-v0.3.c" \
+  "ca10c422ebd4bf9f2cc469bafec4d5606eed3db0db7cbe21cb5232249ac0fe68"
+resource "gn_source" \
+  "https://codeload.github.com/arthursonzogni/gn/tar.gz/03c15cfc6da5480fb7c14c412fb8c169cc26019d" \
+  "e345e72817de22f0a0271dce55c530d57f68bc95b9f8da20e82aa78f159f52f9"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+skia_dir="$build_dir/skia"
+gn_dir="$build_dir/gn"
+skia_lib_dir="$skia_dir/out/Static"
+system_lib_dir="$build_dir/system-libs"
+cargo_target_dir="$build_dir/target"
+native_binary="skia.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v python3 >/dev/null
+  command -v patch >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Node 26 headers and Skia's build tools need a modern libc++ toolchain.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22 freetype harfbuzz icu4c@78 libpng jpeg-turbo webp
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "skia_source" "$skia_dir"
+  extract_resource "gn_source" "$gn_dir"
+  fetch_resource "wuffs_source" "$skia_dir/third_party/externals/wuffs/release/c/wuffs-v0.3.c"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin cmake_bin jobs
+  local llvm_lib_dir lib
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  cmake_bin="$brew_prefix/opt/ohos-sdk-native/build-tools/cmake/bin"
+  llvm_lib_dir="$brew_prefix/opt/llvm@22/lib/aarch64-linux-ohos"
+  jobs="${CARGO_BUILD_JOBS:-$(( $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) * 2 ))}"
+  export PATH="$llvm_bin:$lld_bin:$cmake_bin:$PATH"
+
+  mkdir -p "$build_dir/tools"
+  printf '#!/bin/sh\nexec "%s" -c "$@"\n' "$llvm_bin/clang" >"$build_dir/tools/as"
+  chmod +x "$build_dir/tools/as"
+  export PATH="$build_dir/tools:$PATH"
+
+  test -x "$llvm_bin/clang"
+  test -x "$llvm_bin/clang++"
+  test -x "$cmake_bin/ninja"
+
+  cd "$gn_dir"
+  rm -rf out
+  CXX=clang++ LD=clang++ AR=llvm-ar python3 build/gen.py --out-path out --allow-warnings
+  ninja -C out gn -j "$jobs"
+  test -x "$gn_dir/out/gn"
+
+  cd "$skia_dir"
+  mkdir -p "$skia_lib_dir"
+  cat >"$skia_lib_dir/args.gn" <<GN
+is_official_build = true
+is_component_build = false
+is_debug = false
+target_cpu = "arm64"
+target_os = "linux"
+cc = "$llvm_bin/clang"
+cxx = "$llvm_bin/clang++"
+ar = "$llvm_bin/llvm-ar"
+skia_enable_android_utils = false
+skia_enable_discrete_gpu = false
+skia_enable_ganesh = false
+skia_enable_pdf = true
+skia_enable_skottie = true
+skia_enable_skshaper = true
+skia_enable_tools = false
+skia_enable_svg = true
+skia_enable_skparagraph = true
+skia_pdf_subset_harfbuzz = true
+skia_use_expat = true
+skia_use_system_expat = true
+skia_use_gl = false
+skia_use_harfbuzz = true
+skia_use_system_harfbuzz = true
+skia_use_icu = true
+skia_use_system_icu = true
+skia_use_zlib = true
+skia_use_system_zlib = true
+skia_use_libavif = false
+skia_use_libjxl_decode = false
+skia_use_libjpeg_turbo_decode = true
+skia_use_libjpeg_turbo_encode = true
+skia_use_system_libjpeg_turbo = true
+skia_use_libpng_decode = true
+skia_use_libpng_encode = true
+skia_use_system_libpng = true
+skia_use_libwebp_decode = true
+skia_use_libwebp_encode = true
+skia_use_system_libwebp = true
+skia_use_freetype = true
+skia_use_freetype_woff2 = true
+skia_use_system_freetype2 = true
+skia_system_freetype2_include_path = "$brew_prefix/opt/freetype/include/freetype2"
+skia_use_fontconfig = false
+skia_use_x11 = false
+skia_use_wuffs = true
+skia_use_lua = false
+skia_use_piex = false
+skia_use_perfetto = false
+skia_use_dng_sdk = false
+skia_enable_fontmgr_custom_directory = true
+skia_enable_fontmgr_custom_embedded = false
+skia_enable_fontmgr_custom_empty = true
+skia_enable_fontmgr_android = false
+skunicode_tests_enabled = false
+skia_enable_skshaper_tests = false
+extra_cflags = [
+  "-I$brew_prefix/opt/freetype/include/freetype2",
+  "-I$brew_prefix/opt/harfbuzz/include/harfbuzz",
+  "-I$brew_prefix/opt/icu4c@78/include",
+  "-I$brew_prefix/opt/libpng/include",
+  "-I$brew_prefix/opt/jpeg-turbo/include",
+  "-I$brew_prefix/opt/webp/include",
+  "-I$brew_prefix/include",
+  "-I$brew_prefix/opt/zlib-ng-compat/include",
+  "-DU_STATIC_IMPLEMENTATION",
+]
+extra_cflags_cc = [
+  "-std=c++20",
+  "-fno-exceptions",
+  "-fno-rtti",
+  "-fPIC",
+  "-DSK_FORCE_RASTER_PIPELINE_BLITTER",
+  "-DSK_ENABLE_SVG",
+  "-DSK_RELEASE",
+  "-DSK_DISABLE_TRACING",
+  "-DSK_ENCODE_WEBP",
+  "-DSK_CODEC_DECODES_WEBP",
+  "-DSK_ENCODE_PNG",
+  "-DSK_CODEC_DECODES_PNG",
+  "-DSK_ENCODE_JPEG",
+  "-DSK_CODEC_DECODES_JPEG",
+  "-DSK_SHAPER_HARFBUZZ_AVAILABLE",
+]
+GN
+  "$gn_dir/out/gn" gen "$skia_lib_dir"
+  ninja -C "$skia_lib_dir" \
+    skia svg skottie skresources sksg jsonreader skparagraph skunicode_core skunicode_icu skshaper \
+    -j "$jobs"
+  for lib in skia svg skottie skresources sksg jsonreader skparagraph skunicode_core skunicode_icu skshaper; do
+    test -s "$skia_lib_dir/lib${lib}.a"
+  done
+
+  rm -rf "$system_lib_dir"
+  mkdir -p "$system_lib_dir"
+  for lib in \
+    "$brew_prefix/opt/freetype/lib/libfreetype.a" \
+    "$brew_prefix/opt/bzip2/lib/libbz2.a" \
+    "$brew_prefix/opt/libpng/lib/libpng16.a" \
+    "$brew_prefix/opt/zlib-ng-compat/lib/libz.a" \
+    "$brew_prefix/opt/harfbuzz/lib/libharfbuzz.a" \
+    "$brew_prefix/opt/harfbuzz/lib/libharfbuzz-subset.a" \
+    "$brew_prefix/opt/icu4c@78/lib/libicuuc.a" \
+    "$brew_prefix/opt/icu4c@78/lib/libicudata.a" \
+    "$brew_prefix/opt/jpeg-turbo/lib/libjpeg.a" \
+    "$brew_prefix/opt/webp/lib/libwebp.a" \
+    "$brew_prefix/opt/webp/lib/libwebpdemux.a" \
+    "$brew_prefix/opt/webp/lib/libwebpmux.a" \
+    "$brew_prefix/opt/webp/lib/libsharpyuv.a" \
+    "$brew_prefix/lib/libexpat.a" \
+    "$llvm_lib_dir/libc++.a" \
+    "$llvm_lib_dir/libc++_static.a" \
+    "$llvm_lib_dir/libc++abi.a" \
+    "$llvm_lib_dir/libunwind.a"; do
+    cp -L "$lib" "$system_lib_dir/"
+  done
+  cp -L "$brew_prefix/opt/graphite2/lib/libgraphite2.so.3" "$system_lib_dir/libgraphite2.so"
+  test -s "$system_lib_dir/libicudata.a"
+  test -s "$system_lib_dir/libc++_static.a"
+  test -s "$system_lib_dir/libgraphite2.so"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-linking.patch"
+  # Cargo.lock pins napi 3.12 and napi-derive 3.6, matching the upstream
+  # source before newer napi releases restricted manual native borrows.
+  cp "$NPMBUILD_DIR/Cargo.lock" Cargo.lock
+  grep -q '"ohos" =>' build.rs
+
+  export OHOS_NDK_HOME="$(brew --prefix ohos-sdk)"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export AR="$llvm_bin/llvm-ar"
+  export CC_aarch64_unknown_linux_ohos="$llvm_bin/clang"
+  export CXX_aarch64_unknown_linux_ohos="$llvm_bin/clang++"
+  export AR_aarch64_unknown_linux_ohos="$llvm_bin/llvm-ar"
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$llvm_bin/clang"
+  export CMAKE_GENERATOR=Ninja
+  export SKIA_DIR="$skia_dir"
+  export SKIA_LIB_DIR="$skia_lib_dir"
+  export SKIA_SYSTEM_LIB_DIR="$system_lib_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  cargo build --locked --release --target aarch64-unknown-linux-ohos -j "$jobs"
+  test -s "$cargo_target_dir/aarch64-unknown-linux-ohos/release/libcanvas.so"
+
+  cp "$cargo_target_dir/aarch64-unknown-linux-ohos/release/libcanvas.so" "$package_dir/$native_binary"
+  cp -L "$brew_prefix/opt/graphite2/lib/libgraphite2.so.3" "$package_dir/libgraphite2.so.3"
+  chmod 0644 "$package_dir/$native_binary" "$package_dir/libgraphite2.so.3"
+  "$llvm_bin/llvm-strip" --strip-all "$package_dir/$native_binary" "$package_dir/libgraphite2.so.3"
+  test -s "$package_dir/$native_binary"
+  test -s "$package_dir/libgraphite2.so.3"
+  test ! -L "$package_dir/$native_binary"
+  test ! -L "$package_dir/libgraphite2.so.3"
+}
+
+package() {
+  local file
+  cd "$package_dir"
+
+  manifest_add_files package.json "$native_binary" libgraphite2.so.3
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  node - package.json <<'JS'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+for (const field of [
+  'packageManager',
+  'publishConfig',
+  'workspaces',
+  'devDependencies',
+  'ava',
+  'prettier',
+  'lint-staged',
+  'funding',
+]) {
+  delete pkg[field];
+}
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  test -s "$native_binary"
+  test -s libgraphite2.so.3
+  test ! -L "$native_binary"
+  test ! -L libgraphite2.so.3
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for file in index.js geometry.js js-binding.js load-image.js node-canvas.js; do
+    node --check "$file"
+  done
+  grep -q "process.platform === 'openharmony'" js-binding.js
+  grep -qF "require('./${native_binary}')" js-binding.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of [
+  'index.d.ts',
+  'index.js',
+  'geometry.js',
+  'js-binding.js',
+  'load-image.js',
+  'node-canvas.js',
+  'node-canvas.d.ts',
+  binary,
+  'libgraphite2.so.3',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+for (const field of ['packageManager', 'publishConfig', 'workspaces', 'devDependencies']) {
+  assert.equal(pkg[field], undefined, `${field} must be removed`);
+}
+const optional = pkg.optionalDependencies ?? {};
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@scribe.js/canvas-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain at ${version}`);
+}
+assert.equal(Object.keys(optional).length, 11, 'upstream platform optionalDependencies must be preserved');
+const loader = readFileSync(path.join(root, 'js-binding.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"));
+assert.ok(loader.includes("process.arch === 'arm64'"));
+const localProbe = loader.indexOf(`require('./${binary}')`);
+const fallback = loader.indexOf("require('@scribe.js/canvas-openharmony-arm64')");
+assert.ok(localProbe > 0 && fallback > localProbe, 'packaged OpenHarmony binding must be probed first');
+const file = path.join(root, binary);
+for (const [elfFile, minimum] of [[file, 1024 * 1024], [path.join(root, 'libgraphite2.so.3'), 1024]]) {
+  const elfStat = lstatSync(elfFile);
+  assert.ok(elfStat.isFile() && !elfStat.isSymbolicLink(), `${path.basename(elfFile)} must be a regular file`);
+  assert.ok(elfStat.size > minimum, `${path.basename(elfFile)} is unexpectedly small`);
+  assert.equal(elfStat.mode & 0o111, 0, `${path.basename(elfFile)} must not be executable`);
+  const header = readFileSync(elfFile).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, 'ELF must be 64-bit');
+  assert.equal(header[5], 1, 'ELF must be little-endian');
+  assert.equal(header.readUInt16LE(18), 183, 'ELF must target AArch64');
+}
+const api = require(root);
+const canvas = api.createCanvas(8, 8);
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#ff0000';
+ctx.fillRect(0, 0, 8, 8);
+assert.deepEqual([...ctx.getImageData(1, 1, 1, 1).data], [255, 0, 0, 255]);
+assert.equal(canvas.toBuffer('image/png').subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+NODE
+}
