@@ -1,0 +1,193 @@
+--- a/catboost/libs/model_interface/CMakeLists.android-arm64.txt
++++ b/catboost/libs/model_interface/CMakeLists.android-arm64.txt
+@@ -32,7 +32,6 @@
+   -Wl,--no-as-needed
+   -fPIC
+   -fPIC
+-  -llog
+ )
+
+ target_sources(catboostmodel PRIVATE
+--- a/cmake/global_flags.cmake
++++ b/cmake/global_flags.cmake
+@@ -48,3 +48,10 @@
+ elseif(NOT TOOLS_ROOT)
+   message(FATAL_ERROR "TOOLS_ROOT is required for crosscompilation")
+ endif()
++
++if (CATBOOST_OHOS)
++  set(CMAKE_SYSTEM_NAME OHOS)
++  set(ANDROID TRUE)
++  set(CMAKE_ANDROID_ARCH arm64)
++  set(CMAKE_ANDROID_ARCH_ABI arm64-v8a)
++endif()
+--- a/cmake/global_flags.compiler.gnu.cmake
++++ b/cmake/global_flags.compiler.gnu.cmake
+@@ -26,7 +26,7 @@
+   string(APPEND _GNU_COMMON_C_CXX_FLAGS " -D_GNU_SOURCE")
+ endif()
+
+-if (CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
++if (CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$" AND NOT CATBOOST_OHOS)
+   string(APPEND _GNU_COMMON_C_CXX_FLAGS " -DLIBCXX_BUILDING_LIBCXXRT")
+ endif()
+
+--- a/cmake/global_flags.linker.gnu.cmake
++++ b/cmake/global_flags.linker.gnu.cmake
+@@ -1,4 +1,6 @@
+-if (ANDROID)
++if (CATBOOST_OHOS)
++  add_link_options(-rdynamic)
++elseif (ANDROID)
+   # NDK r23 onwards has stopped using libgcc:
+   # - https://github.com/android/ndk/wiki/Changelog-r23#changes
+   # - https://github.com/android/ndk/issues/1230
+@@ -24,11 +26,11 @@
+   set(CMAKE_SHARED_LINKER_FLAGS "-undefined dynamic_lookup")
+ endif()
+
+-if (CMAKE_SYSTEM_NAME MATCHES "^(Android|Linux)$")
++if (CMAKE_SYSTEM_NAME MATCHES "^(Android|Linux|OHOS)$")
+   add_link_options(-rdynamic)
+ endif()
+
+-if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
++if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CATBOOST_OHOS)
+   # NB:
+   #   glibc merged pthread into libc.so as of 2.34 / Ubuntu 22.04, see
+   #   https://developers.redhat.com/articles/2021/12/17/why-glibc-234-removed-libpthread
+--- a/contrib/libs/flatbuffers/CMakeLists.android-arm64.txt
++++ b/contrib/libs/flatbuffers/CMakeLists.android-arm64.txt
+@@ -18,7 +18,7 @@
+
+
+ target_compile_options(contrib-libs-flatbuffers PRIVATE
+-  -DFLATBUFFERS_LOCALE_INDEPENDENT=1
++  -DFLATBUFFERS_LOCALE_INDEPENDENT=0
+   $<IF:$<CXX_COMPILER_ID:MSVC>,,-Wno-everything>
+ )
+
+--- a/contrib/libs/flatbuffers/flatc/CMakeLists.android-arm64.txt
++++ b/contrib/libs/flatbuffers/flatc/CMakeLists.android-arm64.txt
+@@ -16,7 +16,7 @@
+
+
+ target_compile_options(flatc PRIVATE
+-  -DFLATBUFFERS_LOCALE_INDEPENDENT=1
++  -DFLATBUFFERS_LOCALE_INDEPENDENT=0
+   $<IF:$<CXX_COMPILER_ID:MSVC>,,-Wno-everything>
+ )
+
+--- a/contrib/libs/libc_compat/CMakeLists.android-arm64.txt
++++ b/contrib/libs/libc_compat/CMakeLists.android-arm64.txt
+@@ -19,6 +19,10 @@
+   $<IF:$<CXX_COMPILER_ID:MSVC>,,-Wno-everything>
+ )
+
++if (CATBOOST_OHOS)
++  target_compile_options(contrib-libs-libc_compat PRIVATE -D__MUSL__=1)
++endif()
++
+ target_include_directories(contrib-libs-libc_compat PUBLIC
+   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/include/ifaddrs
+   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/reallocarray
+--- a/contrib/libs/libc_compat/glob.c
++++ b/contrib/libs/libc_compat/glob.c
+@@ -38,6 +38,12 @@
+  */
+
+ #include <sys/cdefs.h>
++#ifndef __SCCSID
++#define __SCCSID(id)
++#endif
++#ifndef __FBSDID
++#define __FBSDID(id)
++#endif
+ __SCCSID("@(#)glob.c	8.3 (Berkeley) 10/13/93");
+ __FBSDID("$FreeBSD$");
+
+--- a/contrib/restricted/abseil-cpp-tstring/CMakeLists.android-arm64.txt
++++ b/contrib/restricted/abseil-cpp-tstring/CMakeLists.android-arm64.txt
+@@ -30,7 +30,6 @@
+ )
+
+ target_link_options(contrib-restricted-abseil-cpp-tstring INTERFACE
+-  -llog
+ )
+
+ target_sources(contrib-restricted-abseil-cpp-tstring PRIVATE
+--- a/contrib/restricted/abseil-cpp/CMakeLists.android-arm64.txt
++++ b/contrib/restricted/abseil-cpp/CMakeLists.android-arm64.txt
+@@ -29,7 +29,6 @@
+ )
+
+ target_link_options(contrib-restricted-abseil-cpp INTERFACE
+-  -llog
+ )
+
+ target_sources(contrib-restricted-abseil-cpp PRIVATE
+--- a/contrib/tools/protoc/bin/CMakeLists.android-arm64.txt
++++ b/contrib/tools/protoc/bin/CMakeLists.android-arm64.txt
+@@ -35,7 +35,6 @@
+   -Wl,--no-as-needed
+   -fPIC
+   -fPIC
+-  -llog
+ )
+
+ target_sources(protoc PRIVATE
+--- a/contrib/tools/protoc/plugins/cpp_styleguide/CMakeLists.android-arm64.txt
++++ b/contrib/tools/protoc/plugins/cpp_styleguide/CMakeLists.android-arm64.txt
+@@ -35,7 +35,6 @@
+   -Wl,--no-as-needed
+   -fPIC
+   -fPIC
+-  -llog
+ )
+
+ target_sources(cpp_styleguide PRIVATE
+--- a/util/system/fasttime.cpp
++++ b/util/system/fasttime.cpp
+@@ -16,7 +16,7 @@
+     #include <dlfcn.h>
+     #include <sys/time.h>
+
+-    #if defined(_musl_)
++    #if defined(_musl_) && !defined(__OHOS__)
+         #include <util/generic/hash.h>
+         #include <util/generic/vector.h>
+         #include <util/generic/string.h>
+@@ -28,23 +28,31 @@
+     using TTime = ui64;
+
+     struct TSymbols {
++#if defined(__OHOS__)
++        using TFunc = int (*)(struct timeval*, void*);
++#else
+         using TFunc = int (*)(struct timeval*, struct timezone*);
++#endif
+
+         inline TSymbols()
+             : Func(nullptr)
+         {
++    #if defined(__OHOS__)
++            Func = gettimeofday;
++    #else
+             // not DEFAULT, cause library/cpp/gettimeofday
+             Func = reinterpret_cast<TFunc>(dlsym(RTLD_NEXT, "gettimeofday"));
+
+-    #if defined(_musl_)
++            #if defined(_musl_)
+             if (!Func) {
+                 Func = reinterpret_cast<TFunc>(NVdso::Function("__vdso_gettimeofday", "LINUX_2.6"));
+             }
+-    #endif
++            #endif
+
+             if (!Func) {
+                 Func = reinterpret_cast<TFunc>(Libc()->Sym("gettimeofday"));
+             }
++    #endif
+         }
+
+         inline TTime SystemTime() {

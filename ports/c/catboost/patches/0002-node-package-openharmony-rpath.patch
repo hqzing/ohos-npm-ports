@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -17,7 +17,7 @@
+           'libraries': [
+                      "-L<(module_root_dir)/build/catboost/libs/model_interface/",
+                      "-lcatboostmodel",
+-                     "-Wl,-rpath <(module_root_dir)/build/catboost/libs/model_interface"
++                     "-Wl,-rpath,'$$ORIGIN/../catboost/libs/model_interface'"
+                    ],
+         }],
+         ['OS=="mac"', {

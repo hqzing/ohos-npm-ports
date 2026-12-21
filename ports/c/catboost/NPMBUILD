@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+pkgname="catboost"
+upstream="catboost"
+version="1.27.0"
+revision=1
+dist_tag="latest"
+# The npm package 1.27.0 pins libcatboostmodel release 1.2.10 in config.json;
+# upgrade the npm version, pinned C++ release, and source digest together.
+catboost_version="1.2.10"
+bump=false
+source="https://registry.npmjs.org/catboost/-/catboost-${version}.tgz"
+sha256="d956efdfedb67774d8e6e3ec10408ec7952f7add4dc5f749efa03565343e4047"
+resource "catboost_source" \
+  "https://codeload.github.com/catboost/catboost/tar.gz/refs/tags/v${catboost_version}" \
+  "ccbff5e411a2622c83dbb32281aefb9ac81ad88bdb12d1df83828c182f81af2a"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/catboost-source"
+cmake_build_dir="$build_dir/cmake-build"
+native_library="build/catboost/libs/model_interface/libcatboostmodel.so"
+native_addon="build/Release/catboost-node.node"
+
+prepare() {
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja ragel llvm@22 lld@22
+  extract_source "$package_dir"
+  extract_resource "catboost_source" "$source_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin jobs
+  local ragel_bin
+
+  test "$(uname -m)" = aarch64
+  test "$(node -p 'process.platform')" = openharmony
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  test -x "$llvm_bin/clang++"
+  test "$("$llvm_bin/clang++" -print-target-triple)" = aarch64-unknown-linux-ohos
+
+  export CATBOOST_BREW_PREFIX="$brew_prefix"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  # The npm package headers and the pinned C++ release must expose the same C API.
+  cmp "$package_dir/inc/catboost/libs/model_interface/c_api.h" \
+    "$source_dir/catboost/libs/model_interface/c_api.h"
+
+  (cd "$source_dir" && patch -p1 <"$NPMBUILD_DIR/patches/0001-catboost-source-openharmony.patch")
+
+  ragel_bin="$(brew --prefix ragel)/bin/ragel"
+  test -x "$ragel_bin"
+  mkdir -p "$cmake_build_dir/bin"
+  cp "$ragel_bin" "$cmake_build_dir/bin/ragel"
+  chmod 0755 "$cmake_build_dir/bin/ragel"
+
+  cmake -S "$source_dir" -B "$cmake_build_dir" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$NPMBUILD_DIR/ohos-toolchain.cmake" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=On \
+    -DCATBOOST_COMPONENTS=libs \
+    -DHAVE_CUDA=no \
+    -DPython3_EXECUTABLE="$(command -v python3)"
+  ninja -C "$cmake_build_dir" -j "$jobs" catboostmodel
+  test -s "$cmake_build_dir/catboost/libs/model_interface/libcatboostmodel.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-node-package-openharmony-rpath.patch"
+  grep -q '$$ORIGIN/../catboost/libs/model_interface' binding.gyp
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+
+  CATBOOST_SRC_PATH="$package_dir/inc" node-gyp configure --nodedir="$brew_prefix"
+  mkdir -p build/catboost/libs/model_interface
+  install -m 0644 "$cmake_build_dir/catboost/libs/model_interface/libcatboostmodel.so" "$native_library"
+  CATBOOST_SRC_PATH="$package_dir/inc" node-gyp build --nodedir="$brew_prefix" --jobs="$jobs"
+  test -s "$native_addon"
+
+  "$llvm_bin/llvm-strip" --strip-all "$native_addon" "$native_library"
+  chmod 0644 "$native_addon" "$native_library"
+
+  mkdir -p "$build_dir/runtime-files"
+  cp "$native_addon" "$build_dir/runtime-files/catboost-node.node"
+  cp "$native_library" "$build_dir/runtime-files/libcatboostmodel.so"
+  rm -rf build
+  mkdir -p build/Release build/catboost/libs/model_interface
+  mv "$build_dir/runtime-files/catboost-node.node" "$native_addon"
+  mv "$build_dir/runtime-files/libcatboostmodel.so" "$native_library"
+  rmdir "$build_dir/runtime-files"
+
+  rm -rf src inc build_scripts config.json binding.gyp DEPLOYMENT.md node_modules package-lock.json .npmignore
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_remove_dependency devDependencies package.json @types/node typescript
+  manifest_set_files package.json lib "$native_addon" "$native_library" README.md
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check lib/index.js
+  node --check lib/catboost.js
+  grep -q '../build/Release/catboost-node' lib/catboost.js
+
+  node - "$package_dir" "$NPMBUILD_DIR/fixtures/adult.cbm" <<'JS'
+const assert = require('node:assert/strict');
+const [root, modelPath] = process.argv.slice(2);
+const api = require(root);
+assert.equal(typeof api.Model, 'function');
+const model = new api.Model(modelPath);
+assert.equal(model.getFloatFeaturesCount(), 6);
+assert.equal(model.getCatFeaturesCount(), 8);
+assert.equal(model.getTreeCount(), 100);
+const predictions = model.predict(
+  [[40, 85019, 16, 0, 0, 45], [28, 85019, 13, 0, 0, 13]],
+  [
+    ['Private', 'Doctorate', 'Married-civ-spouce', 'Prof-specialty', 'Husband', 'Asian-Pac-Islander', 'Male', 'nan'],
+    ['Self-emp-not-inc', 'Bachelors', 'Married-civ-spouce', 'Exec-managerial', 'Husband', 'White', 'Male', 'United-States'],
+  ]
+);
+assert.equal(predictions.length, 2);
+assert.ok(Math.abs(predictions[0] - 1.5386456286966321) < 1e-9);
+assert.ok(Math.abs(predictions[1] - -1.173762622313972) < 1e-9);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.some((file) => file.endsWith('/build/Release/catboost-node.node')));
+assert.ok(loaded.some((file) => file.endsWith('/build/catboost/libs/model_interface/libcatboostmodel.so')));
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e src
+  test ! -e inc
+  test ! -e build_scripts
+  test ! -e config.json
+  test ! -e binding.gyp
+  test ! -e DEPLOYMENT.md
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s "$native_addon"
+  test -s "$native_library"
+  test ! -L "$native_addon"
+  test ! -L "$native_library"
+  test "$(find build -type f | sort | tr '\n' ' ')" = "build/Release/catboost-node.node build/catboost/libs/model_interface/libcatboostmodel.so "
+
+  node --check lib/index.js
+  node --check lib/catboost.js
+  grep -q '../build/Release/catboost-node' lib/catboost.js
+
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.types, 'lib/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0);
+assert.equal(Object.keys(pkg.dependencies ?? {}).length, 0);
+assert.equal(Object.keys(pkg.devDependencies ?? {}).length, 0);
+assert.deepEqual(pkg.files, [
+  'lib',
+  'build/Release/catboost-node.node',
+  'build/catboost/libs/model_interface/libcatboostmodel.so',
+  'README.md',
+]);
+for (const file of [
+  'build/Release/catboost-node.node',
+  'build/catboost/libs/model_interface/libcatboostmodel.so',
+]) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} is empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, `${file} must be a 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+JS
+
+  node - "$package_dir" "$NPMBUILD_DIR/fixtures/adult.cbm" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const [root, modelPath] = process.argv.slice(2);
+const api = require(root);
+const model = new api.Model(modelPath);
+assert.equal(model.getFloatFeaturesCount(), 6);
+assert.equal(model.getCatFeaturesCount(), 8);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.some((file) => file === path.join(root, 'build/Release/catboost-node.node')));
+assert.ok(loaded.some((file) => file === path.join(root, 'build/catboost/libs/model_interface/libcatboostmodel.so')));
+JS
+}
