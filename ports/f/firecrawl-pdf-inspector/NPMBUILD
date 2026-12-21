@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+pkgname="firecrawl-pdf-inspector"
+upstream="@firecrawl/pdf-inspector"
+version="1.27.2"
+revision=1
+# Upstream publishes no v1.27.2 Git tag: 1.27.2 is the release commit below.
+# Keep this commit-pinned source in lockstep with the npm version manually.
+bump=false
+source="https://registry.npmjs.org/@firecrawl/pdf-inspector/-/pdf-inspector-${version}.tgz"
+sha256="66483c08f997c89cf3a7d698872a9654a70df160e25a4b1752d7797ac41f4c47"
+resource "upstream" \
+  "https://codeload.github.com/firecrawl/pdf-inspector/tar.gz/cf8c6af4963282f7d71b7a542476792b77dad934" \
+  "afa8927be6b7e00eec7ddcdb03329845f8f01c823374b9f306ec611157a01d1f"
+dist_tag="latest"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  # The container toolchain targets OpenHarmony natively, so the napi-rs
+  # cdylib is built directly with cargo instead of the upstream napi CLI.
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  grep -q "^version = \"${version}\"" "$source_dir/Cargo.toml"
+  grep -q "^version = \"${version}\"" "$source_dir/napi/Cargo.toml"
+
+  cd "$source_dir/napi"
+  CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -s "$target_dir/release/libpdf_inspector_napi.so"
+}
+
+package() {
+  cd "$package_dir"
+  manifest_add_files package.json 'pdf-inspector.openharmony-arm64.node'
+  cp "$target_dir/release/libpdf_inspector_napi.so" pdf-inspector.openharmony-arm64.node
+  llvm-strip --strip-all pdf-inspector.openharmony-arm64.node
+  test -s pdf-inspector.openharmony-arm64.node
+
+  # --- verify package contents ---
+
+  node --check index.js
+  node --check bin/pdf-inspector.mjs
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./pdf-inspector.openharmony-arm64.node')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.bin['pdf-inspector'], 'bin/pdf-inspector.mjs');
+assert.ok(pkg.files.includes('pdf-inspector.openharmony-arm64.node'));
+assert.ok(fs.statSync('pdf-inspector.openharmony-arm64.node').size > 0);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@firecrawl/pdf-inspector-'), name);
+  assert.equal(range, version, name);
+}
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `unexpected script: ${script}`);
+}
+JS
+}
