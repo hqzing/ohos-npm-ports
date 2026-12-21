@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+pkgname="jazzer.js-fuzzer"
+upstream="@jazzer.js/fuzzer"
+version="4.0.0"
+revision=1
+source="https://registry.npmjs.org/@jazzer.js/fuzzer/-/fuzzer-${version}.tgz"
+sha256="6769fed393cc618e09b2c9c62acb667ce869edff994b6d76980d5018b4989299"
+resource "upstream_source" \
+  "https://codeload.github.com/CodeIntelligenceTesting/jazzer.js/tar.gz/refs/tags/v${version}" \
+  "cd2c5b5aecf060a7c089c437a5bc7ef4cc5dd7d296e234bf3c56cc91e063ad1f"
+resource "compiler_rt" \
+  "https://github.com/CodeIntelligenceTesting/llvm-project-jazzer/archive/refs/tags/2023-04-25.tar.gz" \
+  "200b32c897b1171824462706f577d7f1d6175da602eccfe570d2dceeac11d490"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="${work_dir}/${pkgname}-${version}"
+source_dir="${work_dir}/upstream-${version}"
+compiler_rt_dir="${work_dir}/compiler-rt"
+tools_dir="${work_dir}/tools"
+native_binary="prebuilds/fuzzer-openharmony-arm64.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS SDK
+  # clang 15 lacks. Use llvm@22 to match the libc++ ABI of the node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  # The npm tarball contains only generated JavaScript and prebuilt desktop
+  # addons. Fetch the matching C++ sources and the pinned Jazzer libFuzzer fork
+  # used by upstream's CMake build.
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "compiler_rt" "$compiler_rt_dir" -- \
+    --wildcards '*/compiler-rt/lib/fuzzer/*' '*/compiler-rt/include/*'
+  # Install N-API C++ headers outside the published package tree.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save node-addon-api@8.7.0
+}
+
+build() {
+  local brew_prefix llvm_bin fuzz_src addon_src object_dir source_file object_name
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  fuzz_src="$compiler_rt_dir/compiler-rt/lib/fuzzer"
+  addon_src="$source_dir/packages/fuzzer"
+  object_dir="$work_dir/objects"
+
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  test -s "$fuzz_src/FuzzerLoop.cpp"
+  test -s "$addon_src/addon.cpp"
+
+  cd "$package_dir"
+
+  rm -rf "$object_dir"
+  mkdir -p "$object_dir/libfuzzer" "$object_dir/addon"
+
+  # Build the pinned Jazzer libFuzzer fork with the same llvm@22 libc++ ABI as
+  # Node. The fork provides __jazzer_set_death_callback for the addon.
+  for source_file in "$fuzz_src"/*.cpp; do
+    object_name="$(basename "$source_file" .cpp)"
+    case "$object_name" in
+      FuzzerMain|FuzzerInterceptors) continue ;;
+    esac
+    "$llvm_bin/clang++" -std=c++17 -O2 -fPIC -fno-omit-frame-pointer \
+      -DSANITIZER_CAN_USE_PREINIT_ARRAY=0 \
+      -I"$compiler_rt_dir/compiler-rt/include" \
+      -I"$compiler_rt_dir/compiler-rt/lib" \
+      -c "$source_file" -o "$object_dir/libfuzzer/${object_name}.o"
+  done
+  "$llvm_bin/llvm-ar" rcs "$work_dir/libFuzzer.a" "$object_dir/libfuzzer"/*.o
+
+  # Build the N-API addon against the OpenHarmony Node headers and link the
+  # complete libFuzzer archive into the shared object.
+  for source_file in addon.cpp fuzzing_sync.cpp fuzzing_async.cpp utils.cpp \
+    shared/callbacks.cpp shared/coverage.cpp shared/sanitizer_symbols.cpp \
+    shared/tracing.cpp; do
+    object_name="$(printf '%s' "$source_file" | tr '/.' '__')"
+    "$llvm_bin/clang++" -std=c++17 -O2 -fPIC -pthread -DNAPI_VERSION=4 \
+      -I"$brew_prefix/include/node" \
+      -I"$tools_dir/node_modules/node-addon-api" \
+      -I"$compiler_rt_dir/compiler-rt/lib" \
+      -I"$compiler_rt_dir/compiler-rt/include" \
+      -c "$addon_src/$source_file" -o "$object_dir/addon/${object_name}.o"
+  done
+  "$llvm_bin/clang++" -shared -fPIC -pthread -o "$native_binary" \
+    "$object_dir"/addon/*.o \
+    -Wl,--whole-archive "$work_dir/libFuzzer.a" -Wl,--no-whole-archive
+  test -s "$native_binary"
+  "$llvm_bin/llvm-strip" --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Run the complete upstream fuzzer unit test suite against this addon.
+  mkdir -p "$addon_src/prebuilds"
+  cp "$native_binary" "$addon_src/prebuilds/fuzzer-openharmony-arm64.node"
+  cd "$source_dir"
+  npm ci --ignore-scripts --no-audit --no-fund
+  "$source_dir/node_modules/.bin/jest" packages/fuzzer/fuzzer.test.ts --runInBand
+  rm -rf "$source_dir/node_modules" "$addon_src/prebuilds"
+}
+
+package() {
+  cd "$package_dir"
+
+  # Preserve the upstream desktop prebuilds and ship the OpenHarmony arm64
+  # binding under the platform name selected by the upstream addon loader.
+  test -f "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+    test -s "prebuilds/fuzzer-${platform}.node"
+  done
+
+  manifest_set_files package.json dist prebuilds README.md tsconfig.json
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json bindings cmake-js node-addon-api
+
+  node --check dist/addon.js
+  node --check dist/coverage.js
+  node --check dist/fuzzer.js
+  node --check dist/trace.js
+  grep -Fq 'fuzzer-${process.platform}-${process.arch}.node' dist/addon.js
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const packageDir = path.resolve(process.argv[2]);
+const nativeRelative = process.argv[3];
+const pkg = require(path.join(packageDir, 'package.json'));
+assert.equal(pkg.main, 'dist/fuzzer.js');
+assert.equal(pkg.types, 'dist/fuzzer.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const entry of ['dist', 'prebuilds', 'README.md', 'tsconfig.json']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed from the published manifest');
+const dependencies = pkg.dependencies ?? {};
+for (const name of ['bindings', 'cmake-js', 'node-addon-api']) {
+  assert.ok(!Object.hasOwn(dependencies, name), `build-only dependency ${name} must be removed`);
+}
+
+for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64']) {
+  const prebuilt = path.join(packageDir, 'prebuilds', `fuzzer-${platform}.node`);
+  const stat = fs.lstatSync(prebuilt);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `upstream prebuild ${platform} must be preserved`);
+}
+
+const binary = path.resolve(packageDir, nativeRelative);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony addon must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const entry = require(packageDir);
+assert.equal(typeof entry.fuzzer, 'object');
+for (const name of ['startFuzzing', 'startFuzzingAsync', 'printAndDumpCrashingInput', 'printReturnInfo']) {
+  assert.equal(typeof entry.fuzzer[name], 'function', `missing fuzzer.${name}`);
+}
+assert.equal(entry.fuzzer.tracer.traceStrCmp('left', 'right', '===', 0), false);
+assert.equal(entry.fuzzer.tracer.traceStrCmp('left', 'right', '!==', 1), true);
+entry.fuzzer.coverageTracker.incrementCounter(0);
+assert.equal(entry.fuzzer.coverageTracker.readCounter(0), 1);
+const addon = require(path.join(packageDir, 'dist', 'addon.js')).addon;
+for (const name of [
+  'printAndDumpCrashingInput',
+  'printReturnInfo',
+  'printVersion',
+  'startFuzzing',
+  'startFuzzingAsync',
+  'registerCoverageMap',
+  'registerNewCounters',
+  'registerModuleCounters',
+  'traceUnequalStrings',
+  'traceStringContainment',
+  'traceIntegerCompare',
+  'tracePcIndir',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native addon export ${name}`);
+}
+addon.printReturnInfo(false);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === binary),
+  'upstream loader did not select the packaged OpenHarmony addon',
+);
+NODE
+}
