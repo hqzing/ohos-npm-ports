@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+pkgname="mariozechner-clipboard-darwin-universal"
+upstream="@mariozechner/clipboard-darwin-universal"
+version="0.3.9"
+revision=1
+dist_tag="latest"
+
+source="https://registry.npmjs.org/@mariozechner/clipboard-darwin-universal/-/clipboard-darwin-universal-${version}.tgz"
+sha256="421a2016d61b3e80b804985fbcbf6df118873cf0eaa56b683fd6e54a634c2ef3"
+
+# Upstream 0.3.9 was published from this fixed commit and has no matching tag;
+# maintainers must update the commit together with the npm version.
+upstream_commit="3a0f58eb7250a9a46ad77863bc4618eee099a248"
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/badlogic/clipboard/tar.gz/${upstream_commit}" \
+  "55eaf95319b8a3e99ddc795c1539f0e72f0988d89359f7d4e5a91764dc3fd268"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="clipboard.openharmony-arm64.node"
+legacy_binary="clipboard.darwin-universal.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Upstream publishes only the macOS universal N-API binary. Build the same
+  # pinned 0.3.9 crate with an OpenHarmony Pasteboard and UDMF backend.
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-pasteboard.patch"
+  cp "$NPMBUILD_DIR/ohos.rs" src/ohos.rs
+  grep -q '#\[cfg(target_env = "ohos")\]' src/lib.rs
+  grep -q 'mod ohos;' src/lib.rs
+  grep -q 'pub use ohos::\*;' src/lib.rs
+  grep -q 'OH_Pasteboard_SetData' src/ohos.rs
+  grep -q 'OH_UdmfData_Create' src/ohos.rs
+  grep -q 'OH_Pasteboard_Subscribe' src/ohos.rs
+  grep -q 'dlopen' src/ohos.rs
+
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcrosscopy_clipboard.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libcrosscopy_clipboard.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  grep -a -q 'OH_Pasteboard_SetData' "$native_binary"
+  grep -a -q 'OH_UdmfData_Create' "$native_binary"
+  grep -a -q 'OH_Pasteboard_Subscribe' "$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f README.md
+
+  manifest_set_files package.json "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = binary;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  grep -q '"main": "clipboard.openharmony-arm64.node"' package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF '"clipboard.openharmony-arm64.node"' package.json
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!pkg.files.includes('clipboard.darwin-universal.node'), 'macOS universal binary must not be published');
+assert.equal(pkg.license, 'MIT');
+assert.equal(pkg.engines?.node, '>= 10');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binaryBytes = fs.readFileSync(binary);
+for (const symbol of ['OH_Pasteboard_SetData', 'OH_UdmfData_Create', 'OH_Pasteboard_Subscribe']) {
+  assert.ok(binaryBytes.includes(Buffer.from(symbol)), `binding must contain the ${symbol} Pasteboard API name`);
+}
+const api = require(process.cwd());
+for (const name of [
+  'availableFormats',
+  'callThreadsafeFunction',
+  'clear',
+  'getHtml',
+  'getImageBase64',
+  'getImageBinary',
+  'getRtf',
+  'getText',
+  'hasHtml',
+  'hasImage',
+  'hasRtf',
+  'hasText',
+  'setHtml',
+  'setImageBase64',
+  'setImageBinary',
+  'setRtf',
+  'setText',
+  'watch',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(binary)),
+  'OpenHarmony binding was not loaded',
+);
+JS
+}

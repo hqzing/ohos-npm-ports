@@ -1,0 +1,22 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,12 @@
+ #![deny(clippy::all)]
++
++#[cfg(target_env = "ohos")]
++mod ohos;
++#[cfg(target_env = "ohos")]
++pub use ohos::*;
++
++#[cfg(not(target_env = "ohos"))]
++mod upstream {
+ use base64::{engine::general_purpose, Engine as _};
+ #[allow(dead_code, unused_imports)]
+ mod clipboard_rs;
+@@ -192,3 +200,6 @@
+     watch();
+   }
+ }
++}
++#[cfg(not(target_env = "ohos"))]
++pub use upstream::*;
