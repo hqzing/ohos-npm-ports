@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+pkgname="pandacss-compiler"
+upstream="@pandacss/compiler"
+version="2.7.0"
+revision=1
+source="https://registry.npmjs.org/@pandacss/compiler/-/compiler-2.7.0.tgz"
+sha256="8638021079f765745761686b0622cb89f6127f0e5d4fec5e0967ed39a2888219"
+resource "source_repo" \
+  "https://codeload.github.com/chakra-ui/panda/tar.gz/refs/tags/@pandacss/compiler@${version}" \
+  "90b98f8e5182e36d1b76510e13f976568c049be04eea6c53984204f56304980a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="${work_dir}/${pkgname}-${version}"
+source_dir="${work_dir}/panda-source"
+
+prepare() {
+  extract_source "${package_dir}"
+  extract_resource "source_repo" "${source_dir}"
+}
+
+build() {
+  # The ci-runner container's rustc host triple is already
+  # aarch64-unknown-linux-ohos, so cargo builds the N-API cdylib directly for
+  # OpenHarmony without a cross-compilation target or toolchain wrapper.
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "${source_dir}"
+  export CARGO_TARGET_DIR="${work_dir}/cargo-target"
+  cargo build --locked --release -p compiler_napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "${CARGO_TARGET_DIR}/release/libcompiler_napi.so"
+
+  # The published loader already probes the package-local OpenHarmony binding
+  # before falling back to platform packages.
+  grep -q "process.platform === 'openharmony'" "${package_dir}/binding.cjs"
+  grep -q "compiler.openharmony-arm64.node" "${package_dir}/binding.cjs"
+}
+
+package() {
+  cd "${package_dir}"
+  cp "${work_dir}/cargo-target/release/libcompiler_napi.so" compiler.openharmony-arm64.node
+  llvm-strip --strip-all compiler.openharmony-arm64.node
+  chmod 0644 compiler.openharmony-arm64.node
+  test -s compiler.openharmony-arm64.node
+
+  manifest_add_files package.json 'compiler.openharmony-arm64.node'
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --check binding.cjs
+  node --check dist/index.js
+  node --check dist/loader.js
+  node --check dist/tooling/index.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.files.includes('compiler.openharmony-arm64.node'));
+assert.ok(fs.statSync('compiler.openharmony-arm64.node').size > 0);
+assert.equal(pkg.scripts, undefined);
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8);
+assert.equal(optional['@pandacss/compiler-linux-arm64-gnu'], version);
+assert.equal(optional['@pandacss/compiler-darwin-arm64'], version);
+const header = Buffer.alloc(20);
+const fd = fs.openSync('compiler.openharmony-arm64.node', 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+NODE
+}
