@@ -1,0 +1,21 @@
+--- a/deps/sqlite3/sqlite3.c
++++ b/deps/sqlite3/sqlite3.c
+@@ -292967,3 +292967,10 @@
++#if defined(__OHOS__) && !defined(__ARM_FEATURE_AES)
++/*
++** OpenHarmony's clang <arm_neon.h> exposes the ARMv8 AES intrinsics only
++** when __ARM_FEATURE_AES is defined before its first inclusion.
++*/
++#define __ARM_FEATURE_AES 1
++#endif
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -297620,3 +297627,7 @@
+ #define __ARM_FEATURE_AES 1
++#if defined(__OHOS__)
++#define FUNC_ISA __attribute__ ((target("neon,crypto,aes")))
++#else
+ #define FUNC_ISA __attribute__ ((target("+crypto")))
++#endif
+ #endif /* USE_ATTR_TARGET_AARCH64 */

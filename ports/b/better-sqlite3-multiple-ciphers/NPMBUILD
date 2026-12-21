@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+pkgname="better-sqlite3-multiple-ciphers"
+upstream="better-sqlite3-multiple-ciphers"
+version="13.2.0"
+revision=1
+source="https://registry.npmjs.org/${upstream}/-/${upstream}-${version}.tgz"
+sha256="dba57692448288c8fbab8a31c055e1aecd3f72d6bd88e4e571237e4b77e269ab"
+resource "upstream" \
+  "https://codeload.github.com/m4heshd/better-sqlite3-multiple-ciphers/tar.gz/refs/tags/v${version}" \
+  "ca7982a9ac462d68c6b0c40488a7ec8a9f18f5b0af1bc432ada29900bcc84b64"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching GitHub
+  # source tag as a verified resource so build() can run it.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+  cd "$source_dir"
+  # Teach the default loader and static entrypoint list about openharmony-arm64.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  # Expose the ARMv8 AES intrinsics in OpenHarmony clang's guarded header.
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-ohos-arm-neon-aes.patch"
+  grep -q "'openharmony'" lib/binding.js
+  grep -q "prebuilds/openharmony-arm64.node" lib/openharmony-arm64.js
+  grep -q '"./openharmony-arm64": "./lib/openharmony-arm64.js"' package.json
+  grep -q '^#define __ARM_FEATURE_AES 1$' deps/sqlite3/sqlite3.c
+  grep -q 'target("neon,crypto,aes")' deps/sqlite3/sqlite3.c
+  node --check lib/binding.js
+  node --check lib/openharmony-arm64.js
+
+  # Build the OpenHarmony addon and test extension from the bundled
+  # SQLite3MultipleCiphers amalgamation.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm run build-release
+  test -f build/Release/better_sqlite3.node
+  test -f build/Release/test_extension.node
+
+  cp build/Release/better_sqlite3.node prebuilds/openharmony-arm64.node
+
+  # Run the complete upstream mocha suite, including encryption, key, rekey,
+  # extension loading, and worker-thread tests, against the freshly built addon.
+  cp -R "$upstream_dir/test" test
+  npm test
+
+  # Remove local build outputs so loader checks exercise the shipped prebuild.
+  rm -rf build
+
+  # Verify the loader selects the packaged OpenHarmony prebuild and works.
+  node -e "
+    const fs = require('fs');
+    const path = require('path');
+    const binding = require('./lib/binding');
+    const resolved = binding.getPrebuildPath();
+    const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64.node');
+    if (!resolved || path.resolve(resolved) !== expected) {
+      throw new Error('loader selected unexpected prebuild: ' + resolved);
+    }
+    if (!fs.existsSync(resolved)) throw new Error('missing prebuild: ' + resolved);
+    const Database = require('./');
+    const db = new Database(':memory:');
+    try {
+      if (db.prepare('SELECT 1 + 1 AS value').pluck().get() !== 2) {
+        throw new Error('SQLite smoke query failed');
+      }
+      if (typeof db.key !== 'function' || typeof db.rekey !== 'function') {
+        throw new Error('multiple-cipher encryption API is missing');
+      }
+    } finally {
+      db.close();
+    }
+  "
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 linuxmusl-arm64 linuxmusl-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -f "prebuilds/${platform}.node"
+  done
+
+  # Confirm the OpenHarmony prebuild is an AArch64 ELF shared object.
+  node -e "
+    const fs = require('fs');
+    const header = Buffer.alloc(20);
+    const fd = fs.openSync('prebuilds/openharmony-arm64.node', 'r');
+    try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+    if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+      throw new Error('OpenHarmony prebuild is not ELF');
+    }
+    if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+      throw new Error('OpenHarmony prebuild is not a 64-bit AArch64 ELF');
+    }
+  "
+
+  test -f lib/openharmony-arm64.js
+  node --check lib/index.js
+  node --check lib/database.js
+  node --check lib/binding.js
+  node --check lib/openharmony-arm64.js
+
+  node -e "
+    const pkg = require('./package.json');
+    if (pkg.exports['./openharmony-arm64'] !== './lib/openharmony-arm64.js') {
+      throw new Error('missing openharmony entrypoint export');
+    }
+    if (!pkg.files.includes('lib/**') || !pkg.files.includes('prebuilds/**')) {
+      throw new Error('published files must include lib/** and prebuilds/**');
+    }
+    if (pkg.scripts?.install || pkg.scripts?.postinstall) {
+      throw new Error('package must not compile or download during install');
+    }
+    const binding = require('./lib/binding');
+    const resolved = binding.getPrebuildPath();
+    if (!resolved || !resolved.endsWith('prebuilds/openharmony-arm64.node')) {
+      throw new Error('loader does not select the OpenHarmony prebuild: ' + resolved);
+    }
+    const Database = require('./');
+    const db = new Database(':memory:');
+    try {
+      if (db.prepare('SELECT 42 AS value').pluck().get() !== 42) {
+        throw new Error('packaged SQLite query failed');
+      }
+      if (typeof db.key !== 'function' || typeof db.rekey !== 'function') {
+        throw new Error('packaged encryption API is missing');
+      }
+    } finally {
+      db.close();
+    }
+  "
+}
