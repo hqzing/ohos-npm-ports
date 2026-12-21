@@ -1,0 +1,29 @@
+--- a/dist/platformBinding.js
++++ b/dist/platformBinding.js
+@@ -2,4 +2,10 @@
+ Object.defineProperty(exports, "__esModule", { value: true });
+ const loadBinding_ts_1 = require("./loadBinding.js");
+ const node_path_1 = require("node:path");
+-module.exports = require((0, loadBinding_ts_1.locatePlatformBinding)((0, node_path_1.dirname)(__dirname)));
++// OpenHarmony's binding ships inside this package instead of an optional platform package.
++if (process.platform === 'openharmony' && process.arch === 'arm64') {
++    module.exports = require((0, node_path_1.join)(__dirname, 'uws.openharmony-arm64.node'));
++}
++else {
++    module.exports = require((0, loadBinding_ts_1.locatePlatformBinding)((0, node_path_1.dirname)(__dirname)));
++}
+--- a/dist/loadBinding.js
++++ b/dist/loadBinding.js
+@@ -76,7 +76,10 @@ function locatePlatformBinding(packageRoot) {
+     }
+     const found = readManifest(manifestFile);
+-    if (found.name !== name || found.version !== version) {
+-        throw new Error(`${PACKAGE_NAME}@${version} needs ${name}@${version}, but resolved ${String(found.name)}@${String(found.version)} ` +
++    // The npm-ports revision suffix (-N) keeps upstream desktop platform packages pinned at the upstream version.
++    const revisionMatch = /^(.+)-(\d+)$/.exec(version);
++    const platformVersion = revisionMatch === null ? version : revisionMatch[1];
++    if (found.name !== name || (found.version !== version && found.version !== platformVersion)) {
++        throw new Error(`${PACKAGE_NAME}@${version} needs ${name}@${platformVersion}, but resolved ${String(found.name)}@${String(found.version)} ` +
+             `at ${(0, node_path_1.dirname)(manifestFile)}.`);
+     }
+     return (0, node_path_1.join)((0, node_path_1.dirname)(manifestFile), BINDING_FILENAME);

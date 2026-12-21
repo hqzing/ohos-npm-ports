@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+pkgname="harperfast-uws"
+upstream="@harperfast/uws"
+version="0.1.1"
+revision=1
+source="https://registry.npmjs.org/@harperfast/uws/-/uws-${version}.tgz"
+sha256="f5ad8af6540a1daa8a5b2bae6e779c1bb6589de228532400713a00a4688ea789"
+resource "upstream_source" \
+  "https://codeload.github.com/HarperFast/harper/tar.gz/refs/tags/uws-v${version}" \
+  "1ae5b1fa2291a39c91c6f3176ae5bb2719bfa5f6fdd20fc78e43ee3fa21aec1e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/upstream-source"
+native_rel="dist/uws.openharmony-arm64.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS SDK
+  # clang 15 lacks. Use llvm@22 to match the libc++ ABI of the Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  # The npm tarball ships only the facade, so fetch the tagged Harper source
+  # tree and extract native/uws with its vendored uWebSockets/uSockets deps.
+  extract_resource "upstream_source" "$source_dir" \
+    --strip-components=3 -- --wildcards '*/native/uws/*'
+  test -f "$package_dir/package.json"
+  test -f "$source_dir/binding.gyp"
+  test -f "$source_dir/src/binding/uws.cpp"
+  test -f "$source_dir/test/app.test.mts"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$lld_bin:$PATH"
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+
+  cd "$source_dir"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  test -x node_modules/.bin/node-gyp
+  node_modules/.bin/node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/uws.node
+
+  # The published tarball omits the upstream test suite; run it against the
+  # checkout build through the package's uws-checkout binding condition.
+  rm -rf dist
+  cp -R "$package_dir/dist" dist
+  node --conditions=uws-checkout --test --test-concurrency=1 --test-timeout=60000 "test/**/*.test.mts"
+
+  cd "$package_dir"
+  # On OpenHarmony no optional platform package exists, so ship the binding in
+  # dist and have the facade select it instead of looking up a platform package.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-platform-binding.patch"
+  grep -q "process.platform === 'openharmony'" dist/platformBinding.js
+  grep -q "process.arch === 'arm64'" dist/platformBinding.js
+  grep -q "uws.openharmony-arm64.node" dist/platformBinding.js
+  grep -q "found.version !== platformVersion" dist/loadBinding.js
+  grep -q "revisionMatch" dist/loadBinding.js
+
+  cp "$source_dir/build/Release/uws.node" "$native_rel"
+  "$llvm_bin/llvm-strip" --strip-all "$native_rel"
+  chmod 0644 "$native_rel"
+  test -f "$native_rel"
+  test ! -L "$native_rel"
+  test -s "$native_rel"
+
+  # Keep upstream desktop optional platform packages pinned to the facade version.
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --check dist/index.js
+  node --check dist/loadBinding.js
+  node --check dist/platformBinding.js
+
+  node - "$native_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonRel = process.argv[2];
+const stat = fs.lstatSync(addonRel);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'OpenHarmony binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const loaded = require(path.resolve('dist/platformBinding.js'));
+assert.equal(typeof loaded.appCreate, 'function');
+assert.equal(typeof loaded.appRoute, 'function');
+assert.equal(typeof loaded.resWriteStatus, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(addonRel)),
+  'loader did not select the packaged OpenHarmony binding',
+);
+const os = require('node:os');
+const { locatePlatformBinding, platformPackageName } = require(path.resolve('dist/loadBinding.js'));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-locate-'));
+try {
+  fs.writeFileSync(path.join(tempRoot, 'package.json'), JSON.stringify({ name: '@ohos-npm-ports/harperfast-uws', version: '0.1.1-1' }));
+  const platform = platformPackageName();
+  const platformDir = path.join(tempRoot, 'node_modules', ...platform.split('/'));
+  fs.mkdirSync(platformDir, { recursive: true });
+  fs.writeFileSync(path.join(platformDir, 'package.json'), JSON.stringify({ name: platform, version: '0.1.1' }));
+  assert.equal(locatePlatformBinding(tempRoot), path.join(platformDir, 'uws.node'));
+  fs.writeFileSync(path.join(platformDir, 'package.json'), JSON.stringify({ name: platform, version: '0.1.0' }));
+  assert.throws(() => locatePlatformBinding(tempRoot), /needs @harperfast\/uws-.*@0\.1\.1/);
+} finally {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+}
+const uws = require('.');
+assert.equal(typeof uws.App, 'function');
+assert.equal(typeof uws.WebSocket, 'function');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  for file in dist/index.js dist/index.d.ts dist/loadBinding.js dist/loadBinding.d.ts dist/platformBinding.js dist/platformBinding.d.ts; do
+    test -s "$file"
+  done
+  test -f "$native_rel"
+  test ! -L "$native_rel"
+  test -s "$native_rel"
+  test ! -e build
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+  node --check dist/loadBinding.js
+  node --check dist/platformBinding.js
+  grep -q "process.platform === 'openharmony'" dist/platformBinding.js
+  grep -q "process.arch === 'arm64'" dist/platformBinding.js
+  grep -q "uws.openharmony-arm64.node" dist/platformBinding.js
+  grep -q "found.version !== platformVersion" dist/loadBinding.js
+  grep -q "revisionMatch" dist/loadBinding.js
+
+  node - "$native_rel" "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [addonRel, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.scripts, undefined, 'development scripts must not be published');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const entry of ['dist', 'NOTICE']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'upstream desktop optional platform packages must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@harperfast/uws-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const stat = fs.lstatSync(addonRel);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonRel, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'OpenHarmony binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const loaded = require(path.resolve('dist/platformBinding.js'));
+assert.equal(typeof loaded.appCreate, 'function');
+assert.equal(typeof loaded.appRoute, 'function');
+assert.equal(typeof loaded.resWriteStatus, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(addonRel)),
+  'loader did not select the packaged OpenHarmony binding',
+);
+const uws = require('.');
+assert.equal(typeof uws.App, 'function');
+assert.equal(typeof uws.WebSocket, 'function');
+NODE
+}
