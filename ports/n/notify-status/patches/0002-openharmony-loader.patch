@@ -1,0 +1,42 @@
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -13,12 +13,12 @@
+ * `doNotDisturb: false` and do not themselves cause `internalError`.
+ * A false value therefore does not guarantee that DND is disabled.
+ */
+-const getNotificationStatus = (process.platform === "darwin" || process.platform === "win32" ? require("../binding.cjs") : { getNotificationStatus: async () => ({
+-	authorization: "unsupported",
+-	doNotDisturb: false,
+-	platform: process.platform,
+-	reason: "unsupportedPlatform"
+-}) }).getNotificationStatus;
++const getNotificationStatus = (process.platform === "darwin" || process.platform === "win32" || process.platform === "openharmony" ? require("../binding.cjs") : { getNotificationStatus: async () => ({
++	authorization: "unsupported",
++	doNotDisturb: false,
++	platform: process.platform,
++	reason: "unsupportedPlatform"
++}) }).getNotificationStatus;
+ /**
+ * Returns `true` iff `status.authorization === 'granted'` and `status.doNotDisturb === false`.
+ *
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -13,12 +13,12 @@
+ * `doNotDisturb: false` and do not themselves cause `internalError`.
+ * A false value therefore does not guarantee that DND is disabled.
+ */
+-const getNotificationStatus = (process.platform === "darwin" || process.platform === "win32" ? require$1("../binding.cjs") : { getNotificationStatus: async () => ({
+-	authorization: "unsupported",
+-	doNotDisturb: false,
+-	platform: process.platform,
+-	reason: "unsupportedPlatform"
+-}) }).getNotificationStatus;
++const getNotificationStatus = (process.platform === "darwin" || process.platform === "win32" || process.platform === "openharmony" ? require$1("../binding.cjs") : { getNotificationStatus: async () => ({
++	authorization: "unsupported",
++	doNotDisturb: false,
++	platform: process.platform,
++	reason: "unsupportedPlatform"
++}) }).getNotificationStatus;
+ /**
+ * Returns `true` iff `status.authorization === 'granted'` and `status.doNotDisturb === false`.
+ *

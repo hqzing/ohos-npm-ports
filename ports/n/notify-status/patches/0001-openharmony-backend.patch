@@ -1,0 +1,62 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -11,9 +11,12 @@
+ #[cfg(target_os = "windows")]
+ mod windows;
+
+-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
++#[cfg(all(not(target_os = "macos"), not(target_os = "windows"), not(target_env = "ohos")))]
+ mod linux;
+
++#[cfg(target_env = "ohos")]
++mod openharmony;
++
+ pub use status::{Authorization, NotificationStatus, Reason};
+
+ /// Read-only query for the host's notification authorization and DND state.
+@@ -46,16 +49,25 @@
+         .map_err(|_join_err| ())
+ }
+
+-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
++#[cfg(all(not(target_os = "macos"), not(target_os = "windows"), not(target_env = "ohos")))]
+ async fn run_platform_query() -> Result<NotificationStatus, ()> {
+     Ok(linux::query())
+ }
+
++#[cfg(target_env = "ohos")]
++async fn run_platform_query() -> Result<NotificationStatus, ()> {
++    Ok(openharmony::query())
++}
++
+ fn internal_error(_: ()) -> NotificationStatus {
+-    let platform = match std::env::consts::OS {
+-        "macos" => "darwin",
+-        "windows" => "win32",
+-        platform => platform,
++    let platform = if cfg!(target_env = "ohos") {
++        "openharmony"
++    } else {
++        match std::env::consts::OS {
++            "macos" => "darwin",
++            "windows" => "win32",
++            platform => platform,
++        }
+     };
+     NotificationStatus::unsupported(platform, Reason::InternalError)
+ }
+@@ -72,7 +84,13 @@
+         assert_eq!(result.platform, "darwin");
+         #[cfg(target_os = "windows")]
+         assert_eq!(result.platform, "win32");
+-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
++        #[cfg(target_env = "ohos")]
++        assert_eq!(result.platform, "openharmony");
++        #[cfg(all(
++            not(target_os = "macos"),
++            not(target_os = "windows"),
++            not(target_env = "ohos")
++        ))]
+         assert_eq!(result.platform, std::env::consts::OS);
+
+         assert_eq!(result.authorization, Authorization::Unsupported);
