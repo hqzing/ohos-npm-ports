@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+pkgname="apache-arrow-adbc-driver-manager"
+upstream="@apache-arrow/adbc-driver-manager"
+version="0.25.0"
+revision=1
+# The npm package version is decoupled from the Arrow ADBC release tag name;
+# upgrade the upstream tag, source digest, and JavaScript/Rust versions together.
+bump=false
+upstream_tag="apache-arrow-adbc-25"
+source="https://registry.npmjs.org/@apache-arrow/adbc-driver-manager/-/adbc-driver-manager-${version}.tgz"
+sha256="ee6d637c3049eb705815e273f98ea34d9c5b50c301559e8d3e52e6b1951a58c2"
+resource "upstream_source" \
+  "https://codeload.github.com/apache/arrow-adbc/tar.gz/refs/tags/${upstream_tag}" \
+  "53af3a199414bc18b384f023909c0bdd6761a14fe91f0bb1e3d9ebe285023137"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="adbc-driver-manager.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  test -f "$source_dir/javascript/Cargo.toml"
+  grep -q "^version = \"${version}\"" "$source_dir/javascript/Cargo.toml"
+  grep -q "\"version\": \"${version}\"" "$source_dir/javascript/package.json"
+
+  # The container Rust host is aarch64-unknown-linux-ohos, so the upstream
+  # napi-rs crate compiles directly into an OpenHarmony N-API cdylib.
+  export CARGO_TARGET_DIR="$target_dir"
+  export CARGO_NET_RETRY=5
+  cargo build --manifest-path "$source_dir/javascript/Cargo.toml" --locked --release \
+    -p adbc_driver_manager_node -j "${CARGO_BUILD_JOBS:-4}"
+  test -s "$target_dir/release/libadbc_driver_manager_node.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libadbc_driver_manager_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  # The generated napi-rs loader already probes the package-local OpenHarmony
+  # binding before optional platform packages, so publish it in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepare
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "./${native_binary}" binding.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check dist/index.js
+  node --check dist/error.js
+  node --check dist/types.js
+  node --check binding.js
+
+  node --input-type=module - "$version" "$native_binary" <<'NODE'
+import assert from 'node:assert/strict';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.version, version);
+for (const file of ['dist', 'binding.d.ts', 'binding.js', binary]) {
+  assert.ok(pkg.files.includes(file), `package.json files must include ${file}`);
+}
+for (const script of ['prepare', 'preinstall', 'install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected lifecycle script ${script}`);
+}
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 6, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.ok(name.startsWith('@apache-arrow/adbc-driver-manager-'), name);
+  assert.equal(range, version, `optional dependency ${name} must track ${version}`);
+}
+
+const stat = lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+assert.ok(stat.size > 0, 'binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const loader = readFileSync('binding.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must select OpenHarmony');
+assert.ok(loader.includes(`require('./${binary}')`), 'loader must probe the packaged binding');
+assert.ok(loader.includes(version), 'generated loader must match the upstream version');
+const binding = await import(pathToFileURL(join(process.cwd(), 'binding.js')).href);
+assert.equal(binding.crateVersion(), version);
+assert.equal(binding.defaultAdbcVersion(), '1.1.0');
+assert.equal(binding.defaultLoadFlags(), 30);
+for (const name of ['NativeAdbcDatabase', 'NativeAdbcConnection', 'NativeAdbcStatement', 'NativeAdbcResultIterator']) {
+  assert.equal(typeof binding[name], 'function', `missing native export ${name}`);
+}
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+});
+assert.ok(loaded.includes(realpathSync(binary)), 'loader did not load the packaged OpenHarmony binding');
+NODE
+}
