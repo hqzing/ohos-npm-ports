@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+pkgname="vscode-sqlite3"
+upstream="@vscode/sqlite3"
+version="5.1.15-vscode"
+revision=1
+source="https://registry.npmjs.org/@vscode/sqlite3/-/sqlite3-${version}.tgz"
+sha256="bc290af0d8bf792f837155af88e826e621cc4d8fd52e70be0abcc2f1256f03ff"
+resource "upstream" \
+  "https://codeload.github.com/microsoft/vscode-node-sqlite3/tar.gz/refs/tags/v${version}" \
+  "dafb17f83d191585e7ef159d0bed5a14df529c609b91c5a08419de3d41ead11c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+node_gyp_version="12.3.0"
+mocha_version="11.7.5"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching source
+  # tag so build() can run it against the compiled OpenHarmony addon.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+
+  cd "$package_dir"
+  grep -q '"target_name": "vscode-sqlite3"' binding.gyp
+  grep -q "require('../build/Release/vscode-sqlite3.node')" lib/sqlite3-binding.js
+  node --check lib/sqlite3-binding.js
+  node --check lib/sqlite3.js
+  node --check lib/trace.js
+
+  # Build the N-API addon from the bundled SQLite amalgamation for this
+  # OpenHarmony arm64 host, keeping build tooling outside the package.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund \
+    "node-gyp@${node_gyp_version}" "mocha@${mocha_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/vscode-sqlite3.node
+
+  # Run the complete upstream Mocha suite against the freshly built addon.
+  cp -R "$upstream_dir/test" test
+  node test/support/createdb.js
+  mocha -R spec --timeout 480000
+  rm -rf test somefile
+
+  # Keep only the compiled addon at the path probed by the upstream loader.
+  mv build/Release/vscode-sqlite3.node "$NPMBUILD_WORK_DIR/${pkgname}.node"
+  rm -rf build
+  mkdir -p build/Release
+  mv "$NPMBUILD_WORK_DIR/${pkgname}.node" build/Release/${pkgname}.node
+  chmod 0644 build/Release/${pkgname}.node
+
+  # Disable install-time compilation, publish only runtime entry points and the
+  # OpenHarmony addon, and drop build-only dependencies, scripts, and metadata.
+  manifest_remove_dependency dependencies package.json node-addon-api tar
+  manifest_clear_scripts package.json
+  manifest_set_files package.json "lib/*.js" "lib/*.d.ts" "build/Release/${pkgname}.node"
+  node - <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.gypfile = false;
+delete pkg.binary;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  rm -rf deps src binding.gyp node_modules
+
+  # Verify the packaged loader path, ELF target, and a real native query.
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const addon = path.resolve("build/Release/vscode-sqlite3.node");
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString("hex"), "7f454c46");
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const sqlite3 = require("./lib/sqlite3");
+assert.ok(require.cache[addon], "loader did not select the packaged OpenHarmony addon");
+assert.equal(typeof sqlite3.Database, "function");
+assert.equal(typeof sqlite3.Statement, "function");
+assert.equal(typeof sqlite3.Backup, "function");
+const db = new sqlite3.Database(":memory:");
+db.get("SELECT sqlite_version() AS version, 6 * 7 AS value", (error, row) => {
+  assert.ifError(error);
+  assert.equal(row.version, sqlite3.VERSION);
+  assert.equal(row.value, 42);
+  db.close((closeError) => assert.ifError(closeError));
+});
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test -s build/Release/${pkgname}.node
+  test ! -e build/Makefile
+  test ! -e build/Release/obj.target
+  test ! -e binding.gyp
+  test ! -d deps
+  test ! -d src
+  test ! -d node_modules
+  test ! -d test
+  test ! -e somefile
+  test ! -e package-lock.json
+  node --check lib/sqlite3-binding.js
+  node --check lib/sqlite3.js
+  node --check lib/trace.js
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const pkg = require("./package.json");
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.["node-addon-api"], undefined);
+assert.equal(pkg.dependencies?.tar, undefined);
+assert.deepEqual(pkg.files, ["lib/*.js", "lib/*.d.ts", "build/Release/vscode-sqlite3.node"]);
+const addon = path.resolve("build/Release/vscode-sqlite3.node");
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString("hex"), "7f454c46");
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const sqlite3 = require("./lib/sqlite3");
+assert.ok(require.cache[addon], "loader did not select the packaged OpenHarmony addon");
+assert.equal(typeof sqlite3.Database, "function");
+assert.equal(typeof sqlite3.Statement, "function");
+assert.equal(typeof sqlite3.Backup, "function");
+const db = new sqlite3.Database(":memory:");
+db.get("SELECT sqlite_version() AS version, 6 * 7 AS value", (error, row) => {
+  assert.ifError(error);
+  assert.equal(row.version, sqlite3.VERSION);
+  assert.equal(row.value, 42);
+  db.close((closeError) => assert.ifError(closeError));
+});
+NODE
+}
