@@ -1,0 +1,29 @@
+--- a/index.js
++++ b/index.js
+@@ -29,6 +29,26 @@
+ }
+
+ switch (platform) {
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'uniffi-runtime-napi.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./uniffi-runtime-napi.openharmony-arm64.node')
++          } else {
++            nativeBinding = require('@ubjs/node-openharmony-arm64')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'android':
+     switch (arch) {
+       case 'arm64':

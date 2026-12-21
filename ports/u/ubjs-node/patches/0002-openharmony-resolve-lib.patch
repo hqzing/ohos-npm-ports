@@ -1,0 +1,26 @@
+--- a/typescript/dist/resolve-lib.js
++++ b/typescript/dist/resolve-lib.js
+@@ -26,8 +26,10 @@
+     if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
+         return `win32-${arch}-msvc`;
+     }
++    if (platform === "openharmony" && arch === "arm64")
++        return "openharmony-arm64";
+     throw new Error(`Unsupported platform/arch combination: ${platform}/${arch}. ` +
+-        `Supported: darwin-{arm64,x64}, linux-{x64,arm64}-{gnu,musl}, win32-{x64,arm64}-msvc.`);
++        `Supported: darwin-{arm64,x64}, linux-{x64,arm64}-{gnu,musl}, win32-{x64,arm64}-msvc, openharmony-arm64.`);
+ }
+ function detectCargoTriple(proc) {
+     const { platform, arch } = proc;
+@@ -50,8 +52,10 @@
+     }
+     if (platform === "win32")
+         return `${llvmArch}-pc-windows-msvc`;
++    if (platform === "openharmony" && arch === "arm64")
++        return "aarch64-unknown-linux-ohos";
+     throw new Error(`Unsupported platform/arch combination: ${platform}/${arch}. ` +
+-        `Supported: darwin, linux, win32.`);
++        `Supported: darwin, linux, win32, openharmony.`);
+ }
+ function detectTriple(proc, style) {
+     return style === "node" ? detectNodeTriple(proc) : detectCargoTriple(proc);
