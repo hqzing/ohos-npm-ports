@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+pkgname="audio-speaker"
+upstream="@audio/speaker"
+version="2.5.1"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/@audio/speaker/-/speaker-${version}.tgz"
+sha256="95ef151a39a31de1ced2c19e739dc4f364220b3bff9d7dff9b76f0f8b081f589"
+# The published tarball contains JS only; the pinned upstream commit carries native/speaker.c.
+upstream_commit="058ae1871785e495cd30a109936d1376c41c3991"
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/audiojs/speaker/tar.gz/${upstream_commit}" \
+  "968564348ec6bab29cfb37c08b86abc78a18249f4a3936f4ed3c123cf9a878a0"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+prebuild_dir="$package_dir/prebuilds/openharmony-arm64"
+native_addon="$prebuild_dir/audio-speaker.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local brew_prefix
+
+  brew_prefix="$(brew --prefix)"
+  cd "$package_dir"
+
+  # The npm tarball omits native sources, so restore them from the pinned upstream commit.
+  rm -rf native
+  cp -a "$source_dir/native" native
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-ohaudio.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-miniaudio-loader.patch"
+  grep -q 'ohos_audio.h' native/speaker.c
+  grep -q 'libohaudio.so' native/ohos_audio.c
+  grep -q 'OH_AudioStreamBuilder_Create' native/ohos_audio.c
+  grep -q 'OH_AudioRenderer_Start' native/ohos_audio.c
+  grep -q 'MA_NO_ALSA' native/speaker.c
+  grep -q "platform() === 'openharmony'" src/backends/miniaudio.js
+  grep -q "prebuilds" src/backends/miniaudio.js
+
+  # Build the OpenHarmony arm64 addon: OHAudio playback with a paced null fallback.
+  mkdir -p "$prebuild_dir"
+  clang -shared -fPIC -O2 -std=gnu99 \
+    -I"$brew_prefix/include/node" \
+    -Inative \
+    native/speaker.c native/ohos_audio.c \
+    -lpthread -lm -ldl \
+    -o "$native_addon"
+  test -s "$native_addon"
+  llvm-strip --strip-all "$native_addon"
+  chmod 0644 "$native_addon"
+
+  # Keep only the packaged JS and prebuilt addon in the publish directory.
+  rm -rf native
+  manifest_remove_script package.json build test version
+  manifest_add_files package.json "prebuilds/openharmony-arm64/audio-speaker.node"
+
+  node --check index.js
+  node --check stream.js
+  node --check browser.js
+  node --check src/backend.js
+  node --check src/backends/miniaudio.js
+  node --check src/backends/process.js
+  node --check src/backends/null.js
+
+  node - "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonPath = process.argv[2];
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(addonPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(binary.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(binary.includes(Buffer.from('libohaudio.so')), 'OHAudio dynamic library marker is missing');
+assert.ok(binary.includes(Buffer.from('OH_AudioStreamBuilder_Create')), 'OHAudio builder symbol is missing');
+assert.ok(binary.includes(Buffer.from('OH_AudioRenderer_Start')), 'OHAudio renderer symbol is missing');
+assert.ok(!binary.includes(Buffer.from('libasound.so')), 'addon must not probe ALSA');
+assert.ok(!binary.includes(Buffer.from('snd_pcm_open')), 'addon must not reference ALSA functions');
+assert.ok(!binary.includes(Buffer.from('libpulse.so')), 'addon must not probe PulseAudio');
+const addon = require(path.resolve(addonPath));
+for (const name of ['open', 'devices', 'writeSync', 'writeAsync', 'read', 'flush', 'close']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.ok(Array.isArray(addon.devices()), 'native devices() must return an array');
+const handle = addon.open(16000, 1, 16, 20, true, '');
+const frames = addon.writeSync(handle, Buffer.alloc(320));
+assert.equal(frames, 160, 'writeSync must accept ring-buffer frames');
+for (let attempt = 0; attempt < 200 && !addon.flush(handle); attempt += 1) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+}
+assert.equal(addon.flush(handle), true, 'written audio must flush');
+const captured = Buffer.alloc(320);
+assert.ok(addon.read(handle, captured) > 0, 'capture ring buffer must receive frames');
+addon.close(handle);
+addon.close(handle);
+assert.throws(() => addon.open(16000, 1, 16, 20, false, '__missing__'), (error) => error.code === 'ENODEVICE');
+NODE
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import speaker, { devices, pick } from './index.js';
+assert.equal(typeof speaker, 'function');
+assert.equal(typeof speaker.from, 'function');
+assert.equal(typeof devices, 'function');
+assert.equal(typeof pick, 'function');
+assert.ok(Array.isArray(await devices()));
+const write = speaker({ backend: 'miniaudio', sampleRate: 16000, channels: 1, bitDepth: 16, bufferSize: 20 });
+assert.equal(write.backend, 'miniaudio');
+await new Promise((resolve, reject) => write(Buffer.alloc(640), (error) => error ? reject(error) : resolve()));
+await new Promise((resolve) => write(null, resolve));
+write.close();
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  test ! -x "$native_addon"
+  test ! -e native
+  test ! -e build
+  test ! -d node_modules
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node --check index.js
+  node --check stream.js
+  node --check browser.js
+  node --check src/backend.js
+  node --check src/backends/miniaudio.js
+  node --check src/backends/process.js
+  node --check src/backends/null.js
+  grep -q "platform() === 'openharmony'" src/backends/miniaudio.js
+  grep -q "prebuilds" src/backends/miniaudio.js
+  grep -q "audio-speaker.node" src/backends/miniaudio.js
+
+  node - "$native_addon" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addonPath = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, false);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.ok(pkg.files.includes('prebuilds/openharmony-arm64/audio-speaker.node'));
+assert.ok(pkg.files.includes('src/'));
+for (const script of ['build', 'test', 'version', 'install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[script], undefined, `script ${script} must not be published`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), [
+  '@audio/speaker-darwin-arm64',
+  '@audio/speaker-darwin-x64',
+  '@audio/speaker-linux-arm64',
+  '@audio/speaker-linux-x64',
+  '@audio/speaker-win32-x64',
+]);
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(typeof range === 'string' && range.length > 0, `invalid range for ${name}`);
+}
+assert.equal(pkg.version, version, 'package must keep the bare upstream version until normalize');
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(addonPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(binary.includes(Buffer.from('libohaudio.so')));
+assert.ok(binary.includes(Buffer.from('OH_AudioStreamBuilder_Create')));
+assert.ok(binary.includes(Buffer.from('OH_AudioRenderer_Start')));
+assert.ok(!binary.includes(Buffer.from('libasound.so')));
+assert.ok(!binary.includes(Buffer.from('snd_pcm_open')));
+const addon = require(require('node:path').resolve(addonPath));
+assert.ok(Array.isArray(addon.devices()));
+assert.equal(typeof addon.open, 'function');
+NODE
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import speaker, { devices, pick } from './index.js';
+const loader = await readFile('src/backends/miniaudio.js', 'utf8');
+assert.ok(loader.includes("platform() === 'openharmony'"));
+assert.ok(loader.includes("prebuilds"));
+assert.ok(loader.includes("audio-speaker.node"));
+assert.ok(loader.includes("@audio/speaker-${plat}"));
+assert.equal(typeof speaker.from, 'function');
+assert.equal(typeof devices, 'function');
+assert.equal(typeof pick, 'function');
+assert.ok(Array.isArray(await devices()));
+const write = speaker({ backend: 'miniaudio', sampleRate: 16000, channels: 1, bitDepth: 16, bufferSize: 20 });
+assert.equal(write.backend, 'miniaudio');
+await new Promise((resolve, reject) => write(Buffer.alloc(640), (error) => error ? reject(error) : resolve()));
+await new Promise((resolve) => write(null, resolve));
+write.close();
+assert.throws(() => speaker({ backend: 'miniaudio', device: '__missing__' }), (error) => error.code === 'ENODEVICE');
+NODE
+}

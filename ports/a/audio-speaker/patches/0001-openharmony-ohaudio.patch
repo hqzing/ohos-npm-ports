@@ -1,0 +1,912 @@
+diff -ruN orig/native/ohos_audio.c new/native/ohos_audio.c
+--- a/native/ohos_audio.c	1970-01-01 00:00:00.000000000 +0000
++++ b/native/ohos_audio.c	2026-12-21 12:38:22.281188864 +0000
+@@ -0,0 +1,454 @@
++/*
++ * OpenHarmony audio backend for the speaker addon.
++ *
++ * OpenHarmony exposes native playback through libohaudio.so instead of the
++ * desktop ALSA/PulseAudio/JACK libraries. The library is loaded dynamically so
++ * the addon still loads on headless hosts without an audio service; callers
++ * fall back to the built-in paced sink when the OHAudio API is unavailable.
++ */
++#define _POSIX_C_SOURCE 200809L
++
++#include "ohos_audio.h"
++
++#include <ctype.h>
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <ohaudio/native_audio_common.h>
++#include <ohaudio/native_audio_device_base.h>
++#include <ohaudio/native_audio_manager.h>
++#include <ohaudio/native_audio_routing_manager.h>
++#include <ohaudio/native_audiorenderer.h>
++#include <ohaudio/native_audiostreambuilder.h>
++
++typedef struct ohos_api {
++  void *handle;
++  int renderer_ready;
++  int devices_ready;
++
++  OH_AudioStream_Result (*builder_create)(OH_AudioStreamBuilder **builder, OH_AudioStream_Type type);
++  OH_AudioStream_Result (*builder_destroy)(OH_AudioStreamBuilder *builder);
++  OH_AudioStream_Result (*set_sampling_rate)(OH_AudioStreamBuilder *builder, int32_t rate);
++  OH_AudioStream_Result (*set_channel_count)(OH_AudioStreamBuilder *builder, int32_t channel_count);
++  OH_AudioStream_Result (*set_sample_format)(OH_AudioStreamBuilder *builder,
++                                             OH_AudioStream_SampleFormat format);
++  OH_AudioStream_Result (*set_encoding_type)(OH_AudioStreamBuilder *builder,
++                                             OH_AudioStream_EncodingType type);
++  OH_AudioStream_Result (*set_latency_mode)(OH_AudioStreamBuilder *builder,
++                                            OH_AudioStream_LatencyMode mode);
++  OH_AudioStream_Result (*set_renderer_info)(OH_AudioStreamBuilder *builder, OH_AudioStream_Usage usage);
++  OH_AudioStream_Result (*set_renderer_callback)(OH_AudioStreamBuilder *builder,
++                                                 OH_AudioRenderer_Callbacks callbacks, void *user_data);
++  OH_AudioStream_Result (*generate_renderer)(OH_AudioStreamBuilder *builder, OH_AudioRenderer **renderer);
++  OH_AudioStream_Result (*renderer_start)(OH_AudioRenderer *renderer);
++  OH_AudioStream_Result (*renderer_stop)(OH_AudioRenderer *renderer);
++  OH_AudioStream_Result (*renderer_release)(OH_AudioRenderer *renderer);
++  OH_AudioStream_Result (*renderer_set_default_output_device)(OH_AudioRenderer *renderer,
++                                                              OH_AudioDevice_Type device_type);
++
++  OH_AudioCommon_Result (*get_audio_manager)(OH_AudioManager **manager);
++  OH_AudioCommon_Result (*get_audio_routing_manager)(OH_AudioRoutingManager **routing_manager);
++  OH_AudioCommon_Result (*get_devices)(OH_AudioRoutingManager *routing_manager,
++                                       OH_AudioDevice_Flag device_flag,
++                                       OH_AudioDeviceDescriptorArray **device_descriptors);
++  OH_AudioCommon_Result (*get_preferred_output_device)(OH_AudioRoutingManager *routing_manager,
++                                                       OH_AudioStream_Usage stream_usage,
++                                                       OH_AudioDeviceDescriptorArray **device_descriptors);
++  OH_AudioCommon_Result (*release_devices)(OH_AudioRoutingManager *routing_manager,
++                                           OH_AudioDeviceDescriptorArray *device_descriptors);
++  OH_AudioCommon_Result (*descriptor_get_id)(OH_AudioDeviceDescriptor *descriptor, uint32_t *id);
++  OH_AudioCommon_Result (*descriptor_get_type)(OH_AudioDeviceDescriptor *descriptor,
++                                               OH_AudioDevice_Type *device_type);
++  OH_AudioCommon_Result (*descriptor_get_role)(OH_AudioDeviceDescriptor *descriptor,
++                                               OH_AudioDevice_Role *role);
++  OH_AudioCommon_Result (*descriptor_get_name)(OH_AudioDeviceDescriptor *descriptor, char **name);
++  OH_AudioCommon_Result (*descriptor_get_display_name)(OH_AudioDeviceDescriptor *descriptor,
++                                                       char **display_name);
++} ohos_api;
++
++struct ohos_renderer {
++  OH_AudioRenderer *renderer;
++  void (*fill)(void *user_data, void *buffer, uint32_t frame_count);
++  void *user_data;
++  uint32_t channels;
++  uint32_t bit_depth;
++  int started;
++};
++
++static pthread_mutex_t api_mutex = PTHREAD_MUTEX_INITIALIZER;
++static int api_initialized = 0;
++static ohos_api api;
++
++static char *copy_string(const char *value) {
++  size_t length;
++  char *copy;
++  if (!value) return NULL;
++  length = strlen(value);
++  copy = (char *)malloc(length + 1);
++  if (!copy) return NULL;
++  memcpy(copy, value, length + 1);
++  return copy;
++}
++
++static void set_error(char **error, const char *message) {
++  if (!error) return;
++  *error = copy_string(message ? message : "OHAudio operation failed");
++}
++
++static void set_result_error(char **error, const char *operation, int result) {
++  char message[160];
++  if (!error) return;
++  snprintf(message, sizeof(message), "OHAudio %s failed with result %d", operation, result);
++  set_error(error, message);
++}
++
++static int builder_ok(OH_AudioStream_Result result, const char *operation, char **error) {
++  if (result == AUDIOSTREAM_SUCCESS) return 1;
++  set_result_error(error, operation, (int)result);
++  return 0;
++}
++
++#define LOAD_REQUIRED(field, symbol)                                            \
++  do {                                                                          \
++    *(void **)(&api.field) = dlsym(api.handle, symbol);                         \
++    if (!api.field) {                                                           \
++      missing = symbol;                                                         \
++      goto renderer_failed;                                                     \
++    }                                                                           \
++  } while (0)
++
++#define LOAD_DEVICE(field, symbol)                                              \
++  do {                                                                          \
++    *(void **)(&api.field) = dlsym(api.handle, symbol);                         \
++    if (!api.field) goto device_failed;                                         \
++  } while (0)
++
++static int load_ohos_api(void) {
++  const char *missing = NULL;
++
++  if (api_initialized) return api.renderer_ready || api.devices_ready;
++  api_initialized = 1;
++  memset(&api, 0, sizeof(api));
++  api.handle = dlopen("libohaudio.so", RTLD_LAZY | RTLD_LOCAL);
++  if (!api.handle) return 0;
++
++  LOAD_REQUIRED(builder_create, "OH_AudioStreamBuilder_Create");
++  LOAD_REQUIRED(builder_destroy, "OH_AudioStreamBuilder_Destroy");
++  LOAD_REQUIRED(set_sampling_rate, "OH_AudioStreamBuilder_SetSamplingRate");
++  LOAD_REQUIRED(set_channel_count, "OH_AudioStreamBuilder_SetChannelCount");
++  LOAD_REQUIRED(set_sample_format, "OH_AudioStreamBuilder_SetSampleFormat");
++  LOAD_REQUIRED(set_encoding_type, "OH_AudioStreamBuilder_SetEncodingType");
++  LOAD_REQUIRED(set_latency_mode, "OH_AudioStreamBuilder_SetLatencyMode");
++  LOAD_REQUIRED(set_renderer_info, "OH_AudioStreamBuilder_SetRendererInfo");
++  LOAD_REQUIRED(set_renderer_callback, "OH_AudioStreamBuilder_SetRendererCallback");
++  LOAD_REQUIRED(generate_renderer, "OH_AudioStreamBuilder_GenerateRenderer");
++  LOAD_REQUIRED(renderer_start, "OH_AudioRenderer_Start");
++  LOAD_REQUIRED(renderer_stop, "OH_AudioRenderer_Stop");
++  LOAD_REQUIRED(renderer_release, "OH_AudioRenderer_Release");
++  *(void **)(&api.renderer_set_default_output_device) =
++    dlsym(api.handle, "OH_AudioRenderer_SetDefaultOutputDevice");
++  api.renderer_ready = 1;
++
++  api.devices_ready = 1;
++  LOAD_DEVICE(get_audio_manager, "OH_GetAudioManager");
++  LOAD_DEVICE(get_audio_routing_manager, "OH_AudioManager_GetAudioRoutingManager");
++  LOAD_DEVICE(get_devices, "OH_AudioRoutingManager_GetDevices");
++  LOAD_DEVICE(get_preferred_output_device, "OH_AudioRoutingManager_GetPreferredOutputDevice");
++  LOAD_DEVICE(release_devices, "OH_AudioRoutingManager_ReleaseDevices");
++  LOAD_DEVICE(descriptor_get_id, "OH_AudioDeviceDescriptor_GetDeviceId");
++  LOAD_DEVICE(descriptor_get_type, "OH_AudioDeviceDescriptor_GetDeviceType");
++  LOAD_DEVICE(descriptor_get_role, "OH_AudioDeviceDescriptor_GetDeviceRole");
++  LOAD_DEVICE(descriptor_get_name, "OH_AudioDeviceDescriptor_GetDeviceName");
++  LOAD_DEVICE(descriptor_get_display_name, "OH_AudioDeviceDescriptor_GetDeviceDisplayName");
++  return 1;
++
++device_failed:
++  api.devices_ready = 0;
++  return 1;
++
++renderer_failed:
++  (void)missing;
++  dlclose(api.handle);
++  api.handle = NULL;
++  memset(&api, 0, sizeof(api));
++  return 0;
++}
++
++static int ensure_api(void) {
++  int ready;
++  pthread_mutex_lock(&api_mutex);
++  ready = load_ohos_api();
++  pthread_mutex_unlock(&api_mutex);
++  return ready;
++}
++
++void ohos_free_devices(ohos_device_info *devices, size_t count) {
++  size_t index;
++  if (!devices) return;
++  for (index = 0; index < count; index += 1) {
++    free(devices[index].id);
++    free(devices[index].name);
++  }
++  free(devices);
++}
++
++static char *descriptor_name(OH_AudioDeviceDescriptor *descriptor, uint32_t id) {
++  char *raw = NULL;
++  char fallback[64];
++  if (api.descriptor_get_display_name &&
++      api.descriptor_get_display_name(descriptor, &raw) == AUDIOCOMMON_RESULT_SUCCESS &&
++      raw && raw[0] != '\0') {
++    return copy_string(raw);
++  }
++  raw = NULL;
++  if (api.descriptor_get_name &&
++      api.descriptor_get_name(descriptor, &raw) == AUDIOCOMMON_RESULT_SUCCESS &&
++      raw && raw[0] != '\0') {
++    return copy_string(raw);
++  }
++  snprintf(fallback, sizeof(fallback), "OpenHarmony Audio Device %u", id);
++  return copy_string(fallback);
++}
++
++int ohos_list_devices(ohos_device_info **out_devices, size_t *out_count) {
++  OH_AudioManager *manager = NULL;
++  OH_AudioRoutingManager *routing_manager = NULL;
++  OH_AudioDeviceDescriptorArray *descriptors = NULL;
++  OH_AudioDeviceDescriptorArray *preferred = NULL;
++  ohos_device_info *devices = NULL;
++  uint32_t preferred_id = UINT32_MAX;
++  uint32_t count = 0;
++  uint32_t index;
++
++  if (out_devices) *out_devices = NULL;
++  if (out_count) *out_count = 0;
++  if (!ensure_api() || !api.devices_ready) return 0;
++  if (api.get_audio_manager(&manager) != AUDIOCOMMON_RESULT_SUCCESS || !manager) return 0;
++  if (api.get_audio_routing_manager(&routing_manager) != AUDIOCOMMON_RESULT_SUCCESS || !routing_manager) return 0;
++  if (api.get_devices(routing_manager, AUDIO_DEVICE_FLAG_OUTPUT, &descriptors) != AUDIOCOMMON_RESULT_SUCCESS ||
++      !descriptors) {
++    if (descriptors) api.release_devices(routing_manager, descriptors);
++    return 0;
++  }
++
++  if (api.get_preferred_output_device(routing_manager, AUDIOSTREAM_USAGE_MUSIC, &preferred) ==
++        AUDIOCOMMON_RESULT_SUCCESS &&
++      preferred && preferred->size > 0 && preferred->descriptors && preferred->descriptors[0]) {
++    uint32_t id = UINT32_MAX;
++    if (api.descriptor_get_id(preferred->descriptors[0], &id) == AUDIOCOMMON_RESULT_SUCCESS) {
++      preferred_id = id;
++    }
++  }
++
++  if (descriptors->size > 0 && descriptors->descriptors) {
++    devices = (ohos_device_info *)calloc(descriptors->size, sizeof(ohos_device_info));
++  }
++  if (!devices) {
++    if (preferred) api.release_devices(routing_manager, preferred);
++    api.release_devices(routing_manager, descriptors);
++    return 0;
++  }
++
++  for (index = 0; index < descriptors->size; index += 1) {
++    OH_AudioDeviceDescriptor *descriptor = descriptors->descriptors[index];
++    OH_AudioDevice_Role role = AUDIO_DEVICE_ROLE_OUTPUT;
++    OH_AudioDevice_Type type = AUDIO_DEVICE_TYPE_DEFAULT;
++    uint32_t id = index;
++    char id_buffer[48];
++    ohos_device_info *entry;
++
++    if (!descriptor) continue;
++    if (api.descriptor_get_role && api.descriptor_get_role(descriptor, &role) == AUDIOCOMMON_RESULT_SUCCESS &&
++        role == AUDIO_DEVICE_ROLE_INPUT) {
++      continue;
++    }
++    if (api.descriptor_get_id) api.descriptor_get_id(descriptor, &id);
++    if (api.descriptor_get_type) api.descriptor_get_type(descriptor, &type);
++    snprintf(id_buffer, sizeof(id_buffer), "ohos:%u", id);
++    entry = &devices[count];
++    entry->id = copy_string(id_buffer);
++    entry->name = descriptor_name(descriptor, id);
++    if (!entry->id || !entry->name) {
++      free(entry->id);
++      free(entry->name);
++      continue;
++    }
++    entry->type = (int)type;
++    entry->is_default = (id == preferred_id) ? 1 : 0;
++    count += 1;
++  }
++
++  if (preferred) api.release_devices(routing_manager, preferred);
++  api.release_devices(routing_manager, descriptors);
++
++  if (count == 0) {
++    ohos_free_devices(devices, 0);
++    return 0;
++  }
++  for (index = 0; index < count; index += 1) {
++    if (devices[index].is_default) break;
++  }
++  if (index == count) devices[0].is_default = 1;
++  if (out_devices) *out_devices = devices;
++  if (out_count) *out_count = count;
++  return 0;
++}
++
++static int32_t renderer_on_write(OH_AudioRenderer *renderer, void *user_data, void *buffer, int32_t length) {
++  ohos_renderer *state = (ohos_renderer *)user_data;
++  uint32_t bytes_per_frame;
++  uint32_t frames;
++  (void)renderer;
++  if (!state || !buffer || length <= 0) return 0;
++  bytes_per_frame = state->channels * (state->bit_depth / 8);
++  frames = bytes_per_frame > 0 ? (uint32_t)length / bytes_per_frame : 0;
++  if (state->fill) state->fill(state->user_data, buffer, frames);
++  else memset(buffer, 0, (size_t)length);
++  if (bytes_per_frame > 0 && frames * bytes_per_frame < (uint32_t)length) {
++    memset((unsigned char *)buffer + frames * bytes_per_frame, 0,
++           (size_t)length - (size_t)frames * bytes_per_frame);
++  }
++  return 0;
++}
++
++static int32_t renderer_on_event(OH_AudioRenderer *renderer, void *user_data, OH_AudioStream_Event event) {
++  (void)renderer;
++  (void)user_data;
++  (void)event;
++  return 0;
++}
++
++static int32_t renderer_on_interrupt(OH_AudioRenderer *renderer, void *user_data,
++                                     OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint) {
++  (void)renderer;
++  (void)user_data;
++  (void)type;
++  (void)hint;
++  return 0;
++}
++
++static int32_t renderer_on_error(OH_AudioRenderer *renderer, void *user_data, OH_AudioStream_Result error) {
++  (void)renderer;
++  (void)user_data;
++  (void)error;
++  return 0;
++}
++
++static int sample_format_for_depth(uint32_t bit_depth, OH_AudioStream_SampleFormat *format) {
++  switch (bit_depth) {
++    case 8: *format = AUDIOSTREAM_SAMPLE_U8; return 1;
++    case 16: *format = AUDIOSTREAM_SAMPLE_S16LE; return 1;
++    case 24: *format = AUDIOSTREAM_SAMPLE_S24LE; return 1;
++    case 32: *format = AUDIOSTREAM_SAMPLE_F32LE; return 1;
++    default: return 0;
++  }
++}
++
++ohos_renderer *ohos_renderer_open(uint32_t sample_rate, uint32_t channels, uint32_t bit_depth,
++                                  void (*fill)(void *user_data, void *buffer, uint32_t frame_count),
++                                  void *user_data, int device_type, char **out_error) {
++  OH_AudioStream_SampleFormat sample_format;
++  OH_AudioStreamBuilder *builder = NULL;
++  OH_AudioRenderer *renderer = NULL;
++  OH_AudioRenderer_Callbacks callbacks;
++  OH_AudioStream_Result result;
++  ohos_renderer *state;
++
++  if (out_error) *out_error = NULL;
++  if (!ensure_api() || !api.renderer_ready) {
++    set_error(out_error, "OHAudio native API is unavailable");
++    return NULL;
++  }
++  if (!sample_format_for_depth(bit_depth, &sample_format)) {
++    set_error(out_error, "Unsupported bit depth for OHAudio");
++    return NULL;
++  }
++  state = (ohos_renderer *)calloc(1, sizeof(ohos_renderer));
++  if (!state) {
++    set_error(out_error, "Failed to allocate OHAudio renderer state");
++    return NULL;
++  }
++  state->fill = fill;
++  state->user_data = user_data;
++  state->channels = channels;
++  state->bit_depth = bit_depth;
++
++  result = api.builder_create(&builder, AUDIOSTREAM_TYPE_RENDERER);
++  if (!builder_ok(result, "create builder", out_error) || !builder) {
++    if (builder) api.builder_destroy(builder);
++    free(state);
++    return NULL;
++  }
++  if (!builder_ok(api.set_sampling_rate(builder, (int32_t)sample_rate), "set sampling rate", out_error) ||
++      !builder_ok(api.set_channel_count(builder, (int32_t)channels), "set channel count", out_error) ||
++      !builder_ok(api.set_sample_format(builder, sample_format), "set sample format", out_error) ||
++      !builder_ok(api.set_encoding_type(builder, AUDIOSTREAM_ENCODING_TYPE_RAW), "set encoding type", out_error) ||
++      !builder_ok(api.set_latency_mode(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL), "set latency mode", out_error) ||
++      !builder_ok(api.set_renderer_info(builder, AUDIOSTREAM_USAGE_MUSIC), "set renderer info", out_error)) {
++    api.builder_destroy(builder);
++    free(state);
++    return NULL;
++  }
++
++  memset(&callbacks, 0, sizeof(callbacks));
++  callbacks.OH_AudioRenderer_OnWriteData = renderer_on_write;
++  callbacks.OH_AudioRenderer_OnStreamEvent = renderer_on_event;
++  callbacks.OH_AudioRenderer_OnInterruptEvent = renderer_on_interrupt;
++  callbacks.OH_AudioRenderer_OnError = renderer_on_error;
++  if (!builder_ok(api.set_renderer_callback(builder, callbacks, state), "set renderer callback", out_error)) {
++    api.builder_destroy(builder);
++    free(state);
++    return NULL;
++  }
++
++  result = api.generate_renderer(builder, &renderer);
++  api.builder_destroy(builder);
++  if (!builder_ok(result, "generate renderer", out_error) || !renderer) {
++    if (renderer) api.renderer_release(renderer);
++    free(state);
++    return NULL;
++  }
++  state->renderer = renderer;
++
++  if (device_type > 0 && api.renderer_set_default_output_device) {
++    OH_AudioDevice_Type target = (OH_AudioDevice_Type)device_type;
++    if (target == AUDIO_DEVICE_TYPE_SPEAKER || target == AUDIO_DEVICE_TYPE_EARPIECE ||
++        target == AUDIO_DEVICE_TYPE_DEFAULT) {
++      (void)api.renderer_set_default_output_device(renderer, target);
++    }
++  }
++  return state;
++}
++
++int ohos_renderer_start(ohos_renderer *renderer) {
++  OH_AudioStream_Result result;
++  if (!renderer || !renderer->renderer) return -1;
++  if (renderer->started) return 0;
++  result = api.renderer_start(renderer->renderer);
++  if (result != AUDIOSTREAM_SUCCESS) return -1;
++  renderer->started = 1;
++  return 0;
++}
++
++int ohos_renderer_stop(ohos_renderer *renderer) {
++  if (!renderer || !renderer->renderer) return 0;
++  if (renderer->started) {
++    (void)api.renderer_stop(renderer->renderer);
++    renderer->started = 0;
++  }
++  return 0;
++}
++
++void ohos_renderer_close(ohos_renderer *renderer) {
++  if (!renderer) return;
++  if (renderer->renderer) {
++    if (renderer->started) (void)api.renderer_stop(renderer->renderer);
++    (void)api.renderer_release(renderer->renderer);
++    renderer->renderer = NULL;
++    renderer->started = 0;
++  }
++  free(renderer);
++}
+diff -ruN orig/native/ohos_audio.h new/native/ohos_audio.h
+--- a/native/ohos_audio.h	1970-01-01 00:00:00.000000000 +0000
++++ b/native/ohos_audio.h	2026-12-21 12:38:22.281305705 +0000
+@@ -0,0 +1,28 @@
++#ifndef SPEAKER_OHOS_AUDIO_H
++#define SPEAKER_OHOS_AUDIO_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++typedef struct ohos_device_info {
++  char *id;
++  char *name;
++  int is_default;
++  int type;
++} ohos_device_info;
++
++typedef struct ohos_renderer ohos_renderer;
++
++/* Enumerate output devices through the OpenHarmony OHAudio routing manager. */
++int ohos_list_devices(ohos_device_info **out_devices, size_t *out_count);
++void ohos_free_devices(ohos_device_info *devices, size_t count);
++
++/* Open an OHAudio renderer that pulls interleaved PCM from fill(). */
++ohos_renderer *ohos_renderer_open(uint32_t sample_rate, uint32_t channels, uint32_t bit_depth,
++                                  void (*fill)(void *user_data, void *buffer, uint32_t frame_count),
++                                  void *user_data, int device_type, char **out_error);
++int ohos_renderer_start(ohos_renderer *renderer);
++int ohos_renderer_stop(ohos_renderer *renderer);
++void ohos_renderer_close(ohos_renderer *renderer);
++
++#endif
+diff -ruN orig/native/speaker.c new/native/speaker.c
+--- a/native/speaker.c	2026-10-06 13:14:07.000000000 +0000
++++ b/native/speaker.c	2026-12-21 12:38:22.315346737 +0000
+@@ -15,9 +15,30 @@
+ #define MA_NO_NODE_GRAPH
+ #define MA_NO_ENGINE
+ #define MA_NO_GENERATION
++#if defined(__OHOS__)
++/* OpenHarmony uses OHAudio; keep miniaudio's null backend as the headless fallback. */
++#define MA_NO_ALSA
++#define MA_NO_PULSEAUDIO
++#define MA_NO_JACK
++#define MA_NO_COREAUDIO
++#define MA_NO_SNDIO
++#define MA_NO_AUDIO4
++#define MA_NO_OSS
++#define MA_NO_AAUDIO
++#define MA_NO_OPENSL
++#define MA_NO_WEBAUDIO
++#define MA_NO_WASAPI
++#define MA_NO_DSOUND
++#define MA_NO_WINMM
++#endif
+ #define MINIAUDIO_IMPLEMENTATION
+ #include "miniaudio.h"
+
++#if defined(__OHOS__)
++#include "ohos_audio.h"
++#include <ctype.h>
++#include <stdlib.h>
++#endif
+ #include <node_api.h>
+ #include <string.h>
+
+@@ -37,6 +58,9 @@
+ /* Speaker instance */
+ typedef struct {
+   ma_device device;
++#if defined(__OHOS__)
++  ohos_renderer* ohos;
++#endif
+   ma_pcm_rb ring_buffer;
+   ma_pcm_rb capture_rb;
+   ma_uint32 channels;
+@@ -60,21 +84,11 @@
+   napi_ref buffer_ref;
+ } write_work_t;
+
+-/* Try to start device if threshold reached */
+-static void maybe_start(speaker_t* sp) {
+-  if (!sp->started && ma_pcm_rb_available_read(&sp->ring_buffer) >= sp->start_threshold) {
+-    if (ma_device_start(&sp->device) == MA_SUCCESS) {
+-      sp->started = 1;
+-    }
+-  }
+-}
+-
+-/* Playback callback — pulls from ring buffer */
+-static void playback_callback(ma_device* device, void* output, const void* input, ma_uint32 frame_count) {
+-  speaker_t* sp = (speaker_t*)device->pUserData;
++/* Pull PCM from the ring buffer into a device-owned output buffer. */
++static void playback_fill(speaker_t* sp, void* output, ma_uint32 frame_count) {
+   ma_uint32 bpf = ma_get_bytes_per_frame(sp->format, sp->channels);
+-
+   ma_uint32 total_read = 0;
++
+   while (total_read < frame_count) {
+     ma_uint32 to_read = frame_count - total_read;
+     void* read_buf;
+@@ -98,10 +112,54 @@
+       total_cap += to_cap;
+     }
+   }
++}
+
++/* Playback callback — pulls from ring buffer */
++static void playback_callback(ma_device* device, void* output, const void* input, ma_uint32 frame_count) {
++  speaker_t* sp = (speaker_t*)device->pUserData;
++  playback_fill(sp, output, frame_count);
+   (void)input;
+ }
+
++#if defined(__OHOS__)
++static void ohos_fill_callback(void* user_data, void* output, ma_uint32 frame_count) {
++  playback_fill((speaker_t*)user_data, output, frame_count);
++}
++#endif
++
++static void speaker_release_device(speaker_t* sp) {
++#if defined(__OHOS__)
++  if (sp->ohos) {
++    (void)ohos_renderer_stop(sp->ohos);
++    ohos_renderer_close(sp->ohos);
++    sp->ohos = NULL;
++    sp->started = 0;
++    return;
++  }
++#endif
++  if (sp->started) {
++    ma_device_stop(&sp->device);
++    sp->started = 0;
++  }
++  ma_device_uninit(&sp->device);
++}
++
++static int speaker_start_device(speaker_t* sp) {
++#if defined(__OHOS__)
++  if (sp->ohos) return ohos_renderer_start(sp->ohos) == 0;
++#endif
++  return ma_device_start(&sp->device) == MA_SUCCESS;
++}
++
++/* Try to start device if threshold reached */
++static void maybe_start(speaker_t* sp) {
++  if (!sp->started && ma_pcm_rb_available_read(&sp->ring_buffer) >= sp->start_threshold) {
++    if (speaker_start_device(sp)) {
++      sp->started = 1;
++    }
++  }
++}
++
+ /* GC destructor */
+ static void speaker_destructor(napi_env env, void* data, void* hint) {
+   speaker_t* sp = (speaker_t*)data;
+@@ -109,11 +167,7 @@
+   if (!sp->closed) {
+     /* explicit close() was never called — do full device teardown */
+     sp->closed = 1;
+-    if (sp->started) {
+-      ma_device_stop(&sp->device);
+-      sp->started = 0;
+-    }
+-    ma_device_uninit(&sp->device);
++    speaker_release_device(sp);
+   }
+   /* Ring buffer is always freed here, never in speaker_close().
+    * This avoids a race: worker thread may still be in its pull-wait loop
+@@ -126,14 +180,88 @@
+   (void)hint;
+ }
+
+-/* speaker_open(sampleRate, channels, bitDepth, bufferMs, capture) → external */
++#if defined(__OHOS__)
++static int contains_case_insensitive(const char* haystack, const char* needle) {
++  size_t needle_len = strlen(needle);
++  size_t index;
++  if (needle_len == 0) return 1;
++  for (index = 0; haystack[index] != '\0'; index += 1) {
++    size_t offset;
++    for (offset = 0; offset < needle_len && haystack[index + offset] != '\0'; offset += 1) {
++      if (tolower((unsigned char)haystack[index + offset]) != tolower((unsigned char)needle[offset])) break;
++    }
++    if (offset == needle_len) return 1;
++  }
++  return 0;
++}
++
++static void throw_device_not_found(napi_env env, const char* query) {
++  char message[256];
++  napi_value code_value, message_value, error;
++  snprintf(message, sizeof(message), "No audio device found matching \"%s\"", query ? query : "");
++  napi_create_string_utf8(env, "ENODEVICE", NAPI_AUTO_LENGTH, &code_value);
++  napi_create_string_utf8(env, message, NAPI_AUTO_LENGTH, &message_value);
++  napi_create_error(env, code_value, message_value, &error);
++  napi_set_named_property(env, error, "code", code_value);
++  napi_throw(env, error);
++}
++
++static char* get_optional_string(napi_env env, napi_value value) {
++  napi_valuetype type;
++  size_t length = 0;
++  char* result;
++  if (napi_typeof(env, value, &type) != napi_ok || type != napi_string) return NULL;
++  if (napi_get_value_string_utf8(env, value, NULL, 0, &length) != napi_ok || length == 0) return NULL;
++  result = (char*)malloc(length + 1);
++  if (!result) return NULL;
++  if (napi_get_value_string_utf8(env, value, result, length + 1, &length) != napi_ok) {
++    free(result);
++    return NULL;
++  }
++  return result;
++}
++
++static int resolve_ohos_device(const char* query, int* out_type) {
++  ohos_device_info* devices = NULL;
++  size_t count = 0;
++  size_t index;
++  size_t matched = 0;
++  size_t matched_index = 0;
++  int exact = 0;
++
++  *out_type = 0;
++  if (!query || query[0] == '\0') return 1;
++  if (ohos_list_devices(&devices, &count) != 0) return 0;
++  for (index = 0; index < count; index += 1) {
++    if ((devices[index].id && strcmp(devices[index].id, query) == 0) ||
++        (devices[index].name && strcmp(devices[index].name, query) == 0)) {
++      *out_type = devices[index].type;
++      ohos_free_devices(devices, count);
++      return 1;
++    }
++    if ((devices[index].id && contains_case_insensitive(devices[index].id, query)) ||
++        (devices[index].name && contains_case_insensitive(devices[index].name, query))) {
++      matched += 1;
++      matched_index = index;
++    }
++  }
++  if (matched == 1) {
++    *out_type = devices[matched_index].type;
++    exact = 1;
++  }
++  ohos_free_devices(devices, count);
++  return exact;
++}
++#endif
++
++/* speaker_open(sampleRate, channels, bitDepth, bufferMs, capture, device) → external */
+ static napi_value speaker_open(napi_env env, napi_callback_info info) {
+-  size_t argc = 5;
+-  napi_value argv[5];
++  size_t argc = 6;
++  napi_value argv[6];
+   NAPI_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+
+   if (argc < 3) {
+-    napi_throw_error(env, NULL, "speaker_open requires (sampleRate, channels, bitDepth[, bufferMs, capture])");
++    napi_throw_error(env, NULL, "speaker_open requires (sampleRate, channels, bitDepth[, bufferMs, capture, device])");
+     return NULL;
+   }
+
+@@ -154,6 +282,22 @@
+     capture = val ? 1 : 0;
+   }
+
++  char* device_query = argc > 5 ? get_optional_string(env, argv[5]) : NULL;
++  int selected_device_type = 0;
++#if defined(__OHOS__)
++  if (device_query && !resolve_ohos_device(device_query, &selected_device_type)) {
++    throw_device_not_found(env, device_query);
++    free(device_query);
++    return NULL;
++  }
++#else
++  if (device_query) {
++    throw_device_not_found(env, device_query);
++    free(device_query);
++    return NULL;
++  }
++#endif
++
+   ma_format format;
+   switch (bit_depth) {
+     case 8:  format = ma_format_u8;  break;
+@@ -161,12 +305,14 @@
+     case 24: format = ma_format_s24; break;
+     case 32: format = ma_format_f32; break;
+     default:
++      free(device_query);
+       napi_throw_error(env, NULL, "Unsupported bitDepth (use 8, 16, 24, 32)");
+       return NULL;
+   }
+
+   speaker_t* sp = (speaker_t*)calloc(1, sizeof(speaker_t));
+   if (!sp) {
++    free(device_query);
+     napi_throw_error(env, NULL, "Failed to allocate speaker");
+     return NULL;
+   }
+@@ -185,6 +331,7 @@
+
+   ma_result result = ma_pcm_rb_init(format, channels, rb_pow2, NULL, NULL, &sp->ring_buffer);
+   if (result != MA_SUCCESS) {
++    free(device_query);
+     free(sp);
+     napi_throw_error(env, NULL, "Failed to init ring buffer");
+     return NULL;
+@@ -198,30 +345,63 @@
+     result = ma_pcm_rb_init(format, channels, cap_pow2, NULL, NULL, &sp->capture_rb);
+     if (result != MA_SUCCESS) {
+       ma_pcm_rb_uninit(&sp->ring_buffer);
++      free(device_query);
+       free(sp);
+       napi_throw_error(env, NULL, "Failed to init capture ring buffer");
+       return NULL;
+     }
+   }
+
+-  /* audio device (started later) */
+-  ma_device_config config = ma_device_config_init(ma_device_type_playback);
+-  config.playback.format = format;
+-  config.playback.channels = channels;
+-  config.sampleRate = sample_rate;
+-  config.dataCallback = playback_callback;
+-  config.pUserData = sp;
+-  config.performanceProfile = ma_performance_profile_low_latency;
++#if defined(__OHOS__)
++  {
++    char* ohos_error = NULL;
++    sp->ohos = ohos_renderer_open(sample_rate, channels, bit_depth, ohos_fill_callback, sp,
++                                  selected_device_type, &ohos_error);
++    if (!sp->ohos) {
++      if (device_query && device_query[0] != '\0') {
++        ma_pcm_rb_uninit(&sp->ring_buffer);
++        if (capture) ma_pcm_rb_uninit(&sp->capture_rb);
++        free(sp);
++        if (ohos_error) {
++          napi_throw_error(env, NULL, ohos_error);
++          free(ohos_error);
++        } else {
++          napi_throw_error(env, NULL, "Failed to open OHAudio renderer");
++        }
++        free(device_query);
++        return NULL;
++      }
++      free(ohos_error);
++    }
++  }
++#endif
+
+-  result = ma_device_init(NULL, &config, &sp->device);
+-  if (result != MA_SUCCESS) {
+-    ma_pcm_rb_uninit(&sp->ring_buffer);
+-    if (capture) ma_pcm_rb_uninit(&sp->capture_rb);
+-    free(sp);
+-    napi_throw_error(env, NULL, "Failed to init audio device");
+-    return NULL;
++#if defined(__OHOS__)
++  if (!sp->ohos) {
++#else
++  {
++#endif
++    /* audio device (started later): miniaudio null fallback on headless OpenHarmony */
++    ma_device_config config = ma_device_config_init(ma_device_type_playback);
++    config.playback.format = format;
++    config.playback.channels = channels;
++    config.sampleRate = sample_rate;
++    config.dataCallback = playback_callback;
++    config.pUserData = sp;
++    config.performanceProfile = ma_performance_profile_low_latency;
++
++    result = ma_device_init(NULL, &config, &sp->device);
++    if (result != MA_SUCCESS) {
++      ma_pcm_rb_uninit(&sp->ring_buffer);
++      if (capture) ma_pcm_rb_uninit(&sp->capture_rb);
++      free(sp);
++      free(device_query);
++      napi_throw_error(env, NULL, "Failed to init audio device");
++      return NULL;
++    }
+   }
+
++  free(device_query);
+   sp->started = 0;
+
+   napi_value external;
+@@ -418,7 +598,7 @@
+   NAPI_CALL(env, napi_get_value_external(env, argv[0], (void**)&sp));
+
+   if (!sp->started && ma_pcm_rb_available_read(&sp->ring_buffer) > 0) {
+-    if (ma_device_start(&sp->device) == MA_SUCCESS) {
++    if (speaker_start_device(sp)) {
+       sp->started = 1;
+     }
+   }
+@@ -440,17 +620,42 @@
+
+   if (!sp->closed) {
+     sp->closed = 1;                  /* signals worker pull-wait loop to exit */
+-    if (sp->started) {
+-      ma_device_stop(&sp->device);
+-      sp->started = 0;
+-    }
+-    ma_device_uninit(&sp->device);
++    speaker_release_device(sp);
+     /* Ring buffer freed by GC destructor — worker may still be in pull-wait loop */
+   }
+
+   return NULL;
+ }
+
++/* speaker_devices() → [{ id, name, default }] */
++static napi_value speaker_devices(napi_env env, napi_callback_info info) {
++  napi_value array;
++  (void)info;
++  NAPI_CALL(env, napi_create_array(env, &array));
++#if defined(__OHOS__)
++  {
++    ohos_device_info* devices = NULL;
++    size_t count = 0;
++    size_t index;
++    if (ohos_list_devices(&devices, &count) == 0) {
++      for (index = 0; index < count; index += 1) {
++        napi_value object, id, name, is_default;
++        NAPI_CALL(env, napi_create_object(env, &object));
++        NAPI_CALL(env, napi_create_string_utf8(env, devices[index].id, NAPI_AUTO_LENGTH, &id));
++        NAPI_CALL(env, napi_create_string_utf8(env, devices[index].name, NAPI_AUTO_LENGTH, &name));
++        NAPI_CALL(env, napi_get_boolean(env, devices[index].is_default != 0, &is_default));
++        NAPI_CALL(env, napi_set_named_property(env, object, "id", id));
++        NAPI_CALL(env, napi_set_named_property(env, object, "name", name));
++        NAPI_CALL(env, napi_set_named_property(env, object, "default", is_default));
++        NAPI_CALL(env, napi_set_element(env, array, (uint32_t)index, object));
++      }
++      ohos_free_devices(devices, count);
++    }
++  }
++#endif
++  return array;
++}
++
+ /* Module init */
+ static napi_value init(napi_env env, napi_value exports) {
+   napi_property_descriptor props[] = {
+@@ -460,8 +665,9 @@
+     { "read",       NULL, speaker_read,        NULL, NULL, NULL, napi_default, NULL },
+     { "flush",      NULL, speaker_flush,       NULL, NULL, NULL, napi_default, NULL },
+     { "close",      NULL, speaker_close,       NULL, NULL, NULL, napi_default, NULL },
++    { "devices",    NULL, speaker_devices,     NULL, NULL, NULL, napi_default, NULL },
+   };
+-  NAPI_CALL(env, napi_define_properties(env, exports, 6, props));
++  NAPI_CALL(env, napi_define_properties(env, exports, 7, props));
+   return exports;
+ }
