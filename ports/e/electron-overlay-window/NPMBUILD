@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+pkgname="electron-overlay-window"
+upstream="electron-overlay-window"
+version="5.0.1"
+revision=1
+source="https://registry.npmjs.org/electron-overlay-window/-/electron-overlay-window-${version}.tgz"
+sha256="763ec9074e4f3527b40dbf4c80a3e3f8bd76b595386179ba8734379ce0dc5ea1"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="prebuilds/openharmony-arm64/electron-overlay-window.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  patch -p1 <"$port_dir/patches/0001-openharmony-backend.patch"
+  cp "$port_dir/ohos.c" src/lib/ohos.c
+  cp "$port_dir/install.js" install.js
+  chmod 0644 install.js
+
+  grep -q 'OS=="openharmony"' binding.gyp
+  grep -q "src/lib/ohos.c" binding.gyp
+  grep -q 'OH_WindowManager_GetAllMainWindowInfo' src/lib/ohos.c
+  grep -q 'OH_WindowManager_GetWindowProperties' src/lib/ohos.c
+  grep -q 'OH_WindowManager_GetAllWindowLayoutInfoList' src/lib/ohos.c
+  grep -q 'OH_NativeDisplayManager_GetDefaultDisplayId' src/lib/ohos.c
+  grep -q 'OHOS_WINDOW_MANAGER_LIBRARY' src/lib/ohos.c
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -q 'lib._ohosRaiseOverlay()' dist/index.js
+  grep -q 'lib.activateOverlay()' dist/index.js
+  node --check dist/index.js
+
+  local node_include
+  node_include="$(node -p 'process.config.variables.node_prefix')/include/node"
+  test -f "$node_include/node_api.h"
+  test -f "$node_include/uv.h"
+
+  mkdir -p "${native_binary%/*}"
+  clang -std=c99 -O2 -fPIC -shared -pthread -D_GNU_SOURCE \
+    -Wall -Wextra -Wno-unused-parameter \
+    -I"$node_include" -Isrc/lib \
+    -o "$native_binary" \
+    src/lib/addon.c src/lib/napi_helpers.c src/lib/ohos.c
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  grep -a -q 'OH_WindowManager_GetAllMainWindowInfo' "$native_binary"
+  grep -a -q 'OH_WindowManager_GetWindowProperties' "$native_binary"
+  grep -a -q 'OH_WindowManager_GetAllWindowLayoutInfoList' "$native_binary"
+  grep -a -q 'OH_NativeDisplayManager_GetDefaultDisplayId' "$native_binary"
+  grep -a -q 'OHOS_WINDOW_MANAGER_LIBRARY' "$native_binary"
+  grep -a -q '_ohosRaiseOverlay' "$native_binary"
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const [packageDir, nativeBinary] = process.argv.slice(2);
+const addon = require(path.join(packageDir, nativeBinary));
+for (const name of ['start', 'activateOverlay', 'focusTarget', 'screenshot', '_ohosRaiseOverlay']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.equal(Object.hasOwn(addon, '_x11RaiseOverlay'), false, 'OpenHarmony addon must not export the X11 helper');
+NODE
+
+  # Electron is provided by the host application and is not installable on
+  # OpenHarmony, so keep the peer requirement while marking it optional.
+  # Upstream publishes no linux-arm64 prebuild, so its node-gyp-build install
+  # hook attempts a source build that needs libxcb headers on that platform.
+  # Ship prebuilt bindings only: keep node-gyp-build as the runtime loader,
+  # use an explicit install check instead of the upstream hook, and disable
+  # npm's implicit node-gyp rebuild.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.scripts = {
+  ...(pkg.scripts ?? {}),
+  install: 'node install.js',
+};
+pkg.gypfile = false;
+if (!pkg.files.includes('install.js')) pkg.files.push('install.js');
+pkg.peerDependenciesMeta = {
+  ...(pkg.peerDependenciesMeta ?? {}),
+  electron: {
+    ...(pkg.peerDependenciesMeta?.electron ?? {}),
+    optional: true,
+  },
+};
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -s dist/index.js
+  test -s dist/index.d.ts
+  test -s install.js
+  test -s binding.gyp
+  test -s src/lib/addon.c
+  test -s src/lib/napi_helpers.c
+  test -s src/lib/napi_helpers.h
+  test -s src/lib/ohos.c
+  test -s src/lib/overlay_window.h
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check install.js
+  node --check dist/index.js
+  node install.js
+
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  local prebuild
+  for prebuild in \
+    prebuilds/darwin-arm64/electron-overlay-window.node \
+    prebuilds/darwin-x64/electron-overlay-window.node \
+    prebuilds/linux-x64/electron-overlay-window.node \
+    prebuilds/openharmony-arm64/electron-overlay-window.node \
+    prebuilds/win32-x64/electron-overlay-window.node; do
+    test -s "$prebuild"
+    test ! -L "$prebuild"
+  done
+
+  grep -q 'OS=="openharmony"' binding.gyp
+  grep -q "src/lib/ohos.c" binding.gyp
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -q 'lib._ohosRaiseOverlay()' dist/index.js
+  grep -q 'lib.activateOverlay()' dist/index.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+for (const hook of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected lifecycle script ${hook}`);
+}
+assert.equal(pkg.dependencies?.['node-gyp-build'], '^4.8.4');
+assert.equal(pkg.dependencies?.['throttle-debounce'], '^5.0.2');
+assert.equal(pkg.peerDependencies?.electron, '>= 35');
+assert.equal(pkg.peerDependenciesMeta?.electron?.optional, true);
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist/index.d.ts', 'dist/index.js', 'install.js', 'binding.gyp', 'src/lib', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+
+const binaryPath = path.resolve(nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const binary = fs.readFileSync(binaryPath);
+for (const symbol of [
+  'OH_WindowManager_GetAllMainWindowInfo',
+  'OH_WindowManager_ReleaseAllMainWindowInfo',
+  'OH_WindowManager_GetWindowProperties',
+  'OH_WindowManager_GetAllWindowLayoutInfoList',
+  'OH_WindowManager_ReleaseAllWindowLayoutInfoList',
+  'OH_WindowManager_ShowWindow',
+  'OH_WindowManager_SetWindowFocusable',
+  'OH_WindowManager_SetWindowTouchable',
+  'OH_NativeDisplayManager_GetDefaultDisplayId',
+  'OHOS_WINDOW_MANAGER_LIBRARY',
+  'OHOS_DISPLAY_MANAGER_LIBRARY',
+  '_ohosRaiseOverlay',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+assert.ok(!binary.includes(Buffer.from('libxcb.so')), 'OpenHarmony addon must not depend on X11 xcb');
+
+const addon = require(binaryPath);
+for (const name of ['start', 'activateOverlay', 'focusTarget', 'screenshot', '_ohosRaiseOverlay']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.equal(Object.hasOwn(addon, '_x11RaiseOverlay'), false);
+NODE
+}

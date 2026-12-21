@@ -1,0 +1,165 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -37,6 +37,20 @@
+             'src/lib/x11.c',
+           ]
+         }],
++        ['OS=="openharmony"', {
++          'defines': [
++            '_GNU_SOURCE'
++          ],
++          'link_settings': {
++            'libraries': [
++              '-lpthread'
++            ]
++          },
++          'cflags': ['-std=c99', '-pedantic', '-Wall', '-pthread'],
++          'sources': [
++            'src/lib/ohos.c',
++          ]
++        }],
+         ['OS=="mac"', {
+           'link_settings': {
+             'libraries': [
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -18,6 +18,7 @@
+ })(EventType || (EventType = {}));
+ const isMac = process.platform === 'darwin';
+ const isLinux = process.platform === 'linux';
++const isOpenHarmony = process.platform === 'openharmony';
+ exports.OVERLAY_WINDOW_OPTS = {
+     fullscreenable: true,
+     skipTaskbar: !isLinux,
+@@ -86,6 +87,9 @@
+                 else if (process.platform === 'linux') {
+                     lib._x11RaiseOverlay();
+                 }
++                else if (isOpenHarmony) {
++                    lib._ohosRaiseOverlay();
++                }
+             }
+         });
+     }
+@@ -117,8 +121,9 @@
+         if (process.platform === 'win32') {
+             lastBounds = electron_1.screen.screenToDipRect(this.electronWindow, this.targetBounds);
+         }
+-        else if (isLinux) {
++        else if (isLinux || isOpenHarmony) {
+             // The `xcb_get_geometry` can receive physical coords under KDE's XWayland.
++            // The OpenHarmony WindowManager also reports physical pixels.
+             // see https://github.com/SnosMe/electron-overlay-window/pull/50
+             // The following code should be a no-op on native X11.
+             const tl = electron_1.screen.screenToDipPoint({ x: lastBounds.x, y: lastBounds.y });
+@@ -197,6 +202,10 @@
+         if (isLinux) {
+             lib.activateOverlay();
+         }
++        else if (isOpenHarmony) {
++            lib.activateOverlay();
++            this.electronWindow.focus();
++        }
+         else {
+             this.electronWindow.focus();
+         }
+@@ -237,4 +246,4 @@
+     }
+ }
+ exports.OverlayController = new OverlayControllerGlobal();
+-//# sourceMappingURL=index.js.map
+\ No newline at end of file
++//# sourceMappingURL=index.js.map
+--- a/src/lib/addon.c
++++ b/src/lib/addon.c
+@@ -167,11 +167,12 @@
+
+   // [0] Overlay Window ID
+   void* overlay_window_id = NULL;
++  size_t overlay_window_id_size = 0;
+   bool has_window_id;
+   status = napi_is_buffer(env, info_argv[0], &has_window_id);
+   NAPI_THROW_IF_FAILED(env, status, NULL);
+   if (has_window_id) {
+-    status = napi_get_buffer_info(env, info_argv[0], &overlay_window_id, NULL);
++    status = napi_get_buffer_info(env, info_argv[0], &overlay_window_id, &overlay_window_id_size);
+     NAPI_THROW_IF_FAILED(env, status, NULL);
+   }
+
+@@ -190,8 +191,20 @@
+   status = napi_create_threadsafe_function(env, info_argv[2], NULL, async_resource_name, 0, 1, NULL, NULL, NULL, tsfn_to_js_proxy, &threadsafe_fn);
+   NAPI_THROW_IF_FAILED(env, status, NULL);
+
++#ifdef __OHOS__
++  int32_t ohos_overlay_window_id = 0;
++  void* start_window_id = NULL;
++  if (has_window_id && overlay_window_id != NULL &&
++      overlay_window_id_size >= sizeof(ohos_overlay_window_id)) {
++    memcpy(&ohos_overlay_window_id, overlay_window_id, sizeof(ohos_overlay_window_id));
++    start_window_id = &ohos_overlay_window_id;
++  }
++#else
++  void* start_window_id = overlay_window_id;
++#endif
++
+   // printf("start(window=%x, title=\"%s\")\n", *((int*)overlay_window_id), target_window_title);
+-  ow_start_hook(target_window_title, overlay_window_id);
++  ow_start_hook(target_window_title, start_window_id);
+
+   return NULL;
+ }
+@@ -206,13 +219,20 @@
+   return NULL;
+ }
+
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__OHOS__)
+ napi_value AddonX11RaiseOverlay(napi_env _env, napi_callback_info _info) {
+   ow_x11_raise_overlay(true);
+   return NULL;
+ }
+ #endif
+
++#ifdef __OHOS__
++napi_value AddonOhosRaiseOverlay(napi_env _env, napi_callback_info _info) {
++  ow_ohos_raise_overlay(true);
++  return NULL;
++}
++#endif
++
+ napi_value AddonScreenshot(napi_env env, napi_callback_info info) {
+   napi_status status;
+
+@@ -253,13 +273,20 @@
+   status = napi_set_named_property(env, exports, "focusTarget", export_fn);
+   NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_set_named_property");
+
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__OHOS__)
+   status = napi_create_function(env, NULL, 0, AddonX11RaiseOverlay, NULL, &export_fn);
+   NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_create_function");
+   status = napi_set_named_property(env, exports, "_x11RaiseOverlay", export_fn);
+   NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_set_named_property");
+ #endif
+
++#ifdef __OHOS__
++  status = napi_create_function(env, NULL, 0, AddonOhosRaiseOverlay, NULL, &export_fn);
++  NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_create_function");
++  status = napi_set_named_property(env, exports, "_ohosRaiseOverlay", export_fn);
++  NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_set_named_property");
++#endif
++
+   status = napi_create_function(env, NULL, 0, AddonScreenshot, NULL, &export_fn);
+   NAPI_FATAL_IF_FAILED(status, "NAPI_MODULE_INIT", "napi_create_function");
+   status = napi_set_named_property(env, exports, "screenshot", export_fn);
+--- a/src/lib/overlay_window.h
++++ b/src/lib/overlay_window.h
+@@ -74,6 +74,8 @@
+
+ void ow_x11_raise_overlay(bool flush);
+
++void ow_ohos_raise_overlay(bool flush);
++
+ #ifdef __cplusplus
+ }
+ #endif
