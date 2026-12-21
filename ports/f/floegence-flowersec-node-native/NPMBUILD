@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+pkgname="floegence-flowersec-node-native"
+upstream="@floegence/flowersec-node-native"
+version="8.3.6"
+revision=1
+source="https://registry.npmjs.org/@floegence/flowersec-node-native/-/flowersec-node-native-8.3.6.tgz"
+sha256="0aa24395a9200a1d8607605e4dba860d98f9f6058bfc93725ea9df6ccdfff615"
+resource "upstream_source" \
+  "https://codeload.github.com/floegence/flowersec/tar.gz/refs/tags/flowersec-rust/v${version}" \
+  "27b37cd8cb62f630bfde436219dcf79f0ec8c9294f9cfe20142bcb930649423d"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/source"
+target_dir="$main_build_dir/target"
+native_binary="flowersec-node-native.openharmony-arm64.node"
+built_binary="$main_build_dir/native/${native_binary}"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  test -f flowersec-node-native/Cargo.toml
+  test -f flowersec-node-native/build.rs
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release --manifest-path flowersec-node-native/Cargo.toml -j "${CARGO_BUILD_JOBS:-2}"
+  cargo test --locked --release --manifest-path flowersec-node-native/Cargo.toml -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libflowersec_node_native.so"
+
+  mkdir -p "$main_build_dir/native"
+  cp "$target_dir/release/libflowersec_node_native.so" "$built_binary"
+  chmod 0644 "$built_binary"
+  llvm-strip --strip-all "$built_binary"
+  test -s "$built_binary"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  manifest_pin_dependencies optionalDependencies package.json "$version"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "$version"
+
+  node --check index.js
+  grep -Fq '"openharmony-arm64"' index.js
+  grep -Fq "$slot_package" index.js
+  grep -Fq "$slot_package" package.json
+}
+
+package() {
+  cd "$package_dir"
+  if find . -name '*.node' -print -quit | grep -q .; then
+    echo 'main package must not bundle a native addon' >&2
+    exit 1
+  fi
+  test -s index.js
+  test -s index.d.ts
+  test -s LICENSE
+  test -s README.md
+  test -s THIRD_PARTY_NOTICES.md
+  node --check index.js
+  grep -Fq '"openharmony-arm64"' index.js
+  grep -Fq "$slot_package" index.js
+
+  node - "$version" "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+for (const file of ['index.js', 'index.d.ts', 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'sbom/**']) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64-gnu', 'linux-x64-gnu']) {
+  const name = `@floegence/flowersec-node-native-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `optional dependency drifted: ${name}`);
+}
+for (const script of ['preinstall', 'install', 'postinstall', 'prepack', 'postpack', 'prepublishOnly', 'prepare']) {
+  assert.equal(Object.hasOwn(pkg.scripts ?? {}, script), false, `unexpected lifecycle script ${script}`);
+}
+assert.equal(pkg.publishConfig?.provenance, undefined, 'npm provenance must stay disabled for local publishing');
+JS
+
+  node - "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
+const [slotPackage] = process.argv.slice(2);
+const loaderSource = readFileSync('index.js', 'utf8');
+
+function executeLoader({ platform, arch, glibcVersion, resolve }) {
+  const requests = [];
+  const module = { exports: {} };
+  let error;
+  try {
+    vm.runInNewContext(loaderSource, {
+      Error,
+      Object,
+      module,
+      process: {
+        platform,
+        arch,
+        report: glibcVersion === undefined
+          ? { getReport: () => ({ header: {} }) }
+          : { getReport: () => ({ header: { glibcVersionRuntime: glibcVersion } }) },
+      },
+      require: (specifier) => {
+        requests.push(specifier);
+        return resolve ? resolve(specifier) : Object.freeze({ contractVersion: () => 5 });
+      },
+    }, { filename: 'flowersec-node-native/index.js' });
+  } catch (cause) {
+    error = cause;
+  }
+  return { exports: module.exports, requests, error };
+}
+
+function assertUnavailable(error) {
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, 'Flowersec native transport is unavailable on this platform');
+  assert.equal(error.code, 'native_transport_unavailable');
+}
+
+const openharmony = executeLoader({ platform: 'openharmony', arch: 'arm64' });
+assert.equal(openharmony.exports.contractVersion(), 5);
+assert.deepEqual(openharmony.requests, [slotPackage]);
+
+const linux = executeLoader({ platform: 'linux', arch: 'x64', glibcVersion: '2.35' });
+assert.deepEqual(linux.requests, ['@floegence/flowersec-node-native-linux-x64-gnu']);
+
+const darwin = executeLoader({ platform: 'darwin', arch: 'arm64' });
+assert.deepEqual(darwin.requests, ['@floegence/flowersec-node-native-darwin-arm64']);
+
+const musl = executeLoader({ platform: 'linux', arch: 'x64' });
+assert.equal(musl.requests.length, 0);
+assertUnavailable(musl.error);
+
+const unsupported = executeLoader({ platform: 'win32', arch: 'x64' });
+assert.equal(unsupported.requests.length, 0);
+assertUnavailable(unsupported.error);
+
+const wrongArch = executeLoader({ platform: 'openharmony', arch: 'x64' });
+assert.equal(wrongArch.requests.length, 0);
+assertUnavailable(wrongArch.error);
+
+const missing = executeLoader({
+  platform: 'openharmony',
+  arch: 'arm64',
+  resolve: () => { throw new Error('dlopen failed: invalid binary'); },
+});
+assert.deepEqual(missing.requests, [slotPackage]);
+assertUnavailable(missing.error);
+JS
+
+  local loader_test_dir="$main_build_dir/loader-tests"
+  rm -rf "$loader_test_dir"
+  mkdir -p "$loader_test_dir"
+  cp index.js "$loader_test_dir/index.js"
+  cp "$source_dir/flowersec-node-native/index.test.cjs" "$loader_test_dir/index.test.cjs"
+  node --test "$loader_test_dir/index.test.cjs"
+}
+
+slot_openharmony_arm64_build() {
+  test -s "$built_binary"
+  test -s "$package_dir/LICENSE"
+  test -s "$package_dir/README.md"
+  test -s "$package_dir/THIRD_PARTY_NOTICES.md"
+  test -d "$package_dir/sbom"
+
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$built_binary" "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$package_dir/LICENSE" "$package_dir/README.md" "$package_dir/THIRD_PARTY_NOTICES.md" "$slot_package_dir/"
+  cp -R "$package_dir/sbom" "$slot_package_dir/sbom"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "sbom/**"
+  ],
+  "engines": {
+    "node": ">=24.20.0"
+  }
+}
+EOF
+}
+
+slot_openharmony_arm64_package() {
+  cd "$slot_package_dir"
+  test -s "$native_binary"
+  test -f "$native_binary"
+  test ! -L "$native_binary"
+  test "$(stat -c %a "$native_binary")" = 644
+  test -s LICENSE
+  test -s README.md
+  test -s THIRD_PARTY_NOTICES.md
+  test -s sbom/spdx.json
+  test -s sbom/cyclonedx.json
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, nativeBinary);
+assert.equal(pkg.type, undefined);
+assert.deepEqual(pkg.files, [nativeBinary, 'LICENSE', 'README.md', 'THIRD_PARTY_NOTICES.md', 'sbom/**']);
+assert.equal(pkg.engines.node, '>=24.20.0');
+
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(readFileSync(nativeBinary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+
+const addon = require(`./${nativeBinary}`);
+assert.equal(addon.contractVersion(), 5);
+for (const name of ['connectRawQuic', 'bindRawQuic', 'connectWebTransport', 'bindWebTransport']) {
+  assert.equal(typeof addon[name], 'function', `native addon is missing export ${name}`);
+}
+JS
+}

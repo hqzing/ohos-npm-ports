@@ -1,0 +1,6 @@
+--- a/index.js
++++ b/index.js
+@@ -7,2 +7,3 @@
+   "linux-x64": "@floegence/flowersec-node-native-linux-x64-gnu",
++  "openharmony-arm64": "@ohos-npm-ports/floegence-flowersec-node-native-openharmony-arm64",
+ });
