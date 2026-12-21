@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+pkgname="storyteller-align"
+upstream="@storyteller/align"
+version="0.2.19"
+revision=1
+source="https://registry.npmjs.org/@storyteller/align/-/align-${version}.tgz"
+sha256="88595f4a38177d4a333d251ca998537286f13c2a7a2cfe28226a4c8868e342d9"
+dist_tag="latest"
+
+ghost_story_version="0.3.5"
+transformers_version="4.3.2"
+node_addon_api_version="8.3.1"
+crc32_wasi_version="1.10.8"
+resource "align_edit_distance_cpp" \
+  "https://gitlab.com/storyteller-platform/storyteller/-/raw/align-v${version}/libraries/align/src/errorAlign/cpp/edit_distance.cpp" \
+  "0352acb762fbca1ce8d11b2294a45b18885502fed3d65dd741a1e53f7c95b1e6"
+resource "align_beam_search_cpp" \
+  "https://gitlab.com/storyteller-platform/storyteller/-/raw/align-v${version}/libraries/align/src/errorAlign/cpp/beam_search.cpp" \
+  "7c2c4041f731425cb83291c8909e40454eb23a8020b65a9859dc1250d14f9fc5"
+resource "align_module_cpp" \
+  "https://gitlab.com/storyteller-platform/storyteller/-/raw/align-v${version}/libraries/align/src/errorAlign/cpp/module.cpp" \
+  "f0439892d0670e3fc32d4060b25aafe1dd8161dd481ad52e4f37a49a4dc6f4e5"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "7ca0aa7ad8e07f8134d1b0b5d8677cdd5cf2c4ded5c8e035f337b9e8a97bbde6"
+resource "ghost_story" \
+  "https://registry.npmjs.org/@storyteller/ghost-story/-/ghost-story-${ghost_story_version}.tgz" \
+  "e35c532b25d86b76bf5fead1e0ae600c2766d10ba7a632addff7464a17f50629"
+resource "transformers" \
+  "https://registry.npmjs.org/@huggingface/transformers/-/transformers-${transformers_version}.tgz" \
+  "5414fb47b11ae2a8c10a3aac68f833e6fb6e9bde03e9e612ad7da3ea9e9d2663"
+
+ghost_story_package="${pkgname}-ghost-story"
+transformers_package="${pkgname}-transformers"
+packages=(
+  "@ohos-npm-ports/${transformers_package}:build/${transformers_package}-${version}"
+  "@ohos-npm-ports/${ghost_story_package}:build/${ghost_story_package}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+ghost_story_src="$work_dir/ghost-story-src"
+ghost_story_out="$work_dir/${ghost_story_package}-${version}"
+transformers_src="$work_dir/transformers-src"
+transformers_out="$work_dir/${transformers_package}-${version}"
+cpp_src_dir="$work_dir/upstream-cpp"
+node_addon_api_dir="$work_dir/node-addon-api"
+native_prebuild="prebuilds/openharmony-arm64/@storyteller-platform+align.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "ghost_story" "$ghost_story_src"
+  extract_resource "transformers" "$transformers_src"
+  extract_resource "node_addon_api" "$node_addon_api_dir"
+  fetch_resource "align_edit_distance_cpp" "$cpp_src_dir/edit_distance.cpp"
+  fetch_resource "align_beam_search_cpp" "$cpp_src_dir/beam_search.cpp"
+  fetch_resource "align_module_cpp" "$cpp_src_dir/module.cpp"
+}
+
+build() {
+  local node_prefix obj_dir cpp_name
+
+  cd "$package_dir"
+
+  # OpenHarmony is a supported target; keep the upstream desktop platforms.
+  node - <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+if (!Array.isArray(pkg.os)) throw new Error("package.json os must be an array");
+if (!pkg.os.includes("openharmony")) pkg.os.push("openharmony");
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"openharmony"' package.json
+
+  # The published tarball omits the upstream build/test sources, so drop the
+  # development scripts; keep node-gyp-build's install hook so npm resolves the
+  # packaged prebuild instead of falling back to a source rebuild.
+  manifest_remove_script package.json compile build prepack test test:watch
+
+  # Route the restricted-transitive dependency to the ported package below,
+  # and install the pure-JS WASI CRC32 binding used by yauzl-promise when no
+  # OpenHarmony native binding exists.
+  manifest_set_dependency dependencies package.json '@storyteller/ghost-story' "npm:@ohos-npm-ports/${ghost_story_package}@${version}"
+  manifest_set_dependency dependencies package.json '@node-rs/crc32-wasm32-wasi' "${crc32_wasi_version}"
+
+  # Build the upstream Node-API error-align addon for OpenHarmony arm64 from
+  # the tagged C++ sources, since the npm tarball ships no OHOS prebuild.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  test -s "$node_prefix/include/node/node_api.h"
+  obj_dir="$work_dir/native-obj"
+  rm -rf "$obj_dir"
+  mkdir -p "$obj_dir"
+  for cpp_name in edit_distance beam_search module; do
+    clang++ -std=c++17 -fexceptions -fPIC -O2 -Wno-deprecated-declarations \
+      -DNAPI_VERSION=8 \
+      -I"$node_prefix/include/node" \
+      -I"$node_addon_api_dir" \
+      -c "$cpp_src_dir/${cpp_name}.cpp" \
+      -o "$obj_dir/${cpp_name}.o"
+  done
+  mkdir -p "${native_prebuild%/*}"
+  clang++ -shared -fPIC -o "$native_prebuild" \
+    "$obj_dir/edit_distance.o" "$obj_dir/beam_search.o" "$obj_dir/module.o"
+  llvm-strip --strip-all "$native_prebuild"
+  chmod 0644 "$native_prebuild"
+
+  node - "$native_prebuild" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const file = process.argv[2];
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony addon must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony addon must not be empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony addon must not be executable");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(file, "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const binding = require(path.resolve(file));
+assert.equal(typeof binding.computeLevenshteinDistanceMatrix, "function");
+assert.equal(typeof binding.computeErrorAlignDistanceMatrix, "function");
+assert.equal(typeof binding.errorAlignBeamSearch, "function");
+assert.deepEqual(binding.computeLevenshteinDistanceMatrix(["a", "b"], ["a", "c"]), [[0, 1, 2], [1, 0, 1], [2, 1, 1]]);
+NODE
+
+  # Fork the transformers dependency so its onnxruntime-node native dependency
+  # is optional and does not reject OpenHarmony during npm install.
+  cd "$transformers_src"
+  node - "$version" <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.version = process.argv[2];
+const onnx = pkg.dependencies?.["onnxruntime-node"];
+if (onnx !== undefined) {
+  pkg.optionalDependencies = { ...pkg.optionalDependencies, "onnxruntime-node": onnx };
+  delete pkg.dependencies["onnxruntime-node"];
+}
+delete pkg.scripts;
+delete pkg.devDependencies;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"optionalDependencies"' package.json
+
+  # Fork ghost-story to declare OpenHarmony support, keep its native ONNX
+  # runtime optional there, and load ONNX/transformers only on demand so the
+  # base package imports without sharp/onnxruntime native modules.
+  cd "$ghost_story_src"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-ghost-story-lazy-onnx.patch"
+  grep -q 'await import("./ConvCtcOnnx.js")' dist/emission/CtcModel.js
+  grep -q 'await import("./Wav2Vec2Onnx.js")' dist/emission/CtcModel.js
+  node --check dist/emission/CtcModel.js
+  manifest_set_dependency dependencies package.json '@huggingface/transformers' "npm:@ohos-npm-ports/${transformers_package}@${version}"
+  node - "$version" <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const systems = new Set(Array.isArray(pkg.os) ? pkg.os : []);
+systems.add("openharmony");
+pkg.os = [...systems];
+pkg.version = process.argv[2];
+const onnx = pkg.dependencies?.["onnxruntime-node"];
+if (onnx !== undefined) {
+  pkg.optionalDependencies = { ...pkg.optionalDependencies, "onnxruntime-node": onnx };
+  delete pkg.dependencies["onnxruntime-node"];
+}
+delete pkg.scripts;
+delete pkg.devDependencies;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"openharmony"' package.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_prebuild"
+  test ! -L "$native_prebuild"
+  test ! -e src
+
+  node - "$version" "$ghost_story_package" "$crc32_wasi_version" "$native_prebuild" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [version, ghostStoryPackage, crc32WasiVersion, prebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes("openharmony"), "main package must support openharmony");
+for (const platform of ["win32", "darwin", "linux"]) {
+  assert.ok(pkg.os.includes(platform), `main package must keep ${platform}`);
+}
+assert.equal(pkg.scripts?.install, "node-gyp-build", "node-gyp-build install hook must remain");
+for (const script of ["compile", "build", "prepack", "test", "test:watch"]) {
+  assert.equal(pkg.scripts?.[script], undefined, `development script ${script} must be removed`);
+}
+assert.equal(
+  pkg.dependencies["@storyteller/ghost-story"],
+  `npm:@ohos-npm-ports/${ghostStoryPackage}@${version}`,
+  "ghost-story dependency must point at the ported package",
+);
+assert.equal(pkg.dependencies["@node-rs/crc32-wasm32-wasi"], crc32WasiVersion);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes("prebuilds"), "prebuilds must stay published");
+assert.ok(pkg.files.includes("dist"), "dist must stay published");
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony prebuild must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony prebuild must not be empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony prebuild must not be executable");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const binding = require(path.resolve(prebuild));
+assert.equal(typeof binding.computeLevenshteinDistanceMatrix, "function");
+assert.equal(typeof binding.computeErrorAlignDistanceMatrix, "function");
+assert.equal(typeof binding.errorAlignBeamSearch, "function");
+assert.deepEqual(binding.computeErrorAlignDistanceMatrix(["a", "b"], ["a", "c"]), [[0, 1, 2], [1, 0, 1], [2, 1, 2]]);
+NODE
+
+  cd "$transformers_src"
+  test ! -e node_modules
+  node - "$version" "$transformers_package" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [version, transformersPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.version, version, "transformers fork must use the port version");
+assert.equal(pkg.scripts, undefined, "transformers fork scripts must be removed");
+assert.equal(pkg.dependencies?.["onnxruntime-node"], undefined, "onnxruntime-node must not be a required dependency");
+assert.equal(typeof pkg.optionalDependencies?.["onnxruntime-node"], "string");
+assert.ok(pkg.exports?.node?.import?.default === "./dist/transformers.node.mjs");
+assert.ok(fs.existsSync("dist/transformers.node.mjs"));
+NODE
+  rm -rf "$transformers_out"
+  mv "$transformers_src" "$transformers_out"
+
+  cd "$ghost_story_src"
+  test ! -e node_modules
+  node - "$version" "$transformers_package" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [version, transformersPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes("openharmony"), "ghost-story fork must support openharmony");
+for (const platform of ["win32", "darwin", "linux"]) {
+  assert.ok(pkg.os.includes(platform), `ghost-story fork must keep ${platform}`);
+}
+assert.equal(pkg.version, version, "ghost-story fork must use the port version");
+assert.equal(pkg.scripts, undefined, "ghost-story fork scripts must be removed");
+assert.equal(
+  pkg.dependencies?.["@huggingface/transformers"],
+  `npm:@ohos-npm-ports/${transformersPackage}@${version}`,
+  "transformers dependency must point at the ported package",
+);
+assert.ok(pkg.optionalDependencies?.["onnxruntime-node"], "onnxruntime-node must remain optional");
+assert.equal(pkg.dependencies?.["onnxruntime-node"], undefined, "onnxruntime-node must not block OpenHarmony installs");
+assert.match(
+  fs.readFileSync("dist/emission/CtcModel.js", "utf8"),
+  /await import\("\.\/ConvCtcOnnx\.js"\)/,
+);
+assert.match(
+  fs.readFileSync("dist/emission/CtcModel.js", "utf8"),
+  /await import\("\.\/Wav2Vec2Onnx\.js"\)/,
+);
+NODE
+
+  rm -rf "$ghost_story_out"
+  mv "$ghost_story_src" "$ghost_story_out"
+}

@@ -1,0 +1,22 @@
+--- a/dist/emission/CtcModel.js
++++ b/dist/emission/CtcModel.js
+@@ -5,8 +5,6 @@
+ import { getModelDir } from "../cli/config.js";
+ import { getModelPackageDir, installModelPackage, isModelPackageInstalled, } from "../cli/ctc-install.js";
+ import { CTC_MODEL_FAMILY_INFO, CTC_MODEL_PACKAGES, resolveCtcBatchSize, resolveCtcDevice, resolveCtcDtype, resolveCtcModelVariant, } from "../constants.js";
+-import { CONV_CTC_ONNX_FILE, loadConvCtcOnnxModel } from "./ConvCtcOnnx.js";
+-import { loadWav2Vec2OnnxModel } from "./Wav2Vec2Onnx.js";
+ import { ensureCudaProviders } from "./cudaProviders.js";
+ import { readSentencePieceModel, unigramTokenizer } from "./sentencepiece.js";
+ export function resolveCtcRun(options) {
+@@ -121,8 +119,10 @@
+         await ensureCudaProviders();
+     }
+     if (run.architecture === "wav2vec2") {
++        const { loadWav2Vec2OnnxModel } = await import("./Wav2Vec2Onnx.js");
+         return loadWav2Vec2OnnxModel(run.package.subdir, modelDir, run.device, run.dtype);
+     }
++    const { CONV_CTC_ONNX_FILE, loadConvCtcOnnxModel } = await import("./ConvCtcOnnx.js");
+     if (!existsSync(join(packageDir, CONV_CTC_ONNX_FILE))) {
+         throw new Error(`${run.variant} only runs on the mlx device, it has no ${CONV_CTC_ONNX_FILE}`);
+     }
