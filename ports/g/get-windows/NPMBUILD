@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+pkgname="get-windows"
+upstream="get-windows"
+version="10.0.0"
+revision=1
+source="https://registry.npmjs.org/get-windows/-/get-windows-10.0.0.tgz"
+sha256="82fe8038778c35ba6eed5576e394059fd8f553411b9ad919920d5d86f38941e2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="prebuilds/openharmony-arm64/node-get-windows.node"
+fixture_dir="$build_dir/fixture-smoke"
+fixture_file="$fixture_dir/windows.fixture"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Add the OpenHarmony platform branch while keeping the upstream desktop
+  # modules intact; load node-pre-gyp only when the Windows branch runs.
+  patch -p1 <"$port_dir/patches/0001-openharmony-support.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./lib/openharmony.js" index.js
+  grep -Fq "export type OpenHarmonyResult" index.d.ts
+  grep -Fq "const preGyp = require('@mapbox/node-pre-gyp')" lib/windows.js
+  node --check index.js
+  node --check lib/windows.js
+  node --check lib/linux.js
+  node --check lib/macos.js
+
+  cp "$port_dir/openharmony.js" lib/openharmony.js
+  node --check lib/openharmony.js
+  grep -Fq "../prebuilds/openharmony-arm64/node-get-windows.node" lib/openharmony.js
+  grep -Fq "getActiveWindow" lib/openharmony.js
+  grep -Fq "getOpenWindows" lib/openharmony.js
+
+  # Build the OpenHarmony N-API addon from source. The OpenHarmony NDK
+  # libraries are loaded dynamically so the package stays self-contained.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${native_binary%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$native_binary" "$port_dir/ohos-get-windows.cc" -ldl
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  for symbol in \
+    OH_WindowManager_GetAllMainWindowInfo \
+    OH_WindowManager_ReleaseAllMainWindowInfo \
+    OH_WindowManager_GetWindowProperties \
+    OH_WindowManager_GetAllWindowLayoutInfoList \
+    OH_WindowManager_ReleaseAllWindowLayoutInfoList \
+    OH_NativeDisplayManager_GetDefaultDisplayId \
+    OHOS_GET_WINDOWS_FIXTURE; do
+    grep -a -q "$symbol" "$native_binary"
+  done
+
+  cp "$port_dir/README.md" readme.md
+  rm -rf main lib/binding binding.gyp Sources
+
+  rm -rf "$fixture_dir"
+  mkdir -p "$fixture_dir"
+  cat >"$fixture_file" <<'FIXTURE'
+display_id 7
+window 202 7 0 sh
+rect 202 300 200 640 480
+window 101 7 1 node
+rect 101 10 20 800 600
+layout 7 10 20 800 600
+layout 7 300 200 640 480
+FIXTURE
+
+  node - "$package_dir" "$fixture_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageRoot, fixtureFile] = process.argv.slice(2);
+process.env.OHOS_GET_WINDOWS_FIXTURE = fixtureFile;
+const addon = require(path.resolve(packageRoot, 'prebuilds/openharmony-arm64/node-get-windows.node'));
+assert.equal(typeof addon.getActiveWindow, 'function');
+assert.equal(typeof addon.getOpenWindows, 'function');
+const active = addon.getActiveWindow();
+assert.equal(active.platform, 'openharmony');
+assert.equal(active.id, 101);
+assert.equal(active.title, 'node');
+assert.deepEqual(active.bounds, {x: 10, y: 20, width: 800, height: 600});
+assert.equal(active.owner.name, 'node');
+assert.ok(active.owner.processId > 0, 'expected a resolved process id');
+assert.ok(active.owner.path.length > 0, 'expected a resolved process path');
+assert.ok(active.memoryUsage > 0, 'expected resident process memory');
+const windows = addon.getOpenWindows();
+assert.deepEqual(windows.map(window => window.id), [101, 202]);
+assert.equal(windows[1].title, 'sh');
+assert.deepEqual(windows[1].bounds, {x: 300, y: 200, width: 640, height: 480});
+delete process.env.OHOS_GET_WINDOWS_FIXTURE;
+assert.equal(addon.getActiveWindow(), null);
+assert.deepEqual(addon.getOpenWindows(), []);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e main
+  test ! -e lib/binding
+  test ! -e binding.gyp
+  test ! -e Sources
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s index.js
+  test -s index.d.ts
+  test -s lib/openharmony.js
+  test -s readme.md
+  test -s license
+  test -s "$fixture_file"
+  node --check index.js
+  node --check lib/openharmony.js
+  node --check lib/windows.js
+  node --check lib/linux.js
+  node --check lib/macos.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./lib/openharmony.js" index.js
+  grep -Fq "../prebuilds/openharmony-arm64/node-get-windows.node" lib/openharmony.js
+  grep -Fq "OpenHarmony" readme.md
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Publish only the runtime JavaScript, metadata, and OpenHarmony addon.
+  manifest_clear_scripts package.json
+  manifest_set_files package.json index.js index.d.ts lib prebuilds readme.md license
+  manifest_remove_dependency optionalDependencies package.json \
+    @mapbox/node-pre-gyp node-addon-api node-gyp
+  manifest_remove_dependency devDependencies package.json \
+    @typescript/native node-pre-gyp-github nz xo
+  manifest_remove_dependency peerDependencies package.json node-gyp
+
+  node - package.json "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, version, nativeBinary] = process.argv.slice(2);
+const root = path.dirname(manifestPath);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+delete pkg.binary;
+delete pkg.peerDependenciesMeta;
+delete pkg.xo;
+if (pkg.optionalDependencies && Object.keys(pkg.optionalDependencies).length === 0) {
+  delete pkg.optionalDependencies;
+}
+if (pkg.peerDependencies && Object.keys(pkg.peerDependencies).length === 0) {
+  delete pkg.peerDependencies;
+}
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) {
+  delete pkg.devDependencies;
+}
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports?.types, './index.d.ts');
+assert.equal(pkg.exports?.default, './index.js');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'upstream install and development scripts must be removed');
+assert.equal(pkg.optionalDependencies, undefined, 'Windows build dependencies must be removed');
+assert.equal(pkg.devDependencies, undefined, 'development dependencies must be removed');
+assert.equal(pkg.peerDependencies, undefined, 'optional node-gyp peer dependency must be removed');
+assert.equal(pkg.binary, undefined, 'node-pre-gyp binary metadata must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['index.js', 'index.d.ts', 'lib', 'prebuilds', 'readme.md', 'license']) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+  assert.ok(fs.existsSync(path.join(root, file)), `${file} must exist in the published tree`);
+}
+for (const file of ['main', 'lib/binding', 'binding.gyp', 'Sources']) {
+  assert.equal(fs.existsSync(path.join(root, file)), false, `${file} must not be published`);
+}
+assert.match(fs.readFileSync(path.join(root, 'readme.md'), 'utf8'), /OpenHarmony/);
+
+const binaryPath = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(binaryPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+for (const symbol of [
+  'OH_WindowManager_GetAllMainWindowInfo',
+  'OH_WindowManager_ReleaseAllMainWindowInfo',
+  'OH_WindowManager_GetWindowProperties',
+  'OH_WindowManager_GetAllWindowLayoutInfoList',
+  'OH_WindowManager_ReleaseAllWindowLayoutInfoList',
+  'OH_NativeDisplayManager_GetDefaultDisplayId',
+  'OHOS_GET_WINDOWS_FIXTURE',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+NODE
+
+  node - "$package_dir" "$fixture_file" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {createRequire} = require('node:module');
+const {pathToFileURL} = require('node:url');
+const [packageRoot, fixtureFile, nativeBinary] = process.argv.slice(2);
+(async () => {
+  process.env.OHOS_GET_WINDOWS_FIXTURE = fixtureFile;
+  const projectRequire = createRequire(path.join(packageRoot, 'package.json'));
+  const api = await import(pathToFileURL(path.join(packageRoot, 'index.js')).href);
+  assert.equal(typeof api.activeWindow, 'function');
+  assert.equal(typeof api.activeWindowSync, 'function');
+  assert.equal(typeof api.openWindows, 'function');
+  assert.equal(typeof api.openWindowsSync, 'function');
+
+  const active = api.activeWindowSync();
+  assert.equal(active.platform, 'openharmony');
+  assert.equal(active.id, 101);
+  assert.equal(active.title, 'node');
+  assert.deepEqual(active.bounds, {x: 10, y: 20, width: 800, height: 600});
+  assert.equal(active.owner.name, 'node');
+  assert.ok(active.owner.processId > 0);
+  assert.ok(active.owner.path.length > 0);
+  assert.ok(active.memoryUsage > 0);
+  const withoutMemoryUsage = ({memoryUsage, ...window}) => window;
+  const activeAsync = await api.activeWindow();
+  assert.deepEqual(withoutMemoryUsage(activeAsync), withoutMemoryUsage(active));
+  assert.ok(activeAsync.memoryUsage > 0);
+  assert.deepEqual(api.openWindowsSync().map(window => window.id), [101, 202]);
+  const openWindows = api.openWindowsSync();
+  const openWindowsAsync = await api.openWindows();
+  assert.deepEqual(
+    openWindowsAsync.map(withoutMemoryUsage),
+    openWindows.map(withoutMemoryUsage),
+  );
+
+  const binaryPath = path.resolve(packageRoot, nativeBinary);
+  assert.ok(
+    Object.keys(projectRequire.cache).some((file) => path.resolve(file) === binaryPath),
+    'OpenHarmony loader must select the packaged native addon',
+  );
+
+  delete process.env.OHOS_GET_WINDOWS_FIXTURE;
+  assert.equal(api.activeWindowSync(), undefined);
+  assert.deepEqual(api.openWindowsSync(), []);
+  assert.equal(await api.activeWindow(), undefined);
+  assert.deepEqual(await api.openWindows(), []);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
