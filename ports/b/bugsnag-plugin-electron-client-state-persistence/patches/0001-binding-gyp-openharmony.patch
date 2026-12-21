@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -9,7 +9,7 @@
+         "src/deps/tinycthread/tinycthread.c"
+       ],
+       'conditions': [
+-        ['OS == "linux"', {"sources": ["src/crash_handler-posix.c"]}],
++        ['OS == "linux" or OS == "openharmony"', {"sources": ["src/crash_handler-posix.c"]}],
+         ['OS == "mac"', {"sources": ["src/crash_handler-posix.c"]}],
+         ['OS == "win"', {
+           "sources": ["src/crash_handler-win.c"],

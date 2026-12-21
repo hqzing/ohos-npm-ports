@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+pkgname="bugsnag-plugin-electron-client-state-persistence"
+upstream="@bugsnag/plugin-electron-client-state-persistence"
+version="9.1.0"
+revision=1
+source="https://registry.npmjs.org/@bugsnag/plugin-electron-client-state-persistence/-/plugin-electron-client-state-persistence-${version}.tgz"
+sha256="b15b92d43f074acc6dd13c92e700ccd5cf3146b5b24b5cce12f5e745f9cfa40d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tool_dir="$build_dir/node-gyp-tooling"
+prebuild_path="prebuilds/openharmony-arm64/bugsnag_pecsp_bindings.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-binding-gyp-openharmony.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+
+  grep -Fq 'OS == "linux" or OS == "openharmony"' binding.gyp
+  grep -Fq "process.platform === 'openharmony'" client-state-persistence.js
+  grep -Fq "./prebuilds/openharmony-arm64/bugsnag_pecsp_bindings.node" client-state-persistence.js
+
+  # Keep the upstream source-build fallback for desktop consumers while
+  # shipping a source-built OpenHarmony N-API binding. The npm tarball's
+  # devDependencies include unpublished test helpers, so install node-gyp in an
+  # isolated tooling directory instead of inside the package.
+  npm install --prefix "$tool_dir" --ignore-scripts --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$tool_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+
+  test -s build/Release/bugsnag_pecsp_bindings.node
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/bugsnag_pecsp_bindings.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build output so loader checks exercise the published layout.
+  rm -rf build
+
+  manifest_add_files package.json "$prebuild_path" 'install.js'
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...pkg.scripts, install: 'node install.js' };
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check install.js
+  node --check client-state-persistence.js
+
+  # Confirm the source-built addon loads and exposes the complete N-API surface.
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const binary = process.argv[2];
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const native = require(path.resolve(binary));
+for (const name of [
+  'install', 'updateMetadata', 'updateFeatureFlags', 'leaveBreadcrumb',
+  'updateContext', 'updateGroupingDiscriminator', 'updateUser', 'persistState',
+  'setApp', 'setDevice', 'setSession', 'setLastRunInfo', 'persistLastRunInfo',
+  'uninstall',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export: ${name}`);
+}
+assert.throws(
+  () => native.updateContext('before-install'),
+  error => error instanceof Error && error.code === 'BugsnagSyncError',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+  test -s install.js
+
+  grep -Fq 'OS == "linux" or OS == "openharmony"' binding.gyp
+  grep -Fq "process.platform === 'openharmony'" client-state-persistence.js
+  grep -Fq "./prebuilds/openharmony-arm64/bugsnag_pecsp_bindings.node" client-state-persistence.js
+  node --check install.js
+  node --check client-state-persistence.js
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuildPath = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'client-state-persistence.js');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const entry of [
+  prebuildPath,
+  'install.js',
+  'binding.gyp',
+  'client-state-persistence.js',
+  'src/api.c',
+  'src/bugsnag_electron_client_state_persistence.c',
+  'src/crash_handler-posix.c',
+  'src/crash_handler-win.c',
+  'src/deps/parson/parson.c',
+  'src/deps/tinycthread/tinycthread.c',
+]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.equal(pkg.dependencies?.bindings, '^1.5.0');
+assert.equal(pkg.peerDependencies?.['@bugsnag/core'], '^9.0.0');
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+
+const prebuilt = path.resolve(prebuildPath);
+const stat = fs.lstatSync(prebuilt);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = fs.readFileSync(prebuilt).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const native = require(prebuilt);
+for (const name of [
+  'install', 'updateMetadata', 'updateFeatureFlags', 'leaveBreadcrumb',
+  'updateContext', 'updateGroupingDiscriminator', 'updateUser', 'persistState',
+  'setApp', 'setDevice', 'setSession', 'setLastRunInfo', 'persistLastRunInfo',
+  'uninstall',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export: ${name}`);
+}
+NODE
+}

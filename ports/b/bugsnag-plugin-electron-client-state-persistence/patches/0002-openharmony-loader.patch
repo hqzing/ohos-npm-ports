@@ -1,0 +1,9 @@
+--- a/client-state-persistence.js
++++ b/client-state-persistence.js
+@@ -5,3 +5,5 @@
+ module.exports = {
+-  NativeClient: require('bindings')('bugsnag_pecsp_bindings'),
++  NativeClient: process.platform === 'openharmony'
++    ? require('./prebuilds/openharmony-arm64/bugsnag_pecsp_bindings.node')
++    : require('bindings')('bugsnag_pecsp_bindings'),
+   plugin: (NativeClient) => ({
