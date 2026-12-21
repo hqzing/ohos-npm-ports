@@ -1,0 +1,42 @@
+--- a/dist/mmap-io.js
++++ b/dist/mmap-io.js
+@@ -1,9 +1,18 @@
+ "use strict";
+ Object.defineProperty(exports, "__esModule", { value: true });
+-const binary = require('@mapbox/node-pre-gyp');
++const fs = require('fs');
+ const path = require('path');
+-const binding_path = binary.find(path.resolve(path.join(__dirname, '../package.json')));
+-const mmap_lib_raw_ = require(binding_path);
++function load_binding() {
++    if (process.platform !== 'openharmony' || process.arch !== 'arm64') {
++        throw new Error(`mmap-io: unsupported platform ${process.platform}-${process.arch}; this port ships the OpenHarmony arm64 binding`);
++    }
++    const binding_path = path.join(__dirname, '..', 'prebuilds', 'openharmony-arm64', 'mmap_io.node');
++    if (!fs.existsSync(binding_path)) {
++        throw new Error(`mmap-io: missing OpenHarmony arm64 native binding: ${binding_path}`);
++    }
++    return require(binding_path);
++}
++const mmap_lib_raw_ = load_binding();
+ // snatch the raw C++-sync func
+ const raw_sync_fn_ = mmap_lib_raw_.sync_lib_private__;
+ // Hide the original C++11 func from users
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,8 +1,13 @@
+ "use strict";
+-const binary = require('@mapbox/node-pre-gyp');
+ const path = require('path');
+ const fs = require('fs');
+-const binding_path = binary.find(path.resolve(path.join(__dirname, '../package.json')));
++if (process.platform !== 'openharmony' || process.arch !== 'arm64') {
++    throw new Error(`mmap-io: unsupported platform ${process.platform}-${process.arch}; this port ships the OpenHarmony arm64 binding`);
++}
++const binding_path = path.join(__dirname, '..', 'prebuilds', 'openharmony-arm64', 'mmap_io.node');
++if (!fs.existsSync(binding_path)) {
++    throw new Error(`mmap-io: missing OpenHarmony arm64 native binding: ${binding_path}`);
++}
+ let nativeModule;
+ try {
+     nativeModule = require(binding_path);

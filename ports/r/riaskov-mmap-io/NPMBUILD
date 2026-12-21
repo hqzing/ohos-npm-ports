@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+pkgname="riaskov-mmap-io"
+upstream="@riaskov/mmap-io"
+version="1.6.0"
+revision=1
+source="https://registry.npmjs.org/@riaskov/mmap-io/-/mmap-io-1.6.0.tgz"
+sha256="c6ff5441a70df447259ce4499f9fd2b5201f433466195c37a87c0b4f96434b88"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/mmap_io.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's default
+  # clang 15 lacks; llvm@22 matches the libc++ ABI of the OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  # Install only the build-time node-pre-gyp/node-gyp/nan toolchain; scripts
+  # stay disabled so no download or compilation happens during extraction.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  # Upstream publishes desktop prebuilds through node-pre-gyp but no OpenHarmony
+  # asset. Build the V8/NAN addon from the bundled C++ source for OpenHarmony arm64.
+  node-pre-gyp rebuild --build-from-source --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/mmap_io.node
+
+  "$llvm_bin/llvm-strip" --strip-all build/Release/mmap_io.node
+  mkdir -p "${prebuild_path%/*}"
+  install -m 0644 build/Release/mmap_io.node "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+
+  # Teach both entry loaders to select the bundled OpenHarmony arm64 binding.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "prebuilds" dist/mmap-io.js
+  grep -q "openharmony-arm64" dist/mmap-io.js
+  grep -q "openharmony-arm64" dist/index.js
+  node --check mmap-io.js
+  node --check dist/mmap-io.js
+  node --check dist/index.js
+
+  # Remove build-only inputs so installation cannot run node-pre-gyp or node-gyp.
+  rm -rf build node_modules package-lock.json binding.gyp src
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp nan node-gyp
+  manifest_set_files package.json \
+    'LICENSE' \
+    'README.md' \
+    'dist' \
+    'mmap-io.d.ts' \
+    'mmap-io.js' \
+    "$prebuild_path"
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.packageManager;
+delete pkg.binary;
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # Verify the packaged layout loads the OpenHarmony addon and maps a real file.
+  test ! -e build
+  test ! -e node_modules
+  test ! -e binding.gyp
+  test ! -e src
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const mmap = require('./');
+const legacy = require('./dist/index.js');
+assert.equal(typeof mmap.map, 'function');
+assert.equal(typeof mmap.unmap, 'function');
+assert.equal(typeof mmap.sync, 'function');
+assert.equal(typeof legacy.mapReadFile, 'function');
+assert.equal(typeof legacy.mapWriteFile, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/prebuilds/openharmony-arm64/mmap_io.node')),
+  `loader did not select the OpenHarmony prebuild: ${loaded.join(', ')}`,
+);
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'mmap-io-build-'));
+try {
+  const file = path.join(temporary, 'mapped.bin');
+  fs.writeFileSync(file, Buffer.alloc(mmap.PAGESIZE, 0));
+  const sab = legacy.mapWriteFile(file);
+  Buffer.from(sab).write('OpenHarmony mmap build check', 0);
+  mmap.sync(sab, true);
+  legacy.unmapFile(sab);
+  assert.ok(fs.readFileSync(file).toString().startsWith('OpenHarmony mmap build check'));
+} finally {
+  fs.rmSync(temporary, { recursive: true, force: true });
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e binding.gyp
+  test ! -e src
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  grep -q "openharmony-arm64" dist/mmap-io.js
+  grep -q "openharmony-arm64" dist/index.js
+  node --check mmap-io.js
+  node --check dist/mmap-io.js
+  node --check dist/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'mmap-io.js');
+assert.equal(pkg.types, 'mmap-io.d.ts');
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.binary, undefined);
+assert.equal(pkg.packageManager, undefined);
+assert.equal(pkg.gypfile, false);
+for (const name of ['@mapbox/node-pre-gyp', 'nan', 'node-gyp']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `unexpected runtime dependency: ${name}`);
+}
+assert.deepEqual(pkg.files, [
+  'LICENSE',
+  'README.md',
+  'dist',
+  'mmap-io.d.ts',
+  'mmap-io.js',
+  'prebuilds/openharmony-arm64/mmap_io.node',
+]);
+const prebuild = 'prebuilds/openharmony-arm64/mmap_io.node';
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const mmap = require('./');
+const legacy = require('./dist/index.js');
+assert.equal(typeof mmap.map, 'function');
+assert.equal(typeof mmap.unmap, 'function');
+assert.equal(typeof mmap.advise, 'function');
+assert.equal(typeof mmap.incore, 'function');
+assert.equal(typeof mmap.sync, 'function');
+assert.equal(typeof legacy.mapReadFile, 'function');
+assert.equal(typeof legacy.mapWriteFile, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${prebuild}`)),
+  `loader did not select the OpenHarmony prebuild: ${loaded.join(', ')}`,
+);
+NODE
+}
