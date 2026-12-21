@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="openzim-libzim"
+upstream="@openzim/libzim"
+version="4.7.0"
+revision=1
+source="https://registry.npmjs.org/@openzim/libzim/-/libzim-${version}.tgz"
+sha256="6f839176a8c720fed6e38227dc4c23a185745718a19ac4ac53006485a631241f"
+dist_tag="latest"
+
+libzim_version="9.8.2"
+resource "libzim_source" \
+  "https://github.com/openzim/libzim/archive/refs/tags/${libzim_version}.tar.gz" \
+  "38f8e2139a089f00196f288f52f2d0677a6becc218f380b54ca70b6f162398bd"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+libzim_source_dir="$NPMBUILD_WORK_DIR/libzim-source"
+libzim_build_dir="$NPMBUILD_WORK_DIR/libzim-build"
+libzim_prefix="$NPMBUILD_WORK_DIR/libzim-prefix"
+
+prepare() {
+  # Node 26 headers require C++20 and the OHOS runtime libraries come from
+  # Harmonybrew; build libzim from the exact source version used by upstream.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22 meson ninja xapian icu4c@78 xz zstd patchelf
+  extract_source "$package_dir"
+  extract_resource "libzim_source" "$libzim_source_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+  # Build the native libzim shared library for aarch64 OpenHarmony instead of
+  # downloading upstream's glibc manylinux prebuilt archive.
+  rm -rf "$libzim_build_dir" "$libzim_prefix"
+  meson setup "$libzim_build_dir" "$libzim_source_dir" \
+    --prefix="$libzim_prefix" \
+    --default-library=shared \
+    --wrap-mode=nodownload \
+    -Dtests=false \
+    -Dexamples=false \
+    -Ddoc=false \
+    -Dwerror=false \
+    -Dtest_data_dir=none
+  meson compile -C "$libzim_build_dir"
+  meson install -C "$libzim_build_dir"
+  grep -q "#define LIBZIM_VERSION \"${libzim_version}\"" "$libzim_prefix/include/zim/zim_config.h"
+  test -s "$libzim_prefix/lib/libzim.so.9.8.2"
+
+  cd "$package_dir"
+  rm -rf build download node_modules package-lock.json
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-libzim-link.patch"
+  grep -q "OS=='openharmony'" binding.gyp
+
+  # Populate the layout expected by upstream binding.gyp and compile the
+  # node-addon-api binding with the same llvm@22 toolchain as Node itself.
+  mkdir -p download/include download/lib64
+  cp -a "$libzim_prefix/include/." download/include/
+  cp "$libzim_prefix/lib/libzim.so.9.8.2" download/lib64/libzim.so.9
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/zim_binding.node
+
+  # Bundle libzim and its non-system shared-library dependencies beside the
+  # addon so installed consumers do not depend on Harmonybrew paths.
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    build/Release/zim_binding.node \
+    build/Release \
+    "$libzim_prefix/lib" \
+    "$brew_prefix/lib" \
+    "$(brew --prefix muslext)/lib"
+  for file in build/Release/*.so* build/Release/zim_binding.node; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    llvm-strip --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  rm -rf build/Release/obj.target build/Release/.deps
+  rm -rf node_modules package-lock.json download
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api node-gyp
+  manifest_set_files package.json dist build/Release
+  node --input-type=commonjs - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --input-type=commonjs - <<'NODE'
+const assert = require('node:assert/strict');
+const addon = require('./build/Release/zim_binding.node');
+for (const name of ['Archive', 'Creator', 'Searcher', 'SuggestionSearcher', 'StringItem', 'FileItem']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+for (const name of ['zim_binding.node', 'libzim.so.9', 'libxapian.so.45']) {
+  assert.ok(shared.some((file) => file.endsWith(`/build/Release/${name}`)), `native addon did not load ${name}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e download
+  test ! -d node_modules
+  test ! -e build/Release/obj.target
+  node --check dist/index.js
+  grep -q 'bindings("zim_binding")' dist/index.js
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" build/Release \
+    zim_binding.node \
+    libzim.so.9 \
+    libxapian.so.45 \
+    libicuuc.so.78 \
+    libicui18n.so.78 \
+    libicudata.so.78 \
+    libzstd.so.1 \
+    liblzma.so.5 \
+    libuuid.so.1 \
+    libz.so.1 \
+    libintl.so.8 \
+    libmuslext.so.1
+
+  node --input-type=commonjs - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, false);
+assert.deepEqual(pkg.files, ['dist', 'build/Release']);
+assert.equal(pkg.scripts, undefined, 'install-time scripts must be removed');
+assert.ok(pkg.dependencies?.bindings, 'runtime bindings dependency must remain');
+for (const name of ['node-addon-api', 'node-gyp']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `build dependency must be removed: ${name}`);
+}
+for (const file of ['dist/index.js', 'dist/index.d.ts', 'build/Release/zim_binding.node']) {
+  assert.ok(fs.statSync(file).isFile(), `missing published file: ${file}`);
+}
+NODE
+
+  node --input-type=commonjs - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const directory = path.resolve('build/Release');
+for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+  assert.ok(entry.isFile() && !entry.isSymbolicLink(), `published artifact must be a regular file: ${entry.name}`);
+  assert.ok(entry.name === 'zim_binding.node' || entry.name.includes('.so'), `unexpected artifact: ${entry.name}`);
+}
+const addon = require('./build/Release/zim_binding.node');
+for (const name of ['Archive', 'Creator', 'Searcher', 'SuggestionSearcher', 'StringItem', 'FileItem', 'Compression', 'IntegrityCheck']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+for (const name of ['zim_binding.node', 'libzim.so.9', 'libxapian.so.45', 'libicudata.so.78']) {
+  assert.ok(shared.some((file) => file.endsWith(`/build/Release/${name}`)), `native addon did not load bundled ${name}`);
+}
+NODE
+}

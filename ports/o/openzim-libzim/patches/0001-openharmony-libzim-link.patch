@@ -1,0 +1,38 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -7,7 +7,7 @@
+     "targets": [
+         {
+             "conditions": [
+-              ["libzim_local=='true' and OS=='linux'", {
++              ["libzim_local=='true' and (OS=='linux' or OS=='openharmony')", {
+                 "link_settings": {
+                   "ldflags": [
+                       "<!(pkg-config --libs-only-other --libs-only-L libzim)",
+@@ -18,7 +18,7 @@
+                   ],
+                 },
+               }],
+-              ["libzim_local!='true' and OS=='linux' and target_arch=='x64'", {
++              ["libzim_local!='true' and (OS=='linux' or OS=='openharmony') and target_arch=='x64'", {
+                 "include_dirs": [
+                   "<(libzim_include)",
+                 ],
+@@ -28,7 +28,7 @@
+                   "<(libzim_dir)/lib/x86_64-linux-gnu/libzim.so.9",
+                 ],
+               }],
+-              ["libzim_local!='true' and OS=='linux' and target_arch=='arm64'", {
++              ["libzim_local!='true' and (OS=='linux' or OS=='openharmony') and target_arch=='arm64'", {
+                 "include_dirs": [
+                   "<(libzim_include)",
+                 ],
+@@ -38,7 +38,7 @@
+                   "<(libzim_dir)/lib64/libzim.so.9",
+                 ],
+               }],
+-              ["libzim_local!='true' and OS=='linux' and target_arch=='arm'", {
++              ["libzim_local!='true' and (OS=='linux' or OS=='openharmony') and target_arch=='arm'", {
+                 "include_dirs": [
+                   "<(libzim_include)",
+                 ],
