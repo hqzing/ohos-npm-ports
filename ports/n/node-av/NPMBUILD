@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+pkgname="node-av"
+upstream="node-av"
+version="7.1.0"
+revision=1
+source="https://registry.npmjs.org/node-av/-/node-av-${version}.tgz"
+sha256="8577091b4349059873ddce26cfef8eb47ae6daefd7a9a6fb2345e88104395868"
+node_addon_api_version="8.9.2"
+resource "source_archive" \
+  "https://github.com/seydx/node-av/archive/refs/tags/v${version}.tar.gz" \
+  "9c1e93aadb40f97079031861e5c0574cf21602be96449cb26face2d9d6f235cc"
+resource "jellyfin_ffmpeg" \
+  "https://github.com/seydx/jellyfin-ffmpeg/archive/d26763eda803e202eaca79ff5e96cdb2de75bd27.tar.gz" \
+  "99dc7613648519e60f53c4662d83eeacd4aefca6f8103dd35bdb5715e977d97c"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "4cd65698541b19a33f798f1dc25c02c6ed1c9d7749b8824b1a1ccecdd197c8ea"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+root_dir="$NPMBUILD_WORK_DIR"
+port_dir="$NPMBUILD_DIR"
+main_dir="$root_dir/${pkgname}-${version}"
+slot_dir="$root_dir/${slot_name}-${version}"
+source_dir="$root_dir/node-av-source"
+ffmpeg_dir="$source_dir/externals/jellyfin-ffmpeg"
+ffmpeg_prefix="$root_dir/ffmpeg-prefix"
+node_addon_api_dir="$root_dir/node-addon-api"
+
+prepare() {
+  extract_source "$main_dir"
+}
+
+build() {
+  cd "$main_dir"
+
+  # Platform package names stay in the upstream @seydx scope on OpenHarmony,
+  # even though npm-ports rewrites this package's published name.
+  patch -p1 <"$port_dir/patches/0001-openharmony-package-prefix.patch"
+  grep -q "const packagePrefix = '@seydx/node-av';" install/check.js
+  node --check install/check.js
+
+  # Route OpenHarmony to the source-built slot package; other platforms keep
+  # their upstream prebuilt optional dependencies.
+  manifest_set_dependency optionalDependencies package.json '@seydx/node-av-openharmony-arm64' \
+    "npm:${slot_package}@${version}"
+  node - package.json "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require(require('node:path').resolve(process.argv[2]));
+const version = process.argv[3];
+const slotPackage = process.argv[4];
+assert.equal(pkg.optionalDependencies['@seydx/node-av-openharmony-arm64'], `npm:${slotPackage}@${version}`);
+assert.equal(pkg.optionalDependencies['@seydx/node-av-linux-arm64'], version);
+NODE
+}
+
+package() {
+  cd "$main_dir"
+
+  if find . -type l | grep -q .; then
+    echo 'main package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+  test ! -e binary
+  grep -q "const packagePrefix = '@seydx/node-av';" install/check.js
+  node --check install/check.js
+  node --check dist/index.js
+  node --check dist/lib/binding.js
+  node --check dist/utils/variant.js
+
+  node - "$main_dir" "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.scripts.install, 'node install/check.js');
+assert.ok(pkg.files.includes('dist'));
+assert.ok(pkg.files.includes('install'));
+assert.equal(
+  pkg.optionalDependencies['@seydx/node-av-openharmony-arm64'],
+  `npm:${slotPackage}@${version}`,
+  'OpenHarmony optional dependency must alias the source-built slot package',
+);
+const binding = fs.readFileSync(path.join(root, 'dist/lib/binding.js'), 'utf8');
+assert.match(binding, /const platformArch = `\$\{platform\}-\$\{arch\}`;/);
+assert.match(binding, /const packageName = `\$\{packagePrefix\}-\$\{platformArch\}/);
+assert.match(binding, /binary', 'node-av\.node'/);
+const check = fs.readFileSync(path.join(root, 'install/check.js'), 'utf8');
+assert.match(check, /const packagePrefix = '@seydx\/node-av';/);
+for (const file of ['dist/index.js', 'dist/api/index.js', 'dist/lib/index.js', 'install/check.js']) {
+  assert.ok(fs.existsSync(path.join(root, file)), `missing published file: ${file}`);
+}
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "source_archive" "$source_dir"
+  extract_resource "jellyfin_ffmpeg" "$ffmpeg_dir"
+  extract_resource "node_addon_api" "$node_addon_api_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+  node - package.json "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require(require('node:path').resolve(process.argv[2]));
+assert.equal(pkg.version, process.argv[3]);
+NODE
+  patch -p1 <"$port_dir/patches/0002-openharmony-skip-musl-default-thread-attrs.patch"
+  grep -q '#if defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)' src/bindings/index.cc
+
+  cd "$ffmpeg_dir"
+  while IFS= read -r patch_name; do
+    case "$patch_name" in
+      ''|'#'*) continue ;;
+    esac
+    if ! patch -p1 --forward --batch --silent < "debian/patches/$patch_name"; then
+      echo "Failed to apply FFmpeg patch: $patch_name" >&2
+      return 1
+    fi
+  done < debian/patches/series
+
+  export CC=clang
+  export CXX=clang++
+  export AR=llvm-ar
+  export RANLIB=llvm-ranlib
+  export NM=llvm-nm
+  export STRIP=strip
+  mkdir -p "$ffmpeg_prefix"
+  if ! ./configure \
+    --prefix="$ffmpeg_prefix" \
+    --target-os=linux \
+    --arch=aarch64 \
+    --enable-cross-compile \
+    --cc=clang \
+    --cxx=clang++ \
+    --ar=llvm-ar \
+    --ranlib=llvm-ranlib \
+    --nm=llvm-nm \
+    --strip=strip \
+    --disable-autodetect \
+    --disable-shared \
+    --enable-static \
+    --enable-pic \
+    --disable-programs \
+    --disable-doc \
+    --disable-debug \
+    --enable-gpl \
+    --disable-vaapi \
+    --disable-vdpau \
+    --disable-cuda \
+    --disable-cuda-llvm \
+    --disable-nvenc \
+    --disable-nvdec \
+    --disable-vulkan \
+    --disable-opencl \
+    --disable-amf \
+    --disable-libdrm \
+    --disable-libv4l2 \
+    --disable-v4l2-m2m \
+    --disable-alsa \
+    --disable-xlib \
+    --disable-libxcb >"$root_dir/configure.log" 2>&1; then
+    cat "$root_dir/configure.log"
+    return 1
+  fi
+  if ! make -j"$(nproc)" >"$root_dir/ffmpeg-make.log" 2>&1; then
+    tail -n 100 "$root_dir/ffmpeg-make.log"
+    return 1
+  fi
+  make install >"$root_dir/ffmpeg-install.log" 2>&1
+  for lib in avdevice avfilter avformat avcodec swscale swresample avutil; do
+    test -s "$ffmpeg_prefix/lib/lib${lib}.a"
+  done
+
+  bash "$port_dir/build-addon.sh" \
+    "$source_dir" \
+    "$port_dir" \
+    "$node_addon_api_dir" \
+    "$ffmpeg_dir" \
+    "$ffmpeg_prefix" \
+    "$root_dir/node-av.node" \
+    "$root_dir/addon-objects"
+  llvm-strip --strip-all "$root_dir/node-av.node"
+
+  node - "$root_dir/node-av.node" <<'NODE'
+const assert = require('node:assert/strict');
+const addon = require(process.argv[2]);
+for (const name of ['Codec', 'CodecContext', 'FormatContext', 'Frame', 'Packet', 'Device']) {
+  assert.equal(typeof addon[name], 'function', `missing native binding: ${name}`);
+}
+assert.ok(addon.Codec.findDecoderByName('h264'), 'h264 decoder must be available');
+assert.ok(addon.Codec.findEncoderByName('mjpeg'), 'mjpeg encoder must be available');
+assert.match(addon.getFFmpegInfo().version, /^\d+\.\d+\.\d+/);
+NODE
+
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$root_dir/node-av.node" "$slot_dir/node-av.node"
+  cp "$source_dir/LICENSE.md" "$slot_dir/LICENSE.md"
+  if [ -d "$source_dir/licenses" ]; then
+    cp -R "$source_dir/licenses" "$slot_dir/licenses"
+  fi
+  chmod 0644 "$slot_dir/node-av.node" "$slot_dir/LICENSE.md"
+  cat >"$slot_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "description": "node-av (openharmony-arm64 binary)",
+  "type": "module",
+  "files": [
+    "node-av.node",
+    "LICENSE.md",
+    "licenses"
+  ],
+  "main": "node-av.node",
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "license": "GPL-3.0-or-later AND FDK-AAC"
+}
+JSON
+}
+
+slot_openharmony_arm64_package() {
+  cd "$slot_dir"
+
+  if find . -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+  test -s node-av.node
+  test -f LICENSE.md
+  test -f licenses/GPL-3.0.txt
+
+  node - "$slot_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'node-av.node');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes('node-av.node'));
+const binary = path.join(root, 'node-av.node');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 1024 * 1024);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = require(binary);
+for (const name of ['Codec', 'CodecContext', 'FormatContext', 'Frame', 'Packet', 'Device']) {
+  assert.equal(typeof addon[name], 'function', `missing native binding: ${name}`);
+}
+assert.ok(addon.Codec.findDecoderByName('h264'));
+assert.ok(addon.Codec.findEncoderByName('mjpeg'));
+assert.match(addon.getFFmpegInfo().version, /^\d+\.\d+\.\d+/);
+NODE
+}
