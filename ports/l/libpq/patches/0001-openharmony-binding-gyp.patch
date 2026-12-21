@@ -1,0 +1,19 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,6 +1,6 @@
+ {
+   'conditions': [
+-    ['OS=="linux"', {
++    ['OS=="linux" or OS=="openharmony"', {
+       'variables' : {
+         # Find the pull path to the pg_config command, since iy may not be on the PATH
+         'pgconfig': '<!(which pg_config || find /usr/bin /usr/local/bin /usr/pg* /opt -executable -name pg_config -print -quit)'
+@@ -25,7 +25,7 @@
+         '<!(node -e "require(\'nan\')")'
+       ],
+       'conditions' : [
+-        ['OS=="linux"', {
++        ['OS=="linux" or OS=="openharmony"', {
+             'cflags': ['-fvisibility=hidden']
+         }],
+         ['OS=="win"', {

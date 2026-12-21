@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+pkgname="libpq"
+upstream="libpq"
+version="1.11.0"
+revision=1
+source="https://registry.npmjs.org/libpq/-/libpq-${version}.tgz"
+sha256="f61141aa254174cef06e022f3c54176b37ddc71bf18f5a8d8b29fddcbb1a2281"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # OpenHarmony provides PostgreSQL's libpq runtime through Harmonybrew, while
+  # Node 26 headers need llvm@22 to compile the NAN addon with the matching
+  # C++20 libc++ headers.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y postgresql@18 llvm@22 lld@22 patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix
+  local llvm_bin
+  local postgres_root
+  local file
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  postgres_root="$brew_prefix/opt/postgresql@18"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$postgres_root/bin:$PATH"
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+  grep -q "require('./prebuilds/' + process.platform + '-' + process.arch + '/addon.node')" index.js
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
+    --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/addon.node
+
+  # Ship the source-built OpenHarmony addon with libpq and its transitive
+  # runtime libraries so installed consumers do not depend on the build host's
+  # Harmonybrew library paths.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/addon.node prebuilds/openharmony-arm64/addon.node
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    prebuilds/openharmony-arm64/addon.node \
+    prebuilds/openharmony-arm64 \
+    "$brew_prefix/lib/postgresql@18" \
+    "$brew_prefix/lib" \
+    "$brew_prefix"/opt/*/lib
+  for file in prebuilds/openharmony-arm64/*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    "$llvm_bin/llvm-strip" --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  # Published consumers use the prebuilt OpenHarmony binding; no install-time
+  # node-gyp compilation or libpq development package is required.
+  rm -rf build node_modules package-lock.json "$NPMBUILD_WORK_DIR/tools"
+  manifest_set_files package.json 'index.js' 'README.md' 'prebuilds'
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+NODE
+
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test -s prebuilds/openharmony-arm64/addon.node
+  test -s prebuilds/openharmony-arm64/libpq.so.5
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+  node --check index.js
+  grep -q "require('./prebuilds/' + process.platform + '-' + process.arch + '/addon.node')" index.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const version = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false);
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const entry of ['index.js', 'README.md', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not trigger install-time compilation');
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[name], undefined, `unexpected lifecycle script: ${name}`);
+}
+assert.equal(pkg.dependencies?.bindings, '1.5.0');
+assert.equal(pkg.dependencies?.nan, '~2.26.2');
+
+const bundle = path.resolve('prebuilds/openharmony-arm64');
+for (const name of fs.readdirSync(bundle)) {
+  const stat = fs.lstatSync(path.join(bundle, name));
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `OpenHarmony bundle entry must be a regular file: ${name}`);
+}
+
+const PQ = require('./');
+assert.equal(typeof PQ, 'function');
+assert.equal(PQ.PIPELINE_OFF, 0);
+assert.equal(PQ.PIPELINE_ON, 1);
+assert.equal(PQ.PIPELINE_ABORTED, 2);
+
+const pq = new PQ();
+assert.ok(!pq.connected);
+assert.equal(pq.socket(), -1);
+assert.equal(pq.serverVersion(), 0);
+assert.equal(pq.transactionStatus(), 4);
+assert.equal(pq.escapeLiteral('test'), null);
+assert.equal(pq.escapeIdentifier('test'), null);
+assert.ok(pq.errorMessage().length > 0);
+pq.exec('SELECT 1');
+assert.equal(pq.resultStatus(), 'PGRES_FATAL_ERROR');
+assert.ok(pq.errorMessage().length > 0);
+assert.equal(typeof pq.enterPipelineMode, 'function');
+assert.equal(pq.pipelineModeSupported(), true);
+
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+for (const name of ['addon.node', 'libpq.so.5']) {
+  assert.ok(
+    maps.includes(path.join(bundle, name)),
+    `loader did not load bundled OpenHarmony ${name}`,
+  );
+}
+NODE
+}

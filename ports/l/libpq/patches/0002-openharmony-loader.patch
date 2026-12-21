@@ -1,0 +1,9 @@
+--- a/index.js
++++ b/index.js
+@@ -1,2 +1,5 @@
+-var PQ = (module.exports = require('bindings')('addon.node').PQ);
++var nativeBinding = process.platform === 'openharmony'
++  ? require('./prebuilds/' + process.platform + '-' + process.arch + '/addon.node')
++  : require('bindings')('addon.node');
++var PQ = (module.exports = nativeBinding.PQ);
+ var assert = require('assert');
