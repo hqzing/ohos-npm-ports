@@ -1,0 +1,12 @@
+--- a/platform.js
++++ b/platform.js
+@@ -13,5 +13,9 @@
+     if (arch === "x64") return `linux-x64-${linuxAbi}`;
+     if (arch === "arm64") return `linux-arm64-${linuxAbi}`;
+   }
++  if (platform === "openharmony") {
++    if (arch === "arm64") return "openharmony-arm64";
++    return null;
++  }
+   return null;
+ }

@@ -1,0 +1,53 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,21 +12,21 @@
+ streaming-iterator = "0.1.9"
+ tree-sitter = "0.27.1"
+ tree-sitter-c = "0.24.1"
+-tree-sitter-cpp = { git = "https://github.com/tree-sitter/tree-sitter-cpp", rev = "8b5b49eb196bec7040441bee33b2c9a4838d6967" }
++tree-sitter-cpp = { path = "vendor/tree-sitter-cpp" }
+ tree-sitter-css = "0.25.0"
+ tree-sitter-go = "0.25.0"
+ tree-sitter-hcl = "1.1.0"
+ tree-sitter-html = "0.23.2"
+ tree-sitter-java = "0.23.5"
+ tree-sitter-javascript = "0.25.0"
+-tree-sitter-kotlin-ng = { git = "https://github.com/lzehrung/tree-sitter-kotlin", rev = "eccc9e40bbc63604cbc0a390a806f69f024af8b4" }
++tree-sitter-kotlin-ng = { path = "vendor/tree-sitter-kotlin" }
+ tree-sitter-php = "0.24.2"
+ tree-sitter-python = "0.25.0"
+ tree-sitter-ruby = "0.23.1"
+ tree-sitter-rust = "0.24.0"
+ tree-sitter-sequel = "0.3.11"
+ tree-sitter-swift = "0.7.1"
+-tree-sitter-typescript = { git = "https://github.com/lzehrung/tree-sitter-typescript", rev = "f0a42fe031d137374bafada517cf11165e9c5c87" }
++tree-sitter-typescript = { path = "vendor/tree-sitter-typescript" }
+ tree-sitter-zig = "1.1.2"
+ arborium-c-sharp = "2.16.0"
+ arborium-scss = "2.16.0"
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -516,7 +516,6 @@
+ [[package]]
+ name = "tree-sitter-cpp"
+ version = "0.23.4"
+-source = "git+https://github.com/tree-sitter/tree-sitter-cpp?rev=8b5b49eb196bec7040441bee33b2c9a4838d6967#8b5b49eb196bec7040441bee33b2c9a4838d6967"
+ dependencies = [
+  "cc",
+  "tree-sitter-language",
+@@ -585,7 +584,6 @@
+ [[package]]
+ name = "tree-sitter-kotlin-ng"
+ version = "1.1.0"
+-source = "git+https://github.com/lzehrung/tree-sitter-kotlin?rev=eccc9e40bbc63604cbc0a390a806f69f024af8b4#eccc9e40bbc63604cbc0a390a806f69f024af8b4"
+ dependencies = [
+  "cc",
+  "tree-sitter-language",
+@@ -660,7 +658,6 @@
+ [[package]]
+ name = "tree-sitter-typescript"
+ version = "0.23.2"
+-source = "git+https://github.com/lzehrung/tree-sitter-typescript?rev=f0a42fe031d137374bafada517cf11165e9c5c87#f0a42fe031d137374bafada517cf11165e9c5c87"
+ dependencies = [
+  "cc",
+  "tree-sitter-language",

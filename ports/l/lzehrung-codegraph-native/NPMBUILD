@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+pkgname="lzehrung-codegraph-native"
+upstream="@lzehrung/codegraph-native"
+version="2.9.0"
+revision=1
+source="https://registry.npmjs.org/@lzehrung/codegraph-native/-/codegraph-native-${version}.tgz"
+sha256="b9590163aea04d7494aa0096754283677dacf67ad9b828dc30c39e27615cae40"
+
+# The npm tarball only carries the loader and types. The Go/Rust/C grammars must
+# come from the tagged monorepo source, and the three pinned git grammar crates
+# are downloaded as commit archives because cargo cannot shallow-fetch them.
+resource "upstream_source" \
+  "https://codeload.github.com/lzehrung/codegraph/tar.gz/refs/tags/%40lzehrung/codegraph-native%40${version}" \
+  "aaadfda85e18810027ed5aae8192af03124819aab5da9fcca449143e72ecb9ab"
+resource "tree_sitter_cpp" \
+  "https://codeload.github.com/tree-sitter/tree-sitter-cpp/tar.gz/8b5b49eb196bec7040441bee33b2c9a4838d6967" \
+  "a12b464b8c89d7c1843849bfebb0b5807980555351d60598b92939233abff842"
+resource "tree_sitter_kotlin" \
+  "https://codeload.github.com/lzehrung/tree-sitter-kotlin/tar.gz/eccc9e40bbc63604cbc0a390a806f69f024af8b4" \
+  "074637fd9eca11efc5cb4ab9bd4caa9c040b5feeb486fa7ac10e54dc2a1c102d"
+resource "tree_sitter_typescript" \
+  "https://codeload.github.com/lzehrung/tree-sitter-typescript/tar.gz/f0a42fe031d137374bafada517cf11165e9c5c87" \
+  "2184d9be1fee3fcd12171727ed23bb67cac9228534e91820aeef7de024a12108"
+
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/source"
+package_dir="$work_dir/${pkgname}-${version}"
+crate_dir="$source_dir/packages/codegraph-native"
+cargo_target_dir="$work_dir/cargo-target"
+native_binary="index.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "tree_sitter_cpp" "$crate_dir/vendor/tree-sitter-cpp"
+  extract_resource "tree_sitter_kotlin" "$crate_dir/vendor/tree-sitter-kotlin"
+  extract_resource "tree_sitter_typescript" "$crate_dir/vendor/tree-sitter-typescript"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$crate_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-vendor-git-dependencies.patch"
+  grep -q 'tree-sitter-cpp = { path = "vendor/tree-sitter-cpp" }' Cargo.toml
+  grep -q 'tree-sitter-kotlin-ng = { path = "vendor/tree-sitter-kotlin" }' Cargo.toml
+  grep -q 'tree-sitter-typescript = { path = "vendor/tree-sitter-typescript" }' Cargo.toml
+  if grep -q 'git = ' Cargo.toml; then
+    echo "unexpected git dependency remains in Cargo.toml" >&2
+    return 1
+  fi
+
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  cargo test --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libcodegraph_native.so"
+
+  cd "$package_dir"
+  # Upstream's platform table has no OpenHarmony entry. Teach it the
+  # openharmony-arm64 suffix so the existing local-binary loader selects the
+  # shipped OpenHarmony addon instead of a missing desktop optional package.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-platform.patch"
+  grep -q 'platform === "openharmony"' platform.js
+  grep -q 'return "openharmony-arm64"' platform.js
+  node --check index.js
+  node --check platform.js
+
+  cp "$cargo_target_dir/release/libcodegraph_native.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.publishConfig;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_binary"
+  test ! -L "$native_binary"
+  test ! -x "$native_binary"
+  node --check index.js
+  node --check platform.js
+  grep -q 'platform === "openharmony"' platform.js
+  grep -q 'return "openharmony-arm64"' platform.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.scripts, undefined, 'development scripts must not be published');
+assert.equal(pkg.publishConfig, undefined, 'upstream publish registry must be removed');
+assert.ok(Array.isArray(pkg.files), 'package files must be declared');
+for (const file of ['index.js', 'index.d.ts', 'platform.js', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'upstream desktop platform dependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@lzehrung/codegraph-native-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+NODE
+
+  node --input-type=module - "$native_binary" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const [nativeBinary] = process.argv.slice(2);
+const mod = await import('./index.js');
+assert.equal(typeof mod.default, 'object');
+assert.equal(mod.supportedLanguageIds().length, 21);
+assert.equal(typeof mod.parseSyntaxTree, 'function');
+assert.equal(typeof mod.tryLockExclusive, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${nativeBinary}`)),
+  `OpenHarmony addon was not loaded: ${loaded.join(', ')}`,
+);
+const source = "import { helper } from './dep';\nexport const value = helper();";
+const parsed = mod.parseSyntaxTree(source, 'ts');
+assert.ok(parsed.nodeCount > 0);
+assert.equal(parsed.kindIds.length, parsed.nodeCount);
+const result = mod.runQuery(source, 'ts', '(variable_declarator name: (identifier) @name)', ['name']);
+assert.equal(result.matches.length, 1);
+assert.equal(result.matches[0].captures[0].text, 'value');
+NODE
+}
