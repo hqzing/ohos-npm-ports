@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+pkgname="nodejieba"
+upstream="nodejieba"
+version="3.5.8"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="d596b0566526a7add766e1582f5c97dd5b5003dd26ca353e7b5cf5da86b43af5"
+prebuild_node_abi=137
+dist_tag="latest"
+
+# Keep the matching upstream N-API prebuilds for desktop consumers and build
+# the OpenHarmony binding from source below. Upstream publishes pure N-API
+# binaries under node-pre-gyp's ABI-qualified asset names.
+resource "darwin_arm64" \
+  "https://github.com/yanyiwu/nodejieba/releases/download/v${version}/nodejieba-v${version}-node-v${prebuild_node_abi}-darwin-arm64-unknown.tar.gz" \
+  "4ec341239fdb75c105c7e9379e1eb22eab84058a52303e74b1902a4a3ade9965"
+resource "linux_arm64" \
+  "https://github.com/yanyiwu/nodejieba/releases/download/v${version}/nodejieba-v${version}-node-v${prebuild_node_abi}-linux-arm64-glibc.tar.gz" \
+  "4f75b3d8cad715158b74c185a65b1d235e928703123b410eefcb909bed1b4263"
+resource "linux_x64" \
+  "https://github.com/yanyiwu/nodejieba/releases/download/v${version}/nodejieba-v${version}-node-v${prebuild_node_abi}-linux-x64-glibc.tar.gz" \
+  "22d424a2f5664dd611da643dca7f7c48fa1262247c9497952667155e2c97eeb2"
+resource "win32_x64" \
+  "https://github.com/yanyiwu/nodejieba/releases/download/v${version}/nodejieba-v${version}-node-v${prebuild_node_abi}-win32-x64-unknown.tar.gz" \
+  "809242783fdf65c39f6ff8573d6bd2782cbf489d913630bdb83c7e75636bdcf7"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  extract_source "$package_dir"
+  extract_resource "darwin_arm64" "$package_dir/prebuilds/darwin-arm64" \
+    --strip-components=1 --wildcards 'Release/nodejieba.node'
+  extract_resource "linux_arm64" "$package_dir/prebuilds/linux-arm64" \
+    --strip-components=1 --wildcards 'Release/nodejieba.node'
+  extract_resource "linux_x64" "$package_dir/prebuilds/linux-x64" \
+    --strip-components=1 --wildcards 'Release/nodejieba.node'
+  extract_resource "win32_x64" "$package_dir/prebuilds/win32-x64" \
+    --strip-components=1 --wildcards 'Release/nodejieba.node'
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_prefix
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-loader-prebuilds.patch"
+  grep -q "prebuilds" index.js
+  grep -q "process.platform + '-' + process.arch" index.js
+  node --check index.js
+
+  # Build the OpenHarmony binding with the container's OHOS/arm64 toolchain
+  # and the pinned node-addon-api headers from upstream.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/nodejieba.node
+
+  # The loader resolves prebuilds/<platform>-<arch>/nodejieba.node first.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/nodejieba.node prebuilds/openharmony-arm64/nodejieba.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/nodejieba.node
+  chmod 0644 prebuilds/openharmony-arm64/nodejieba.node
+
+  # Run the complete upstream suite against the patched loader and prebuild.
+  npm test
+
+  # Remove local build inputs so the packaged layout has no install-time
+  # compilation path or extra native objects.
+  rm -rf build node_modules package-lock.json
+
+  manifest_remove_script package.json install rebuild
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp node-addon-api
+  manifest_set_files package.json 'index.js' 'types' 'submodules/cppjieba/dict' 'prebuilds' 'test'
+  node -e '
+    const fs = require("node:fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    pkg.gypfile = false;
+    delete pkg.binary;
+    fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+
+  # Verify the published layout loads the OpenHarmony prebuild and segments
+  # Chinese text with the bundled dictionaries.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const nodejieba = require('./');
+assert.deepEqual(nodejieba.cut('南京市长江大桥'), ['南京市', '长江大桥']);
+assert.deepEqual(nodejieba.tag('区块链'), [{ word: '区块链', tag: 'nz' }]);
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'nodejieba.node')
+  .replaceAll('\\', '/');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(expected), `loader did not select the OpenHarmony prebuild: ${shared.join(', ')}`);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+
+  cd "$package_dir"
+  test ! -e build
+  test ! -d node_modules
+  node --check index.js
+  grep -q "prebuilds" index.js
+
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/nodejieba.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.typings, 'types/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+assert.deepEqual(pkg.files, ['index.js', 'types', 'submodules/cppjieba/dict', 'prebuilds', 'test']);
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[name], undefined, 'unexpected lifecycle script: ' + name);
+}
+assert.equal(pkg.scripts?.rebuild, undefined, 'node-pre-gyp rebuild script must be removed');
+for (const name of ['@mapbox/node-pre-gyp', 'node-addon-api']) {
+  assert.equal(pkg.dependencies?.[name], undefined, 'unexpected runtime dependency: ' + name);
+}
+for (const file of [
+  'index.js',
+  'types/index.d.ts',
+  'submodules/cppjieba/dict/jieba.dict.utf8',
+  'submodules/cppjieba/dict/hmm_model.utf8',
+  'submodules/cppjieba/dict/user.dict.utf8',
+  'submodules/cppjieba/dict/idf.utf8',
+  'submodules/cppjieba/dict/stop_words.utf8',
+]) {
+  assert.ok(fs.existsSync(file), 'missing published runtime file: ' + file);
+}
+
+function assertElf(file, machine) {
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', file + ' must be an ELF file');
+  assert.equal(header[4], 2, file + ' must be a 64-bit ELF');
+  assert.equal(header[5], 1, file + ' must be little-endian');
+  assert.equal(header.readUInt16LE(18), machine, file + ' has unexpected ELF machine');
+}
+
+assertElf('prebuilds/openharmony-arm64/nodejieba.node', 183);
+assertElf('prebuilds/linux-arm64/nodejieba.node', 183);
+assertElf('prebuilds/linux-x64/nodejieba.node', 62);
+const darwin = fs.readFileSync('prebuilds/darwin-arm64/nodejieba.node').subarray(0, 4).toString('hex');
+assert.ok(['cffaedfe', 'cafebabe'].includes(darwin), 'darwin prebuild must be Mach-O');
+const win32 = fs.readFileSync('prebuilds/win32-x64/nodejieba.node').subarray(0, 2).toString('hex');
+assert.equal(win32, '4d5a', 'win32 prebuild must be PE');
+const ohosStat = fs.lstatSync('prebuilds/openharmony-arm64/nodejieba.node');
+assert.ok(ohosStat.isFile() && !ohosStat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(ohosStat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const native = require('./prebuilds/openharmony-arm64/nodejieba.node');
+assert.equal(typeof native.load, 'function');
+assert.equal(typeof native.cut, 'function');
+assert.match(Function.prototype.toString.call(native.cut), /\[native code\]/);
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const nodejieba = require('./');
+assert.equal(typeof nodejieba.cut, 'function');
+assert.deepEqual(nodejieba.cut('南京市长江大桥'), ['南京市', '长江大桥']);
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'nodejieba.node')
+  .replaceAll('\\', '/');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(expected), `loader did not select the OpenHarmony prebuild: ${shared.join(', ')}`);
+NODE
+}

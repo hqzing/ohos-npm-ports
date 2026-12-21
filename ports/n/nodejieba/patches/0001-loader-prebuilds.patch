@@ -1,0 +1,11 @@
+--- a/index.js
++++ b/index.js
+@@ -1,4 +1,7 @@
++var fs = require('fs');
+ var path = require('path');
+-var BINARY_PATH = path.join(__dirname, 'build/Release/nodejieba.node');
++var PREBUILD_PATH = path.join(__dirname, 'prebuilds', process.platform + '-' + process.arch, 'nodejieba.node');
++var BUILD_PATH = path.join(__dirname, 'build/Release/nodejieba.node');
++var BINARY_PATH = fs.existsSync(PREBUILD_PATH) ? PREBUILD_PATH : BUILD_PATH;
+ var nodejieba;
+ var bindingLoadError;
