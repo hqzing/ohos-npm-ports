@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+pkgname="spars-node"
+upstream="@spars/node"
+version="0.4.2"
+revision=1
+source="https://registry.npmjs.org/@spars/node/-/node-${version}.tgz"
+sha256="12f61c600d58d8b3d336b1d2e7f595126ebbfedc26cc0e446c3b269dbc88c93f"
+resource "upstream" \
+  "https://github.com/tareksanger/SpaRs/archive/refs/tags/v${version}.tar.gz" \
+  "f2377bd775cd2816c3a03449d24e4e6b8a3be6f4f56ff687875f56d26a8395fd"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/SpaRs-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+
+  # Upstream publishes prebuilt platform packages only for Linux, macOS, and
+  # Windows. The generated loader already checks ./spars-node.openharmony-arm64.node
+  # first on OpenHarmony arm64, so build that Node-API addon from the tagged
+  # source with the container's aarch64-unknown-linux-ohos Rust host target.
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  cargo build --locked --release -p spars-node
+
+  test -s target/release/libspars_node.so
+  cd "$package_dir"
+  cp "$source_dir/target/release/libspars_node.so" spars-node.openharmony-arm64.node
+  llvm-strip --strip-all spars-node.openharmony-arm64.node
+  chmod 0644 spars-node.openharmony-arm64.node
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./spars-node.openharmony-arm64.node')" index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_set_files package.json \
+    index.js index.d.ts units.d.ts execution.cjs \
+    spars-node.openharmony-arm64.node bin/spars.mjs \
+    README.md LICENSE THIRD_PARTY_NOTICES.md licenses
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  test -s spars-node.openharmony-arm64.node
+  test ! -L spars-node.openharmony-arm64.node
+  test -f index.js
+  test -f execution.cjs
+  test -f index.d.ts
+  test -f units.d.ts
+  test -f bin/spars.mjs
+  test -d licenses
+  test ! -e .npmignore
+  test ! -e .gitignore
+
+  node --check index.js
+  node --check execution.cjs
+  node --check bin/spars.mjs
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./spars-node.openharmony-arm64.node')" index.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+const version = process.argv[2];
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.bin.spars, 'bin/spars.mjs');
+const files = [
+  'index.js', 'index.d.ts', 'units.d.ts', 'execution.cjs',
+  'spars-node.openharmony-arm64.node', 'bin/spars.mjs',
+  'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses',
+];
+for (const file of files) assert.ok(pkg.files.includes(file), `missing published file entry: ${file}`);
+const platforms = [
+  '@spars/node-linux-x64-gnu', '@spars/node-linux-arm64-gnu',
+  '@spars/node-darwin-arm64', '@spars/node-win32-x64-msvc',
+  '@spars/node-darwin-x64', '@spars/node-win32-arm64-msvc',
+  '@spars/node-linux-x64-musl', '@spars/node-linux-arm64-musl',
+];
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), [...platforms].sort());
+for (const platform of platforms) {
+  assert.equal(optional[platform], version, `${platform} must track the upstream version`);
+}
+const binary = 'spars-node.openharmony-arm64.node';
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const binding = require(`./${binary}`);
+assert.equal(typeof binding.NativeDocument, 'function');
+assert.equal(typeof binding.TokenMatcher, 'function');
+assert.equal(typeof binding.loadModel, 'function');
+NODE
+
+  NAPI_RS_NATIVE_LIBRARY_PATH="$(pwd)/spars-node.openharmony-arm64.node" node - <<'NODE'
+const assert = require('node:assert/strict');
+const spars = require('./');
+assert.equal(spars.__napiBindingTarget, 'native');
+for (const name of [
+  'Model', 'ModelStore', 'NativeDocument', 'NativeSpan', 'NativeToken',
+  'PhraseMatcher', 'TokenMatcher', 'DependencyMatcher', 'EntityRuler',
+  'SpanRuler', 'loadModel', 'downloadModel', 'reportedNativeMemory',
+  'configureExecution', 'configureInputLimits', 'isSparsError',
+  'isOfficialModelName',
+]) {
+  assert.equal(typeof spars[name], 'function', `missing export: ${name}`);
+}
+const snapshot = JSON.stringify({
+  format_version: 1,
+  document: {
+    text: 'OpenHarmony',
+    tokens: [
+      { start: 0, end: 4, idx: 0, whitespace: false, norm: 'open' },
+      { start: 4, end: 11, idx: 4, whitespace: false, norm: 'harmony' },
+    ],
+  },
+});
+const doc = spars.NativeDocument.fromSnapshot(snapshot);
+assert.equal(doc.length, 2);
+assert.equal(doc.span(0, 2).text, 'OpenHarmony');
+NODE
+}
