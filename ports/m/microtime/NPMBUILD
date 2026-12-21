@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+pkgname="microtime"
+upstream="microtime"
+version="4.0.1"
+revision=1
+source="https://registry.npmjs.org/microtime/-/microtime-${version}.tgz"
+sha256="7fd853b03b373a007d55272bcbfb7eccbe566d0b39a65750a5b7d054a546ea5c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+prebuild_path="prebuilds/openharmony-arm64/microtime.node"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Upstream ships desktop prebuilds for node-gyp-build. On OpenHarmony,
+  # node-gyp-build resolves prebuilds/<process.platform>-<process.arch>, so
+  # there is no openharmony-arm64 binary. Build the N-API addon from the
+  # bundled source with the container's OpenHarmony toolchain and stage it in
+  # the loader's standard prebuild path.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$PWD/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+  test -s build/Release/microtime.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/microtime.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build output so loader checks and upstream tests exercise the
+  # packaged prebuilds layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path=$(PREBUILDS_ONLY=1 node -e "console.log(require('node-gyp-build').resolve('.'))")
+  case "$resolved_path" in
+    */"$prebuild_path") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  node --check index.js
+  node --check test.js
+
+  # Run upstream's smoke test and verify the packaged OpenHarmony addon loads
+  # through the normal entry point.
+  PREBUILDS_ONLY=1 node test.js
+  PREBUILDS_ONLY=1 node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const microtime = require('./');
+const addon = require(`./${process.argv[2]}`);
+assert.equal(microtime, addon, 'entry point did not load the packaged OpenHarmony addon');
+for (const name of ['now', 'nowDouble', 'nowStruct']) {
+  assert.equal(typeof microtime[name], 'function', `missing ${name}`);
+  assert.match(Function.prototype.toString.call(microtime[name]), /\[native code\]/);
+}
+const now = microtime.now();
+const nowDouble = microtime.nowDouble();
+const nowStruct = microtime.nowStruct();
+assert.ok(Number.isInteger(now) && now > 0);
+assert.ok(Number.isFinite(nowDouble));
+assert.ok(Array.isArray(nowStruct) && nowStruct.length === 2);
+const header = fs.readFileSync(process.argv[2]).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const prebuild = path.resolve(process.argv[2]).replaceAll('\\', '/');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(prebuild), `loader did not load ${prebuild}`);
+NODE
+
+  # Publish only runtime files, sources needed for source fallback builds, and
+  # all prebuilds (including the new OpenHarmony binary).
+  manifest_set_files package.json \
+    index.js test.js binding.gyp src prebuilds README.md LICENSE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -f "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -d node_modules
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Keep every upstream desktop prebuild available for non-OHOS consumers.
+  for prebuild in \
+    prebuilds/darwin-x64+arm64/microtime.node \
+    prebuilds/linux-arm/microtime.armv6.node \
+    prebuilds/linux-arm/microtime.armv7.node \
+    prebuilds/linux-arm64/microtime.armv8.node \
+    prebuilds/linux-x64/microtime.musl.node \
+    prebuilds/linux-x64/microtime.node \
+    prebuilds/win32-ia32/microtime.node \
+    prebuilds/win32-x64/microtime.node; do
+    test -s "$prebuild"
+  done
+
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  node --check index.js
+  node --check test.js
+
+  node - "${version}" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.main, './index');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is missing');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency is missing');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'), 'prebuilds must be published');
+assert.ok(pkg.files.includes('binding.gyp') && pkg.files.includes('src'), 'source fallback files must be published');
+
+const prebuild = process.argv[3];
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const microtime = require(`./${prebuild}`);
+for (const name of ['now', 'nowDouble', 'nowStruct']) {
+  assert.equal(typeof microtime[name], 'function');
+  assert.match(Function.prototype.toString.call(microtime[name]), /\[native code\]/);
+}
+assert.ok(Number.isInteger(microtime.now()) && microtime.now() > 0);
+assert.ok(Math.abs(microtime.nowDouble() * 1000000 - microtime.now()) < 1000000);
+const parts = microtime.nowStruct();
+assert.ok(Array.isArray(parts) && parts.length === 2);
+assert.ok(parts[1] >= 0 && parts[1] < 1000000);
+NODE
+}
