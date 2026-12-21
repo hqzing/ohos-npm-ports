@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+pkgname="muhammara-native-with-source"
+upstream="@muhammara/native-with-source"
+version="7.4.0"
+revision=1
+source="https://registry.npmjs.org/@muhammara/native-with-source/-/native-with-source-${version}.tgz"
+sha256="d8b0eb67ad0905db2a3808756780e78ed539b8ce4465119bb408e46013f9df49"
+dist_tag="latest"
+
+resource "upstream" \
+  "https://codeload.github.com/julianhille/MuhammaraJS/tar.gz/refs/tags/native-v${version}" \
+  "4d116fa3c398fbff5ac3f6f657c46e1cf90689b68a1180f2a9253b271195bd2d"
+resource "darwin_arm64" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-darwin-arm64-unknown.tar.gz" \
+  "6b2a1dffd422dc8bc3044636af13b44426a535e6ce3e038a9af109f58f9bafe9"
+resource "darwin_x64" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-darwin-x64-unknown.tar.gz" \
+  "47899806a382121436f543ef91f014778ce8e2efa1e40cf3069d04abda261b59"
+resource "linux_arm64_glibc" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-linux-arm64-glibc.tar.gz" \
+  "c30f10b23173f1d3c9067ba17ab1057411a20e6dca2aa927a7e3884c3b5eaeb2"
+resource "linux_arm64_musl" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-linux-arm64-musl.tar.gz" \
+  "6b6b6b868b77c6e9d1db14d994aabfe4f876dcaf31b20b2e61d66519648e0e15"
+resource "linux_riscv64_glibc" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-linux-riscv64-glibc.tar.gz" \
+  "1c0bdb8de86c071283c33306e7d8862f392f07abebf20fd9f3a650287286d32c"
+resource "linux_x64_glibc" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-linux-x64-glibc.tar.gz" \
+  "4ad9933e798b5a12a3f8131335ae09229e966c2505631ea10768a9ae7cf3b0ba"
+resource "linux_x64_musl" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-linux-x64-musl.tar.gz" \
+  "a72c4b06b27f2bdff14457474350f17e6b0393f972a801db6e0a02b98508c3c2"
+resource "win32_x64" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/native-v${version}/napi-v8-win32-x64-unknown.tar.gz" \
+  "edc47ef7d5d6f7c4053dd7558415c3bfec7e015519c807d69da16287d0c493be"
+
+packages=("build/${pkgname}-${version}")
+prebuild_resources=(
+  darwin_arm64
+  darwin_x64
+  linux_arm64_glibc
+  linux_arm64_musl
+  linux_riscv64_glibc
+  linux_x64_glibc
+  linux_x64_musl
+  win32_x64
+)
+
+prepare() {
+  rm -rf "$NPMBUILD_WORK_DIR/build-tree" \
+    "$NPMBUILD_WORK_DIR/upstream-${version}" \
+    "$NPMBUILD_WORK_DIR/prebuild-extract" \
+    "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_source "$NPMBUILD_WORK_DIR/build-tree/packages/native-with-source"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/build-tree/packages/native-with-source"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin resource_name platform_dir extract_dir
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-clean-source.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-source-build-defaults.patch"
+  grep -q 'OpenHarmony' index.js
+  grep -q 'prebuilds' index.js
+  grep -q 'prebuilds' scripts/remove-source.js
+  grep -q "'module_path%'" binding.gyp
+  node --check index.js
+  node --check scripts/remove-source.js
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+
+  # Node 26 headers require C++20 <source_location>; use llvm@22 to match the
+  # libc++ ABI Node itself was built with instead of the older ohos-sdk clang.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$(pwd)/node_modules/.bin:$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+
+  test -s build/Release/muhammara.node
+  test -s binding/napi-v8/muhammara.node
+  mkdir -p prebuilds/openharmony-arm64
+  install -m 0644 binding/napi-v8/muhammara.node prebuilds/openharmony-arm64/muhammara.node
+  "$llvm_bin/llvm-strip" --strip-all prebuilds/openharmony-arm64/muhammara.node
+  rm -rf build openssl-build
+
+  # The upstream npm tarball omits its monorepo test fixtures and native-core
+  # sibling. Recreate that layout under NPMBUILD_WORK_DIR and run the complete
+  # upstream suite against the packaged OpenHarmony prebuild.
+  cp -R "$upstream_dir/packages/native-core" "$NPMBUILD_WORK_DIR/build-tree/packages/native-core"
+  mkdir -p "$NPMBUILD_WORK_DIR/build-tree/packages/wasm"
+  cp -R "$upstream_dir/packages/wasm/lib" "$NPMBUILD_WORK_DIR/build-tree/packages/wasm/lib"
+  cp -R "$upstream_dir/test-matrices" "$NPMBUILD_WORK_DIR/build-tree/test-matrices"
+  ln -s "$source_dir/node_modules" "$NPMBUILD_WORK_DIR/build-tree/node_modules"
+  cp -R "$upstream_dir/packages/native-with-source/tests" tests
+  rm -rf tests/output
+  mkdir -p tests/output
+  touch tests/output/.keep
+  mkdir -p node_modules/@muhammara
+  ln -sfn ../.. node_modules/@muhammara/native-with-source
+  rm -rf node_modules/@muhammara/native-core
+  ln -sfn ../../../native-core node_modules/@muhammara/native-core
+  node --expose-gc "$source_dir/node_modules/mocha/bin/mocha.js" \
+    --require ./tests/hooks/sanitizer-gc.js \
+    -R dot --recursive ./tests --ignore ./tests/helpers/** --timeout 15000
+
+  # Bundle verified upstream desktop prebuilds so the published package works
+  # without install-time downloads on every supported platform.
+  for resource_name in "${prebuild_resources[@]}"; do
+    platform_dir="${resource_name//_/-}"
+    extract_dir="$NPMBUILD_WORK_DIR/prebuild-extract/$resource_name"
+    extract_resource "$resource_name" "$extract_dir"
+    test -s "$extract_dir/muhammara.node"
+    mkdir -p "prebuilds/$platform_dir"
+    install -m 0644 "$extract_dir/muhammara.node" "prebuilds/$platform_dir/muhammara.node"
+  done
+  rm -rf "$NPMBUILD_WORK_DIR/prebuild-extract"
+
+  rm -rf tests docs benchmarks fuzz tests-jest build binding binding.gyp \
+    openssl-build node_modules package-lock.json .prettierignore
+
+  manifest_remove_script package.json install package
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp
+  manifest_set_files package.json src scripts/build-openssl.sh \
+    scripts/build-openssl-win.js scripts/remove-source.js openssl.gyp index.js \
+    index.d.ts README.md THIRD_PARTY_NOTICES.md LICENSE prebuilds
+  node - <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+delete pkg.binary;
+delete pkg.bundleDependencies;
+delete pkg.publishConfig;
+pkg.gypfile = false;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  rm -rf "$package_dir"
+  mv "$source_dir" "$package_dir"
+  rm -rf "$NPMBUILD_WORK_DIR/build-tree" "$upstream_dir"
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local resource_name platform_dir
+
+  cd "$package_dir"
+  test ! -e build
+  test ! -e binding
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e tests
+  test ! -e openssl-build
+
+  node --check index.js
+  node --check scripts/remove-source.js
+  grep -q 'OpenHarmony' index.js
+  grep -q 'prebuilds' index.js
+  grep -q 'prebuilds' scripts/remove-source.js
+
+  test -s prebuilds/openharmony-arm64/muhammara.node
+  for resource_name in "${prebuild_resources[@]}"; do
+    platform_dir="${resource_name//_/-}"
+    test -s "prebuilds/${platform_dir}/muhammara.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+function header(file, length) {
+  const buffer = Buffer.alloc(length);
+  const fd = fs.openSync(file, "r");
+  try {
+    fs.readSync(fd, buffer, 0, buffer.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return buffer;
+}
+function elf(file, machine) {
+  const bytes = header(file, 20);
+  assert.equal(bytes.subarray(0, 4).toString("hex"), "7f454c46", `${file} is not ELF`);
+  assert.equal(bytes[4], 2, `${file} is not 64-bit ELF`);
+  assert.equal(bytes[5], 1, `${file} is not little-endian ELF`);
+  assert.equal(bytes.readUInt16LE(18), machine, `${file} has the wrong machine`);
+}
+elf("prebuilds/openharmony-arm64/muhammara.node", 183);
+elf("prebuilds/linux-arm64-glibc/muhammara.node", 183);
+elf("prebuilds/linux-arm64-musl/muhammara.node", 183);
+elf("prebuilds/linux-riscv64-glibc/muhammara.node", 243);
+elf("prebuilds/linux-x64-glibc/muhammara.node", 62);
+elf("prebuilds/linux-x64-musl/muhammara.node", 62);
+for (const platform of ["darwin-arm64", "darwin-x64"]) {
+  const bytes = header(`prebuilds/${platform}/muhammara.node`, 4);
+  assert.equal(bytes.readUInt32BE(0), 0xcffaedfe, `${platform} prebuild is not a thin 64-bit Mach-O`);
+}
+assert.equal(header("prebuilds/win32-x64/muhammara.node", 2).toString("latin1"), "MZ");
+NODE
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const pkg = require("./package.json");
+assert.equal(pkg.main, "./index.js");
+assert.equal(pkg.gypfile, false);
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes("prebuilds"), "prebuilds must be published");
+assert.ok(pkg.files.includes("src"), "native sources must be published");
+assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not trigger implicit node-gyp rebuilds");
+assert.ok(pkg.files.includes("scripts/remove-source.js"), "clean-source script must be published");
+assert.ok(!pkg.scripts || !pkg.scripts.install, "install script must be removed");
+assert.ok(!pkg.scripts || !pkg.scripts.package, "node-pre-gyp package script must be removed");
+assert.ok(!pkg.dependencies || !pkg.dependencies["@mapbox/node-pre-gyp"], "node-pre-gyp dependency must be removed");
+assert.ok(pkg.dependencies && pkg.dependencies["@muhammara/native-core"], "native-core dependency must remain");
+assert.ok(!("binary" in pkg), "node-pre-gyp binary metadata must be removed");
+assert.ok(!("bundleDependencies" in pkg), "bundleDependencies must be removed");
+assert.ok(!("publishConfig" in pkg), "publishConfig must be removed");
+assert.equal(pkg.bin["muhammara-clean-source"], "scripts/remove-source.js");
+
+const addon = require("./prebuilds/openharmony-arm64/muhammara.node");
+assert.equal(typeof addon.PDFWriter, "function");
+assert.equal(typeof addon.PDFReader, "function");
+assert.equal(typeof addon.createWriter, "function");
+assert.equal(typeof addon.createReader, "function");
+assert.equal(typeof addon.createWriterToModify, "function");
+assert.equal(typeof addon.recrypt, "function");
+assert.equal(addon.ePDFVersion16, 16);
+NODE
+}

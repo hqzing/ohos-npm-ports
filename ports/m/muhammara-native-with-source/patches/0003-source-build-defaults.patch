@@ -1,0 +1,7 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -4,1 +4,3 @@
+-        'napi_build_version%': 8
++        'napi_build_version%': 8,
++        'module_name%': 'muhammara',
++        'module_path%': './binding/napi-v8'

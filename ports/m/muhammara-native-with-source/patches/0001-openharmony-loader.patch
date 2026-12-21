@@ -1,0 +1,65 @@
+--- a/index.js
++++ b/index.js
+@@ -3,3 +3,60 @@
++var fs = require("fs");
+ var path = require("path");
+-var pregyp = require("@mapbox/node-pre-gyp");
+-var bindingPath = pregyp.find(path.join(__dirname, "package.json"));
++
++// Resolve the native addon from the bundled prebuilds directory. OpenHarmony
++// uses the binding compiled from source by this port; desktop platforms use
++// verified upstream prebuilds. A local node-gyp build under binding/napi-v8
++// remains usable for source builds.
++function prebuildDirectories() {
++  var directories = [];
++  var platform = process.platform;
++  var arch = process.arch;
++  if (platform === "linux") {
++    var report = process.report && process.report.getReport();
++    var libc =
++      report && report.header && report.header.glibcVersionRuntime
++        ? "glibc"
++        : "musl";
++    directories.push(
++      path.join(__dirname, "prebuilds", platform + "-" + arch + "-" + libc),
++    );
++  } else {
++    directories.push(
++      path.join(__dirname, "prebuilds", platform + "-" + arch),
++    );
++  }
++  directories.push(path.join(__dirname, "prebuilds", platform + "-" + arch));
++  return directories;
++}
++
++var bindingPath = null;
++var candidateDirectories = prebuildDirectories();
++for (var i = 0; i < candidateDirectories.length; ++i) {
++  var candidate = path.join(candidateDirectories[i], "muhammara.node");
++  if (fs.existsSync(candidate)) {
++    bindingPath = candidate;
++    break;
++  }
++}
++if (!bindingPath) {
++  var localBinding = path.join(
++    __dirname,
++    "binding",
++    "napi-v8",
++    "muhammara.node",
++  );
++  if (fs.existsSync(localBinding)) {
++    bindingPath = localBinding;
++  }
++}
++if (!bindingPath) {
++  throw new Error(
++    "No muhammara native binding is available for " +
++      process.platform +
++      "-" +
++      process.arch +
++      " (Node ABI " +
++      process.versions.modules +
++      ")",
++  );
++}

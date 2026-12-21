@@ -1,0 +1,11 @@
+--- a/scripts/remove-source.js
++++ b/scripts/remove-source.js
+@@ -14,2 +14,8 @@
+   path.join(packageRoot, "build", "Release", "muhammara.node"),
++  path.join(
++    packageRoot,
++    "prebuilds",
++    "openharmony-arm64",
++    "muhammara.node",
++  ),
+ ];
