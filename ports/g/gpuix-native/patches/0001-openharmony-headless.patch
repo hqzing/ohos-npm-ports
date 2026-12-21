@@ -1,0 +1,82 @@
+--- a/packages/native/Cargo.toml
++++ b/packages/native/Cargo.toml
+@@ -47,8 +47,8 @@
+ [target.'cfg(not(target_family = "wasm"))'.dependencies]
+ syntect = { version = "5.3", default-features = false, features = ["regex-onig"] }
+ two-face = { version = "0.5.2", default-features = false, features = ["syntect-onig"] }
+-gpui = { path = "../../zed/crates/gpui", default-features = false, features = ["font-kit", "profiler", "wayland", "x11"] }
+-gpui_platform = { path = "../../zed/crates/gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"] }
++gpui = { path = "../../zed/crates/gpui", default-features = false, features = ["profiler", "wayland"] }
++gpui_platform = { path = "../../zed/crates/gpui_platform", default-features = false }
+ # Same client GPUI's image examples and Zed use. `img(SharedUri)` fetches
+ # through `App::http_client`; without this, GPUI's NullHttpClient fails every URL.
+ # The updater uses this too. Do not add crates.io `reqwest`: that is a second
+@@ -90,7 +90,7 @@
+ gpui_macos = { path = "../../zed/crates/gpui_macos", default-features = false, features = ["font-kit"] }
+
+ # Renders into the current terminal with the kitty graphics protocol (`terminal: true`).
+-[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "freebsd"))'.dependencies]
++[target.'cfg(all(any(target_os = "macos", target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
+ gpui_terminal = { path = "../gpui-terminal" }
+
+ # Same crate GPUI uses. A .node cannot ship an exe manifest, so Windows DPI
+--- a/packages/native/src/renderer.rs
++++ b/packages/native/src/renderer.rs
+@@ -152,11 +152,14 @@
+ }
+
+ /// `WindowOptions.terminal`, else `GPUIX_TERMINAL=1`.
+-#[cfg(any(
+-    target_os = "macos",
+-    target_os = "windows",
+-    target_os = "linux",
+-    target_os = "freebsd"
++#[cfg(all(
++    any(
++        target_os = "macos",
++        target_os = "windows",
++        target_os = "linux",
++        target_os = "freebsd"
++    ),
++    not(target_env = "ohos")
+ ))]
+ fn terminal_requested(options: &WindowOptions) -> bool {
+     options
+@@ -164,6 +167,13 @@
+         .unwrap_or_else(|| std::env::var("GPUIX_TERMINAL").is_ok_and(|value| value == "1"))
+ }
+
++/// OpenHarmony has no terminal backend in this crate; always render the
++/// retained tree through GPUI's headless OpenHarmony window.
++#[cfg(target_env = "ohos")]
++fn terminal_requested(_options: &WindowOptions) -> bool {
++    false
++}
++
+ thread_local! {
+     #[cfg(target_os = "macos")]
+     static EMBEDDED_PLATFORM: RefCell<Option<EmbeddedPlatform>> = const { RefCell::new(None) };
+@@ -1396,7 +1406,10 @@
+                 #[cfg(target_os = "windows")]
+                 Self::enable_per_monitor_dpi();
+                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+-                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++                    #[cfg(all(
++                        any(target_os = "linux", target_os = "freebsd"),
++                        not(target_env = "ohos")
++                    ))]
+                     let application = if terminal {
+                         match gpui_terminal::application() {
+                             Ok(application) => application,
+@@ -1408,6 +1421,11 @@
+                     } else {
+                         gpui_platform::application()
+                     };
++                    #[cfg(all(
++                        any(target_os = "linux", target_os = "freebsd"),
++                        target_env = "ohos"
++                    ))]
++                    let application = gpui_platform::headless();
+                     #[cfg(target_os = "windows")]
+                     let application = gpui_platform::application();
+                     // Default is already LastWindowClosed on Windows/Linux.
