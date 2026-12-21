@@ -1,0 +1,63 @@
+--- a/dist/internal/SteamLibraryLoader.js
++++ b/dist/internal/SteamLibraryLoader.js
+@@ -188,6 +188,10 @@
+                 // Android ARM64 support (for Electron-based Android apps or similar)
+                 platformLibPath = path.join(basePath, customSdkPath ? 'redistributable_bin/androidarm64/libsteam_api.so' : 'steamworks_sdk/redistributable_bin/androidarm64/libsteam_api.so');
+             }
++            else if (platform === 'openharmony') {
++                // OpenHarmony ARM64 support
++                platformLibPath = path.join(basePath, customSdkPath ? 'redistributable_bin/openharmonyarm64/libsteam_api.so' : 'steamworks_sdk/redistributable_bin/openharmonyarm64/libsteam_api.so');
++            }
+             else {
+                 throw new Error(`Unsupported platform: ${platform}`);
+             }
+@@ -220,7 +224,8 @@
+             `            ├── linux64/libsteam_api.so (Linux x64)\n` +
+             `            ├── linux32/libsteam_api.so (Linux x86)\n` +
+             `            ├── linuxarm64/libsteam_api.so (Linux ARM64)\n` +
+-            `            └── androidarm64/libsteam_api.so (Android ARM64)\n\n` +
++            `            ├── androidarm64/libsteam_api.so (Android ARM64)\n` +
++            `            └── openharmonyarm64/libsteam_api.so (OpenHarmony ARM64)\n\n` +
+             `   Note: Due to Valve's licensing terms, the Steamworks SDK redistributables\n` +
+             `   cannot be bundled with this package and must be downloaded separately.\n\n` +
+             `   Quick verification: Run 'npm run verify-sdk' to check your setup\n\n` +
+--- a/verify-sdk-setup.js
++++ b/verify-sdk-setup.js
+@@ -44,7 +44,8 @@
+     console.log('      ├── win64/steam_api64.dll');
+     console.log('      ├── steam_api.dll');
+     console.log('      ├── osx/libsteam_api.dylib');
+-    console.log('      └── linux64/libsteam_api.so');
++    console.log('      ├── linux64/libsteam_api.so');
++    console.log('      └── openharmonyarm64/libsteam_api.so');
+     console.log('');
+     console.log('📖 Setup Instructions:');
+     console.log('1. Download Steamworks SDK from: https://partner.steamgames.com/');
+@@ -67,7 +68,8 @@
+     { path: 'win64/steam_api64.dll', platform: 'Windows 64-bit' },
+     { path: 'steam_api.dll', platform: 'Windows 32-bit' },
+     { path: 'osx/libsteam_api.dylib', platform: 'macOS' },
+-    { path: 'linux64/libsteam_api.so', platform: 'Linux 64-bit' }
++    { path: 'linux64/libsteam_api.so', platform: 'Linux 64-bit' },
++    { path: 'openharmonyarm64/libsteam_api.so', platform: 'OpenHarmony ARM64' }
+   ];
+
+   let allFilesPresent = true;
+@@ -94,6 +96,8 @@
+       currentPlatformFileExists = true;
+     } else if (currentPlatform === 'linux' && file.path === 'linux64/libsteam_api.so' && exists) {
+       currentPlatformFileExists = true;
++    } else if (currentPlatform === 'openharmony' && currentArch === 'arm64' && file.path === 'openharmonyarm64/libsteam_api.so' && exists) {
++      currentPlatformFileExists = true;
+     }
+   });
+
+@@ -167,6 +171,8 @@
+     return 'macOS';
+   } else if (platform === 'linux') {
+     return 'Linux 64-bit';
++  } else if (platform === 'openharmony') {
++    return 'OpenHarmony ARM64';
+   } else {
+     return `${platform} (${arch})`;
+   }

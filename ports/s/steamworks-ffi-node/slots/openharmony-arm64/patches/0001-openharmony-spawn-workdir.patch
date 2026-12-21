@@ -1,0 +1,11 @@
+--- a/lib/native/base/base.cc
++++ b/lib/native/base/base.cc
+@@ -5610,7 +5610,7 @@
+         const char *args[] = { "sh", "-c", cmd_line, nullptr };
+         const char **argv = args;
+
+-#if defined(__OpenBSD__) || (defined(__BIONIC__) && __ANDROID_API__ < 34)
++#if defined(__OpenBSD__) || defined(__OHOS__) || (defined(__BIONIC__) && __ANDROID_API__ < 34)
+         const char *chdir[] = { "sh", "-c", "CDPATH= cd -- \"$1\" && exec /bin/sh -c \"$2\"", "sh", info.work_dir, cmd_line, nullptr };
+         argv = info.work_dir ? chdir : argv;
+ #else
