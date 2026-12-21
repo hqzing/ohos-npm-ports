@@ -1,0 +1,69 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -4,2 +4,4 @@
+       'ENABLE_GLIBC_WORKAROUND%':'false', # can be overriden by a command line variable because of the % sign
++      'mapnik_root%': '<!(printenv MAPNIK_ROOT)',
++      'brew_prefix%': '<!(brew --prefix)',
+   },
+@@ -70,6 +72,10 @@
+         "./deps/wagyu/include/",
+-        "./deps/mapnik-vector-tile/src"
++        "./deps/mapnik-vector-tile/src",
++        "<(mapnik_root)/include",
++        "<(mapnik_root)/include/mapnik",
++        "<(mapnik_root)/include/mapnik/agg",
++        "<(brew_prefix)/include"
+       ],
+       'defines': [
+-          'MAPNIK_GIT_REVISION="<!@(mapnik-config --git-describe)"',
++          'MAPNIK_GIT_REVISION="<!@(printenv MAPNIK_GIT_DESCRIBE)"',
+           'MAPNIK_VECTOR_TILE_LIBRARY=1',
+@@ -88,12 +94,11 @@
+             'include_dirs':[
+-              '<!@(mapnik-config --includes)',
+-              '<!@(mapnik-config --dep-includes)'
++              '<!@(pkg-config --cflags libmapnik)',
++              '<(mapnik_root)/include'
+             ],
+-            'defines': ['NOMINMAX','<!@(mapnik-config --defines)'],
++            'defines': ['NOMINMAX'],
+             'defines!': ["_HAS_EXCEPTIONS=0"],
+             'libraries': [
+-              '<!@(mapnik-config --libs)',
++              '<!@(pkg-config --libs libmapnik)',
+               'mapnik-wkt.lib',
+               'mapnik-json.lib',
+-              '<!@(mapnik-config --dep-libs)',
+             ],
+@@ -103,3 +108,3 @@
+                 'AdditionalLibraryDirectories': [
+-                  '<!@(mapnik-config --ldflags)'
++                  '<(mapnik_root)/lib'
+                 ],
+@@ -111,12 +116,11 @@
+             'cflags_cc' : [
+-              '<!@(mapnik-config --cflags)',
++              '<!@(pkg-config --cflags libmapnik)',
+             ],
+             'libraries':[
+-              '<!@(mapnik-config --libs)',
+-              '-lmapnik-wkt',
+-              '-lmapnik-json',
+-              '<!@(mapnik-config --ldflags)',
+-              '<!@(mapnik-config --dep-libs)'
++              '<(mapnik_root)/lib/libmapnikwkt.a',
++              '<(mapnik_root)/lib/libmapnikjson.a',
++              '<!@(pkg-config --libs libmapnik)',
+             ],
+             'ldflags': [
++              '-L<(mapnik_root)/lib',
+               '-Wl,-z,now',
+@@ -127,6 +131,6 @@
+               'OTHER_CPLUSPLUSFLAGS':[
+-                '<!@(mapnik-config --cflags)',
++                '<!@(pkg-config --cflags libmapnik)',
+               ],
+               'OTHER_CFLAGS':[
+-                '<!@(mapnik-config --cflags)'
++                '<!@(pkg-config --cflags libmapnik)'
+               ],

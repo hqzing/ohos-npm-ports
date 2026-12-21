@@ -1,0 +1,10 @@
+--- a/plugins/input/tiles/CMakeLists.txt
++++ b/plugins/input/tiles/CMakeLists.txt
+@@ -2,2 +2,3 @@
+ mapnik_find_package(Boost ${BOOST_MIN_VERSION} REQUIRED COMPONENTS url)
++mapnik_find_package(Boost ${BOOST_MIN_VERSION} REQUIRED COMPONENTS charconv)
+ mapnik_find_package(Boost ${BOOST_MIN_VERSION} REQUIRED COMPONENTS context)
+@@ -35,2 +36,3 @@
+     Boost::context
++    Boost::charconv
+ )

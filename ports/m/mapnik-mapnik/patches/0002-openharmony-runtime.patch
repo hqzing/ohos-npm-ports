@@ -1,0 +1,19 @@
+--- a/scripts/preinstall.sh
++++ b/scripts/preinstall.sh
+@@ -7,2 +7,6 @@
+ ARCH=$(node -e "console.log(process.arch)")
++
++if [[ "$PLATFORM" == "openharmony" ]]; then
++    exit 0
++fi
+ MAPNIK_VERSION=$(node -e "console.log(require('./package.json').optionalDependencies['@mapnik/core-${PLATFORM}-${ARCH}'])")
+--- a/index.js
++++ b/index.js
+@@ -52,2 +52,3 @@
+     if (process.platform === 'linux' ||
++       process.platform === 'openharmony' ||
+        (process.platform === 'sunos') ||
+@@ -56,2 +57,3 @@
+         dirs.push('/usr/local/share/fonts/');
++        if (process.platform === 'openharmony') dirs.push('/system/fonts');
+         if (process.env.hasOwnProperty('HOME')) dirs.push(path.join(process.env.HOME, '.fonts'));

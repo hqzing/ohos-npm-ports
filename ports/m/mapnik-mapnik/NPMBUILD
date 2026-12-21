@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+pkgname="mapnik-mapnik"
+upstream="@mapnik/mapnik"
+version="4.9.0"
+revision=1
+source="https://registry.npmjs.org/@mapnik/mapnik/-/mapnik-${version}.tgz"
+sha256="496c00b9924a5606673acd14a4e94244e5ac30fee4821814e491e7b1582cbeaa"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+# node-mapnik 4.9.0 targets Mapnik core v4.4.0; the core version tracks the
+# optionalDependencies field so automated bumps keep the source and addon paired.
+mapnik_core_version="4.4.0"
+bump_mapnik_core_version="optionalDependencies.@mapnik/core-linux-arm64"
+mapnik_soname="libmapnik.so.${mapnik_core_version%.*}"
+
+resource "mapnik_core" \
+  "https://codeload.github.com/mapnik/mapnik/tar.gz/refs/tags/v${mapnik_core_version}" \
+  "28883f07cb234aef59af81a0257185ee6b283a889dffc9e81f4f5d6fda788d50"
+resource "mapnik_variant" \
+  "https://codeload.github.com/mapbox/variant/tar.gz/a2a4858345423a760eca300ec42acad1ad123aa3" \
+  "9e8881831e8476140fee579f30c7a5ff5eea4aa19b3427b67ceeab009a063548"
+resource "mapnik_geometry" \
+  "https://codeload.github.com/mapbox/geometry.hpp/tar.gz/c83a2ab18a225254f128b6f5115aa39d04f2de21" \
+  "6fa21c15012ed1c8b5f9e96944221ebaecfefe35c7c9c03db78a6ec2aac5f20b"
+resource "mapnik_protozero" \
+  "https://codeload.github.com/mapbox/protozero/tar.gz/89a55ad2962cca3adbe8383a4b6d9a8411352ef2" \
+  "e2b73677a09b57bcb17906a56d4c9ca119a45f66a3195fa1d6f101a8888ac2c7"
+resource "mapnik_polylabel" \
+  "https://codeload.github.com/mapnik/polylabel/tar.gz/1edc1679eb84f9770e41cbf9c9b56736081af510" \
+  "7bede6f08438ebbd603f9767343a455920fa97bd43fc8fd2038650eb18721e3c"
+resource "mapnik_vector_tile" \
+  "https://codeload.github.com/mapnik/mapnik-vector-tile/tar.gz/5a0cfbb6b909ae945f4a9e40777772a2b1c8fe9b" \
+  "4b858c7d9cdc711832ddace213c32c773795e23ac9177e8e25e35a23fbec709f"
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local mapnik_source_dir="$NPMBUILD_WORK_DIR/mapnik-${mapnik_core_version}"
+
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja patchelf llvm@22 lld@22 \
+    boost icu4c@79 proj geos cairo freetype libpng jpeg-turbo libtiff webp libavif \
+    sqlite libxml2 harfbuzz openssl@4
+
+  extract_source "$package_dir"
+  extract_resource "mapnik_core" "$mapnik_source_dir"
+  extract_resource "mapnik_variant" "$mapnik_source_dir/deps/mapbox/variant"
+  extract_resource "mapnik_geometry" "$mapnik_source_dir/deps/mapbox/geometry"
+  extract_resource "mapnik_protozero" "$mapnik_source_dir/deps/mapbox/protozero"
+  extract_resource "mapnik_polylabel" "$mapnik_source_dir/deps/mapbox/polylabel"
+  extract_resource "mapnik_vector_tile" "$mapnik_source_dir/deps/mapbox/mapnik-vector-tile"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin cmake_prefix_path package_dir mapnik_source_dir
+  local core_build_dir core_install_dir openharmony_dir jobs file formula
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  export PATH="$brew_prefix/bin:$llvm_bin:$lld_bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  jobs="${JOBS:-$(nproc)}"
+
+  package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  mapnik_source_dir="$NPMBUILD_WORK_DIR/mapnik-${mapnik_core_version}"
+  core_build_dir="$NPMBUILD_WORK_DIR/mapnik-core-build"
+  core_install_dir="$NPMBUILD_WORK_DIR/mapnik-core-install"
+  openharmony_dir="$package_dir/prebuilds/openharmony-arm64"
+
+  cmake_prefix_path="$brew_prefix"
+  for formula in boost icu4c@79 proj geos cairo freetype libpng jpeg-turbo libtiff webp libavif sqlite libxml2 harfbuzz openssl@4; do
+    cmake_prefix_path="$cmake_prefix_path;$(brew --prefix "$formula")"
+  done
+
+  # Build Mapnik core from source for OpenHarmony with the container toolchain.
+  # GDAL/OGR and PostgreSQL plugins are not available as Harmonybrew formulas,
+  # so the port ships the core rendering, projection and local input plugins.
+  cd "$mapnik_source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-mapnik-tiles-boost-charconv.patch"
+  grep -q 'Boost::charconv' plugins/input/tiles/CMakeLists.txt
+
+  rm -rf "$core_build_dir" "$core_install_dir"
+  cmake -S "$mapnik_source_dir" -B "$core_build_dir" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$core_install_dir" \
+    -DCMAKE_PREFIX_PATH="$cmake_prefix_path" \
+    -DCMAKE_C_COMPILER="$CC" \
+    -DCMAKE_CXX_COMPILER="$CXX" \
+    -DCMAKE_CXX_STDLIB_MODULES_JSON="$brew_prefix/opt/llvm@22/lib/libc++.modules.json" \
+    -DCMAKE_CXX_FLAGS="-fno-emulated-tls" \
+    -DCMAKE_C_FLAGS="-fno-emulated-tls" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_INSTALL_BINDIR=bin \
+    -DCMAKE_INSTALL_INCLUDEDIR=include \
+    -DMAPNIK_LIB_DIR=lib \
+    -DMAPNIK_ARCHIVE_DIR=lib \
+    -DMAPNIK_PKGCONF_DIR=lib/pkgconfig \
+    -DMAPNIK_CMAKE_DIR=lib/cmake/mapnik \
+    -DPLUGINS_INSTALL_DIR=lib/mapnik/input \
+    -DFONTS_INSTALL_DIR=lib/mapnik/fonts \
+    -DBUILD_TESTING=OFF \
+    -DBUILD_DEMO_VIEWER=OFF \
+    -DBUILD_DEMO_CPP=OFF \
+    -DBUILD_BENCHMARK=OFF \
+    -DBUILD_UTILITY_GEOMETRY_TO_WKB=OFF \
+    -DBUILD_UTILITY_MAPNIK_RENDER=OFF \
+    -DBUILD_UTILITY_PGSQL2SQLITE=OFF \
+    -DBUILD_UTILITY_SVG2PNG=OFF \
+    -DBUILD_UTILITY_MAPNIK_INDEX=ON \
+    -DBUILD_UTILITY_SHAPEINDEX=ON \
+    -DUSE_PLUGIN_INPUT_GDAL=OFF \
+    -DUSE_PLUGIN_INPUT_OGR=OFF \
+    -DUSE_PLUGIN_INPUT_GDAL_OGR=OFF \
+    -DUSE_PLUGIN_INPUT_POSTGIS=OFF \
+    -DUSE_PLUGIN_INPUT_PGRASTER=OFF \
+    -DUSE_PLUGIN_INPUT_POSTGIS_PGRASTER=OFF \
+    -DUSE_AVIF=ON \
+    -DUSE_CAIRO=ON \
+    -DUSE_LIBXML2=ON \
+    -DUSE_PROJ=ON
+  cmake --build "$core_build_dir" --parallel "$jobs"
+  cmake --install "$core_build_dir" --prefix "$core_install_dir"
+
+  test -s "$core_install_dir/lib/$mapnik_soname"
+  test -s "$core_install_dir/lib/mapnik/input/tiles.input"
+  test -s "$core_install_dir/bin/mapnik-index"
+  test -s "$core_install_dir/bin/shapeindex"
+
+  # Build node-mapnik against the OpenHarmony core and ship the addon with its
+  # complete runtime closure in prebuilds/openharmony-arm64.
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-runtime.patch"
+  grep -q 'mapnik_root%' binding.gyp
+  grep -q 'pkg-config --cflags libmapnik' binding.gyp
+  grep -q 'PLATFORM" == "openharmony"' scripts/preinstall.sh
+  grep -q "process.platform === 'openharmony'" index.js
+  node --check index.js
+  bash -n scripts/preinstall.sh
+
+  # Upstream only ships desktop core packages and prebuilds for Linux and
+  # macOS, and this port adds OpenHarmony. Declare that platform matrix so npm
+  # does not run the POSIX shell install hooks on unsupported hosts such as
+  # Windows.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.os = ['darwin', 'linux', 'openharmony'];
+pkg.cpu = ['arm64', 'x64'];
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+assert.deepEqual(pkg.os, ['darwin', 'linux', 'openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64', 'x64']);
+NODE
+
+  export MAPNIK_ROOT="$core_install_dir"
+  export MAPNIK_GIT_DESCRIBE="v${mapnik_core_version}"
+  export PKG_CONFIG_PATH="$core_install_dir/lib/pkgconfig:$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  ./node_modules/.bin/node-gyp rebuild --nodedir="$brew_prefix" --jobs="$jobs"
+  test -s build/Release/mapnik.node
+
+  rm -rf "$openharmony_dir"
+  mkdir -p "$openharmony_dir/lib/mapnik/input" "$openharmony_dir/bin"
+  install -m 0755 build/Release/mapnik.node "$openharmony_dir/@mapnik+mapnik.node"
+  cp -L "$core_install_dir/lib/$mapnik_soname" "$openharmony_dir/lib/$mapnik_soname"
+  cp "$core_install_dir/lib/mapnik/input/"*.input "$openharmony_dir/lib/mapnik/input/"
+  install -m 0755 "$core_install_dir/bin/mapnik-index" "$core_install_dir/bin/shapeindex" "$openharmony_dir/bin/"
+
+  cat >"$openharmony_dir/mapnik_settings.js" <<'EOF'
+'use strict';
+
+const path = require('path');
+
+module.exports.paths = {
+  fonts: path.join(__dirname, '../../lib/mapnik/fonts'),
+  input_plugins: path.join(__dirname, 'lib/mapnik/input'),
+  mapnik_index: path.join(__dirname, 'bin/mapnik-index'),
+  shape_index: path.join(__dirname, 'bin/shapeindex')
+};
+module.exports.env = {
+  ICU_DATA: path.join(__dirname, '../../share/icu'),
+  GDAL_DATA: path.join(__dirname, '../../share/gdal'),
+  PROJ_LIB: path.join(__dirname, '../../share/proj')
+};
+EOF
+  chmod 0644 "$openharmony_dir/mapnik_settings.js"
+
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" "$brew_prefix" "$openharmony_dir/lib" \
+    "$openharmony_dir/@mapnik+mapnik.node" "$openharmony_dir/lib/$mapnik_soname" \
+    "$openharmony_dir/lib/mapnik/input/"*.input \
+    "$openharmony_dir/bin/mapnik-index" "$openharmony_dir/bin/shapeindex"
+
+  patchelf --set-rpath '$ORIGIN/lib' "$openharmony_dir/@mapnik+mapnik.node"
+  for file in "$openharmony_dir/lib/"*.so*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+  done
+  for file in "$openharmony_dir/lib/mapnik/input/"*.input; do
+    patchelf --set-rpath '$ORIGIN/../..' "$file"
+  done
+  for file in "$openharmony_dir/bin/"*; do
+    patchelf --set-rpath '$ORIGIN/../lib' "$file"
+  done
+  for file in "$openharmony_dir/@mapnik+mapnik.node" "$openharmony_dir/lib/"*.so* \
+    "$openharmony_dir/lib/mapnik/input/"*.input "$openharmony_dir/bin/"*; do
+    llvm-strip --strip-all "$file"
+    case "$file" in
+      */bin/*|*.node) chmod 0755 "$file" ;;
+      *) chmod 0644 "$file" ;;
+    esac
+  done
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$openharmony_dir" "$mapnik_soname"
+
+  # Remove compilation state so the package loads only through the shipped prebuild.
+  rm -rf build
+  test ! -e build
+  MAPNIK_CORE_VERSION="$mapnik_core_version" node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const mapnik = require('./');
+assert.equal(mapnik.versions.mapnik, process.env.MAPNIK_CORE_VERSION);
+assert.equal(mapnik.supports.grid, true);
+assert.equal(mapnik.supports.svg, true);
+assert.equal(mapnik.supports.cairo, true);
+assert.equal(mapnik.supports.png, true);
+assert.equal(mapnik.supports.jpeg, true);
+assert.equal(mapnik.supports.tiff, true);
+assert.equal(mapnik.supports.webp, true);
+assert.equal(mapnik.module_path, path.join(process.cwd(), 'prebuilds', 'openharmony-arm64'));
+mapnik.register_default_fonts();
+mapnik.register_default_input_plugins();
+assert.ok(mapnik.fonts().includes('DejaVu Sans Book'));
+for (const name of ['csv', 'geobuf', 'geojson', 'raster', 'shape', 'sqlite', 'tiles', 'topojson']) {
+  assert.ok(mapnik.datasources().includes(name), `missing datasource plugin: ${name}`);
+}
+const geojson = {
+  type: 'FeatureCollection',
+  features: [{
+    type: 'Feature',
+    properties: { name: 'square' },
+    geometry: { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] },
+  }],
+};
+const datasource = new mapnik.Datasource({ type: 'geojson', inline: JSON.stringify(geojson) });
+const map = new mapnik.Map(32, 32, '+proj=longlat +datum=WGS84 +no_defs');
+map.fromStringSync('<Map background-color="#ffffff"><Style name="poly"><Rule><PolygonSymbolizer fill="#ff0000"/></Rule></Style></Map>', { strict: true });
+const layer = new mapnik.Layer('polygons', map.srs);
+layer.styles = ['poly'];
+layer.datasource = datasource;
+map.add_layer(layer);
+map.zoomAll();
+const png = map.renderSync();
+assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+const image = mapnik.Image.fromBytesSync(png);
+const pixel = image.getPixel(16, 16, { get_color: true });
+assert.equal(pixel.r, 255);
+assert.equal(pixel.g, 0);
+assert.equal(pixel.b, 0);
+const transform = new mapnik.ProjTransform(new mapnik.Projection('epsg:4326'), new mapnik.Projection('epsg:3857'));
+const projected = transform.forward([0, 0]);
+assert.ok(Math.abs(projected[0]) < 1e-6 && Math.abs(projected[1]) < 1e-6);
+const tile = new mapnik.VectorTile(0, 0, 0);
+tile.addGeoJSON(JSON.stringify(geojson), 'features');
+assert.ok(tile.getData().length > 0);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -d node_modules
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local openharmony_dir="$package_dir/prebuilds/openharmony-arm64"
+  local platform
+
+  cd "$package_dir"
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+
+  for file in index.js bin/mapnik-index.js bin/mapnik-inspect.js bin/mapnik-render.js bin/mapnik-shapeindex.js; do
+    node --check "$file"
+  done
+  node --check "$openharmony_dir/mapnik_settings.js"
+  bash -n scripts/preinstall.sh
+  grep -q 'mapnik_root%' binding.gyp
+  grep -q 'pkg-config --cflags libmapnik' binding.gyp
+  grep -q 'PLATFORM" == "openharmony"' scripts/preinstall.sh
+  grep -q "process.platform === 'openharmony'" index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.deepEqual(pkg.os, ['darwin', 'linux', 'openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64', 'x64']);
+for (const name of ['preinstall', 'postinstall']) {
+  assert.ok(pkg.scripts?.[name], `missing lifecycle script: ${name}`);
+}
+NODE
+
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/@mapnik+mapnik.node"
+  done
+  test -s lib/mapnik/fonts/DejaVuSans.ttf
+  test -d share/icu
+  test -d share/proj
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$openharmony_dir" "$mapnik_soname"
+}
