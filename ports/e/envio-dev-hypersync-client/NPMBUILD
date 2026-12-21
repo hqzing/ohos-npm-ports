@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+pkgname="envio-dev-hypersync-client"
+upstream="@envio-dev/hypersync-client"
+version="1.5.0"
+revision=1
+source="https://registry.npmjs.org/@envio-dev/hypersync-client/-/hypersync-client-${version}.tgz"
+sha256="0807455ea61eadc9c9ba1a6de9583cec33a232fb077c45234ccfe7ff6d1aaab8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+target_dir="$build_dir/target"
+native_binary="hypersync-client.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$target_dir/release/libenvio_hypersync_client.so"
+}
+
+package() {
+  cd "$package_dir"
+  cp "$target_dir/release/libenvio_hypersync_client.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # The upstream napi-rs loader already probes the package-local OpenHarmony
+  # arm64 binding, so ship it in the main package while keeping desktop
+  # optional dependencies intact for baseline consumers.
+  manifest_set_files package.json 'index.js' 'index.d.ts' "$native_binary" 'README.md' 'LICENSE'
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const binding = 'hypersync-client.openharmony-arm64.node';
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes(binding), 'published files must include the OpenHarmony binding');
+assert.ok(fs.existsSync(binding), 'OpenHarmony binding is missing');
+assert.ok(fs.statSync(binding).size > 0, 'OpenHarmony binding is empty');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binding, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+for (const name of ['preinstall', 'install', 'postinstall']) {
+  assert.ok(!Object.hasOwn(pkg.scripts ?? {}, name), `unexpected install script: ${name}`);
+}
+assert.equal(pkg.optionalDependencies['@envio-dev/hypersync-client-linux-arm64-gnu'], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@envio-dev/hypersync-client-')) assert.equal(range, version, name);
+}
+JS
+}
