@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+pkgname="unownplain-anthelion-komac"
+upstream="@unownplain/anthelion-komac"
+version="0.0.93"
+revision=1
+source="https://registry.npmjs.org/@unownplain/anthelion-komac/-/anthelion-komac-${version}.tgz"
+sha256="48b15886c9782c736fdbf0acd069527af886536325db82072276fd43a21865a3"
+resource "upstream_source" \
+  "https://codeload.github.com/Infralateral/Komac/tar.gz/refs/tags/v${version}" \
+  "81c57977c9b05310a71f5a64a654af23b435c500d12170d1856938af513000ec"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="anthelion-komac.openharmony-arm64.node"
+
+prepare() {
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  # The npm tarball is the generated napi-rs loader only. Build the matching
+  # upstream release tag against the OpenHarmony host. Upstream uses nightly
+  # Cargo features and rustc flags, which this toolchain enables through
+  # RUSTC_BOOTSTRAP. Its Cargo config also requests a self-contained linker
+  # that is unavailable in the OpenHarmony sysroot, so patch that flag out.
+  export RUSTC_BOOTSTRAP=1
+  export CARGO_TARGET_DIR="$target_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-cargo-config.patch"
+  ! grep -q 'link-self-contained' .cargo/config.toml
+  grep -q 'linker-features=+lld' .cargo/config.toml
+  grep -q '^\[registries.flate2-upstream\]' .cargo/config.toml
+
+  cargo build --locked --release -p node -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$target_dir/release/libanthelion_komac.so"
+  cargo test --locked --release -p node --lib -j "${CARGO_BUILD_JOBS:-2}"
+
+  cp "$target_dir/release/libanthelion_komac.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream index.js already handles process.platform === 'openharmony' and
+  # requires ./anthelion-komac.openharmony-arm64.node before optional platform
+  # packages, so ship the binding directly in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+  grep -qF "\"$native_binary\"" package.json
+
+  node --input-type=module - "$package_dir" <<'JS'
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const root = process.argv[2];
+const api = await import(pathToFileURL(`${root}/index.js`).href);
+assert.equal(api.__napiBindingTarget, 'native');
+assert.equal(typeof api.Komac, 'function');
+assert.equal(typeof api.parseYaml, 'function');
+assert.equal(typeof api.releaseNotesToPlainText, 'function');
+assert.deepEqual(api.parseYaml('enabled: true\ncount: 3\n'), { enabled: true, count: 3 });
+assert.equal(api.parseYaml('value: 001\n', 'failsafe').value, '001');
+assert.equal(await api.releaseNotesToPlainText('# Changes\n\n- Fixed\n', 'markdown'), 'Changes\n- Fixed');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const binary = 'anthelion-komac.openharmony-arm64.node';
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('index.js') && pkg.files.includes('index.d.ts'));
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published package');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@unownplain/anthelion-komac-')) {
+    assert.equal(range, version, `optionalDependencies["${name}"] = ${range}, expected ${version}`);
+  }
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink());
+assert.ok(stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const loader = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+assert.match(loader, /else if \(process\.platform === 'openharmony'\)/);
+assert.ok(loader.includes(`require('./${binary}')`));
+const binding = require(binaryPath);
+assert.equal(typeof binding.Komac, 'function');
+assert.equal(typeof binding.parseYaml, 'function');
+assert.equal(typeof binding.releaseNotesToPlainText, 'function');
+JS
+}

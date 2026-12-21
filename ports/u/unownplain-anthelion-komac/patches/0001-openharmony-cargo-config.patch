@@ -1,0 +1,10 @@
+--- a/.cargo/config.toml
++++ b/.cargo/config.toml
+@@ -8,7 +8,6 @@
+ rustflags = [
+   "-Z", "unstable-options",
+   "-C", "linker-features=+lld",
+-  "-C", "link-self-contained=+linker",
+ ]
+
+ [target.'cfg(all(target_os = "linux", target_env = "musl"))']
