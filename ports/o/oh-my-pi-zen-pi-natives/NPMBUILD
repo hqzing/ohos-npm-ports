@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+pkgname="oh-my-pi-zen-pi-natives"
+upstream="@oh-my-pi-zen/pi-natives"
+version="19.8.6-zen.1"
+revision=1
+uucore_version="0.8.0"
+source="https://registry.npmjs.org/@oh-my-pi-zen/pi-natives/-/pi-natives-19.8.6-zen.1.tgz"
+sha256="f6bee9ee711b8043a560a318ff2349a959397630de4e86f032ee1f598377f9c2"
+resource "upstream_source" \
+  "https://github.com/cagedbird043/oh-my-pi-zen/archive/refs/tags/zen/v${version}.tar.gz" \
+  "8adfd8fab171c83830621e7604ee6cb953f60272e30bcda2c5daa19c97da87f8"
+resource "uucore_source" \
+  "https://static.crates.io/crates/uucore/uucore-${uucore_version}.crate" \
+  "07d779636d827cde4100f0e65ff3fd23b0b1f1195055475c6e6813d425f30c8e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/source"
+target_dir="$work_dir/target"
+uucore_dir="$work_dir/uucore-${uucore_version}"
+native_binary="native/pi_natives.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "uucore_source" "$uucore_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  if ! command -v cmake >/dev/null 2>&1; then
+    export PATH="${HOMEBREW_PREFIX:-/usr/local}/opt/ohos-sdk-native/build-tools/cmake/bin:${PATH}"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+
+  cd "$source_dir"
+  rm -f rust-toolchain.toml
+  patch -p1 <"$port_dir/patches/0001-rust-version.patch"
+  patch -p1 <"$port_dir/patches/0002-cargo-config-stable.patch"
+  patch -p1 <"$port_dir/patches/0005-uucore-vendor-cargo.patch"
+  patch -p1 <"$port_dir/patches/0006-uucore-vendor-lock.patch"
+  patch -p1 <"$port_dir/patches/0007-rustc-100-const-collections.patch"
+  patch -p1 <"$port_dir/patches/0008-openharmony-clear-cache.patch"
+  touch -r "$port_dir/patches/0005-uucore-vendor-cargo.patch" Cargo.toml
+  touch -r "$port_dir/patches/0002-cargo-config-stable.patch" .cargo/config.toml
+  touch -r "$port_dir/patches/0006-uucore-vendor-lock.patch" Cargo.lock
+  touch -r "$port_dir/patches/0007-rustc-100-const-collections.patch" crates/shell/src/bash/vm/proc.rs
+  touch -r "$port_dir/patches/0008-openharmony-clear-cache.patch" crates/natives/src/lib.rs
+  grep -q '^rust-version = "1.100"' Cargo.toml
+  ! grep -q 'trim-paths' .cargo/config.toml
+  grep -q '^uucore = { path = "vendor/uucore" }' Cargo.toml
+  ! grep -q 'pub const fn has_code' crates/shell/src/bash/vm/proc.rs
+  grep -q 'pub unsafe extern "C" fn __clear_cache' crates/natives/src/lib.rs
+
+  (cd "$uucore_dir" && patch -p1 <"$port_dir/patches/0004-uucore-ohos-statfs.patch")
+  touch -r "$port_dir/patches/0004-uucore-ohos-statfs.patch" "$uucore_dir/src/lib/features/fsext.rs"
+  grep -q 'return self.f_bsize.try_into().unwrap();' "$uucore_dir/src/lib/features/fsext.rs"
+  grep -q 'return self.f_type.try_into().unwrap();' "$uucore_dir/src/lib/features/fsext.rs"
+  mkdir -p vendor
+  rm -rf vendor/uucore
+  cp -a "$uucore_dir" vendor/uucore
+
+  export RUSTC_BOOTSTRAP=1
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --profile ci -p omp-natives -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/ci/libpi_natives.so"
+
+  cd "$package_dir"
+  mkdir -p native
+  cp "$target_dir/ci/libpi_natives.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const magic = Buffer.from('PI_NATIVES_VERSION_STAMP:', 'latin1');
+const stampSize = 64;
+const bytes = fs.readFileSync(file);
+const first = bytes.indexOf(magic);
+assert.notEqual(first, -1, 'addon is missing the version stamp slot');
+assert.equal(bytes.indexOf(magic, first + 1), -1, 'addon has multiple version stamp slots');
+const payloadStart = first + magic.length;
+const payloadEnd = first + stampSize;
+const encoded = Buffer.from(version, 'utf8');
+assert.ok(encoded.length < payloadEnd - payloadStart, 'version does not fit the stamp slot');
+const desired = Buffer.alloc(payloadEnd - payloadStart);
+encoded.copy(desired);
+desired.copy(bytes, payloadStart);
+fs.writeFileSync(file, bytes);
+NODE
+  test -s "$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0003-openharmony-loader.patch"
+  manifest_add_files package.json "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check native/loader-state.js
+  node --check native/index.js
+  grep -q '"openharmony-arm64"' native/loader-state.js
+  grep -q 'fileURLToPath(import.meta.url)' native/loader-state.js
+  grep -q 'releaseMatchesPackageVersion' native/loader-state.js
+  grep -q 'typeof Bun === "undefined" || Bun.isMainThread' native/loader-state.js
+  ! grep -q 'import.meta.dir' native/loader-state.js
+
+  node - "$package_dir" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const [root, nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version, 'published manifest must keep the upstream version before normalize');
+assert.equal(pkg.main, './native/index.js');
+assert.equal(pkg.type, 'module');
+assert.ok(pkg.files.includes(nativeBinary), `published files must include ${nativeBinary}`);
+assert.ok(pkg.files.includes('native/loader-state.js'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'upstream desktop platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must match upstream ${version}`);
+}
+
+const binaryPath = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+const binary = fs.readFileSync(binaryPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(binary.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+
+(async () => {
+  const api = await import(pathToFileURL(path.join(root, 'native/index.js')).href);
+  assert.equal(api.__piNativesBuildVersion(), version);
+  assert.equal(api.visibleWidth('hello', 8), 5);
+  assert.deepEqual(api.normalizePtyDimensions(5, 500), { cols: 20, rows: 200 });
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}

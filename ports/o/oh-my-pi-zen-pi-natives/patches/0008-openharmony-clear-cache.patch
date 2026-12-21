@@ -1,0 +1,49 @@
+--- a/crates/natives/src/lib.rs
++++ b/crates/natives/src/lib.rs
+@@ -95,6 +95,46 @@
+ pub mod vectors;
+ pub mod workspace;
+
++// OpenHarmony's musl libc does not export the compiler-rt `__clear_cache`
++// helper that clang emits for `__builtin___clear_cache` in PCRE2's bundled
++// SLJIT. Flush the aarch64 data/instruction caches in-process so dlopen
++// resolves the symbol instead of failing with an undefined relocation.
++#[cfg(all(target_env = "ohos", target_arch = "aarch64"))]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn __clear_cache(start: *mut core::ffi::c_char, end: *mut core::ffi::c_char) {
++	let start = start as usize;
++	let end = end as usize;
++	let mut address = start;
++	while address < end {
++		unsafe {
++			core::arch::asm!(
++				"dc cvau, {address}",
++				address = in(reg) address,
++				options(readonly, nostack, preserves_flags)
++			);
++		}
++		address = address.saturating_add(64);
++	}
++	unsafe {
++		core::arch::asm!("dsb ish", options(nostack, preserves_flags));
++	}
++	address = start;
++	while address < end {
++		unsafe {
++			core::arch::asm!(
++				"ic ivau, {address}",
++				address = in(reg) address,
++				options(readonly, nostack, preserves_flags)
++			);
++		}
++		address = address.saturating_add(64);
++	}
++	unsafe {
++		core::arch::asm!("dsb ish", options(nostack, preserves_flags));
++		core::arch::asm!("isb", options(nostack, preserves_flags));
++	}
++}
++
+ #[cfg(target_os = "windows")]
+ use std::sync::{
+ 	Arc,

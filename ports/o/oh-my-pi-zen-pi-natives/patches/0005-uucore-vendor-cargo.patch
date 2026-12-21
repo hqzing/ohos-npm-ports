@@ -1,0 +1,7 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -58,1 +58,4 @@
+ tree-sitter-go = { path = "crates/vendor/tree-sitter-go" }
++# uucore 0.8.0 assumes musl's signed statfs fields on Linux; OpenHarmony's
++# target_env=ohos statfs exposes unsigned fields, so vendor the cast fix.
++uucore = { path = "vendor/uucore" }

@@ -1,0 +1,20 @@
+--- a/src/lib/features/fsext.rs
++++ b/src/lib/features/fsext.rs
+@@ -711,7 +711,7 @@
+             not(target_os = "cygwin"),
+             target_pointer_width = "64"
+         ))]
+-        return self.f_bsize;
++        return self.f_bsize.try_into().unwrap();
+         #[cfg(all(
+             not(target_env = "musl"),
+             not(target_os = "freebsd"),
+@@ -797,7 +797,7 @@
+             not(target_arch = "s390x"),
+             target_pointer_width = "64"
+         ))]
+-        return self.f_type;
++        return self.f_type.try_into().unwrap();
+         #[cfg(all(
+             not(target_env = "musl"),
+             any(
