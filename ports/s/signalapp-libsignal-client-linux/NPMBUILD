@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+pkgname="signalapp-libsignal-client-linux"
+upstream="@signalapp/libsignal-client-linux"
+version="0.110.0"
+revision=1
+source="https://registry.npmjs.org/@signalapp/libsignal-client-linux/-/libsignal-client-linux-${version}.tgz"
+sha256="67ae9ae7d941fb587675cfe620a38880249b217a4ec91b239f19676ad852adc1"
+resource "upstream_source" \
+  "https://codeload.github.com/signalapp/libsignal/tar.gz/refs/tags/v${version}" \
+  "9a0567ba352eb590484258b6699e2e3cef79a7015811243003107c0088aa6279"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="prebuilds/openharmony-arm64/@signalapp+libsignal-client.node"
+testing_binary="testing/prebuilds/openharmony-arm64/@signalapp+libsignal-client.node"
+
+prepare() {
+  local cmake_bin
+  # BoringSSL builds through CMake and the Rust bridge generates protobuf code.
+  if ! command -v cmake >/dev/null 2>&1; then
+    cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${cmake_bin}/cmake" ]; then
+      export PATH="${cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  if ! command -v protoc >/dev/null 2>&1; then
+    brew install -y protobuf
+  fi
+  command -v protoc >/dev/null
+  extract_source "$package_dir"
+  # The npm tarball contains only prebuilt desktop bindings; fetch the matching
+  # source tag as a verified resource to build the OpenHarmony bindings.
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  # OpenHarmony uses libc++ and musl, so select libc++ for BoringSSL and keep
+  # the upstream CMake system-name workaround.
+  export BORING_BSSL_RUST_CPPLIB="c++"
+  export CMAKE_ARGS="-DCMAKE_SYSTEM_NAME="
+  export RUSTFLAGS="--cfg aes_armv8 --cfg tokio_unstable"
+  cargo build --locked --release \
+    -p libsignal-node -p libsignal-node-testing \
+    --features log/release_max_level_info \
+    -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -s "$cargo_target_dir/release/libsignal_node.so"
+  test -s "$cargo_target_dir/release/libsignal_node_testing.so"
+
+  cd "$package_dir"
+  mkdir -p "$(dirname "$native_binary")" "$(dirname "$testing_binary")"
+  cp "$cargo_target_dir/release/libsignal_node.so" "$native_binary"
+  cp "$cargo_target_dir/release/libsignal_node_testing.so" "$testing_binary"
+  chmod 0644 "$native_binary" "$testing_binary"
+  llvm-strip --strip-all "$native_binary"
+  llvm-strip --strip-all "$testing_binary"
+
+  test -s "$native_binary"
+  test -s "$testing_binary"
+  test ! -L "$native_binary"
+  test ! -L "$testing_binary"
+
+  # Keep the upstream Linux prebuilds and add OpenHarmony to the supported OS
+  # list; the existing published file globs already cover the new prebuilds.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const systems = Array.isArray(pkg.os) ? [...pkg.os] : [];
+if (!systems.includes('openharmony')) systems.push('openharmony');
+pkg.os = systems;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  # Install the loader dependency so the staged package can be loaded exactly
+  # as a consumer will load it. Build-only files are removed in package().
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+
+  node - "$native_binary" "$testing_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const [nativeBinary, testingBinary] = process.argv.slice(2);
+
+for (const binary of [nativeBinary, testingBinary]) {
+  const stat = fs.lstatSync(binary);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${binary} must be a regular file`);
+  assert.ok(stat.size > 0, `${binary} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${binary} must not be executable`);
+  const bytes = fs.readFileSync(binary);
+  const header = bytes.subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${binary} is not ELF`);
+  assert.equal(header[4], 2, `${binary} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${binary} must be little-endian ELF`);
+  assert.equal(header.readUInt16LE(16), 3, `${binary} must be a shared object`);
+  assert.equal(header.readUInt16LE(18), 183, `${binary} must target AArch64`);
+  assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), `${binary} lacks N-API registration`);
+  assert.ok(!bytes.includes(Buffer.from('GLIBC_')), `${binary} must not depend on glibc symbols`);
+  assert.ok(!bytes.includes(Buffer.from('libc.so.6')), `${binary} must not depend on glibc libc`);
+}
+
+(async () => {
+  const moduleUrl = pathToFileURL(path.resolve('index.js')).href;
+  const { default: native } = await import(moduleUrl);
+  assert.equal(typeof native, 'object');
+  const wrap = (handle) => ({ _nativeHandle: handle });
+  for (const name of [
+    'PrivateKey_Generate',
+    'PrivateKey_Serialize',
+    'PrivateKey_Deserialize',
+    'PrivateKey_GetPublicKey',
+    'PrivateKey_Sign',
+    'PrivateKey_Agree',
+    'PublicKey_Deserialize',
+    'PublicKey_Serialize',
+    'PublicKey_GetPublicKeyBytes',
+    'PublicKey_Equals',
+    'PublicKey_Verify',
+    'HKDF_DeriveSecrets',
+    'Aes256GcmSiv_New',
+    'Aes256GcmSiv_Encrypt',
+    'Aes256GcmSiv_Decrypt',
+    'ProtocolAddress_New',
+    'ProtocolAddress_Name',
+    'ProtocolAddress_DeviceId',
+    'AccountEntropyPool_Generate',
+    'AccountEntropyPool_IsValid',
+  ]) {
+    assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+  }
+  const alice = wrap(native.PrivateKey_Generate());
+  const alicePublic = wrap(native.PrivateKey_GetPublicKey(alice));
+  const message = new TextEncoder().encode('OpenHarmony libsignal build smoke test');
+  const signature = native.PrivateKey_Sign(alice, message);
+  assert.equal(native.PublicKey_Verify(alicePublic, message, signature), true);
+  const bob = wrap(native.PrivateKey_Generate());
+  const bobPublic = wrap(native.PrivateKey_GetPublicKey(bob));
+  assert.deepEqual(
+    Buffer.from(native.PrivateKey_Agree(alice, bobPublic)),
+    Buffer.from(native.PrivateKey_Agree(bob, alicePublic)),
+  );
+
+  const testingScript = `
+    import assert from 'node:assert/strict';
+    const { default: testing } = await import(process.env.LIBSIGNAL_PACKAGE_URL);
+    assert.equal(testing.test_only_fn_returns_123(), 123);
+    console.log(testing.test_only_fn_returns_123());
+  `;
+  const output = execFileSync(
+    process.execPath,
+    ['--input-type=module', '-e', testingScript],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        LIBSIGNAL_TESTING: '1',
+        LIBSIGNAL_PACKAGE_URL: moduleUrl,
+      },
+    },
+  );
+  assert.equal(output.trim(), '123');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -s "$testing_binary"
+  test ! -L "$testing_binary"
+  for platform in linux-arm64 linux-x64; do
+    test -s "prebuilds/${platform}/@signalapp+libsignal-client.node"
+    test -s "testing/prebuilds/${platform}/@signalapp+libsignal-client.node"
+  done
+  test ! -e build
+  test ! -e source
+
+  node --check index.js
+  grep -q "node-gyp-build" index.js
+  grep -q "process.env.LIBSIGNAL_TESTING" index.js
+
+  node - "$version" "$native_binary" "$testing_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const [version, nativeBinary, testingBinary] = process.argv.slice(2);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@signalapp/libsignal-client-linux');
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.os), 'package os must be an array');
+assert.ok(pkg.os.includes('linux'), 'package os must keep linux');
+assert.ok(pkg.os.includes('openharmony'), 'package os must include openharmony');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+assert.ok(pkg.files.includes('prebuilds/*/*.node'), 'published files must include prebuilds');
+assert.ok(pkg.files.includes('testing/prebuilds/*/*.node'), 'published files must include testing prebuilds');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string', 'node-gyp-build dependency is missing');
+
+for (const binary of [nativeBinary, testingBinary]) {
+  const stat = fs.lstatSync(binary);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${binary} must be a regular file`);
+  assert.ok(stat.size > 0, `${binary} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${binary} must not be executable`);
+  const bytes = fs.readFileSync(binary);
+  const header = bytes.subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${binary} is not ELF`);
+  assert.equal(header[4], 2, `${binary} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${binary} must be little-endian ELF`);
+  assert.equal(header.readUInt16LE(16), 3, `${binary} must be a shared object`);
+  assert.equal(header.readUInt16LE(18), 183, `${binary} must target AArch64`);
+  assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), `${binary} lacks N-API registration`);
+  assert.ok(!bytes.includes(Buffer.from('GLIBC_')), `${binary} must not depend on glibc symbols`);
+  assert.ok(!bytes.includes(Buffer.from('libc.so.6')), `${binary} must not depend on glibc libc`);
+}
+
+(async () => {
+  const moduleUrl = pathToFileURL(path.resolve('index.js')).href;
+  const { default: native } = await import(moduleUrl);
+  assert.equal(typeof native.PrivateKey_Generate, 'function');
+  const wrap = (handle) => ({ _nativeHandle: handle });
+  const key = wrap(native.PrivateKey_Generate());
+  const publicKey = wrap(native.PrivateKey_GetPublicKey(key));
+  const message = new TextEncoder().encode('OpenHarmony packaged binding');
+  assert.equal(native.PublicKey_Verify(publicKey, message, native.PrivateKey_Sign(key, message)), true);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+
+  rm -rf node_modules
+}
