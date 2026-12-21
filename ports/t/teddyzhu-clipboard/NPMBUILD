@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+pkgname="teddyzhu-clipboard"
+upstream="@teddyzhu/clipboard"
+version="0.0.12"
+revision=1
+source="https://registry.npmjs.org/@teddyzhu/clipboard/-/clipboard-${version}.tgz"
+sha256="d0e7beee4a4ddf8262815052c2a0a26c493f148975a767d063f9011137f4c07b"
+resource "upstream_source" \
+  "https://codeload.github.com/Teddy-Zhu/node-clipboard-rs/tar.gz/refs/tags/v${version}" \
+  "4f1b747c3ef0abddfef6b905fa187981a541466b1c3b16b10e0a21f232e1dc7c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="clipboard.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-pasteboard.patch"
+  cp "$NPMBUILD_DIR/ohos.rs" src/ohos.rs
+  grep -q '#\[cfg(target_env = "ohos")\]' src/lib.rs
+  grep -q 'mod ohos;' src/lib.rs
+  grep -q 'pub use ohos::\*;' src/lib.rs
+  grep -q 'not(target_env = "ohos")' Cargo.toml
+  grep -q 'OH_Pasteboard_SetData' src/ohos.rs
+  grep -q 'OH_Pasteboard_GetData' src/ohos.rs
+  grep -q 'OH_Pasteboard_Subscribe' src/ohos.rs
+  grep -q 'OH_UdmfData_Create' src/ohos.rs
+  grep -q 'OH_UdmfRecord_AddPlainText' src/ohos.rs
+  grep -q 'OH_UdmfRecord_AddArrayBuffer' src/ohos.rs
+  grep -q 'dlopen' src/ohos.rs
+
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libnode_clipboard_rs.so"
+
+  cd "$package_dir"
+  cp "$cargo_target_dir/release/libnode_clipboard_rs.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  grep -a -q 'OH_Pasteboard_SetData' "$native_binary"
+  grep -a -q 'OH_Pasteboard_GetData' "$native_binary"
+  grep -a -q 'OH_Pasteboard_Subscribe' "$native_binary"
+  grep -a -q 'OH_UdmfData_Create' "$native_binary"
+  grep -a -q 'OH_UdmfRecord_AddPlainText' "$native_binary"
+  grep -a -q 'OH_UdmfRecord_AddArrayBuffer' "$native_binary"
+  node --check "$package_dir/index.js"
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e node_modules
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.publishConfig;
+delete pkg.packageManager;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['index.js', 'index.d.ts', 'README.zh-CN.md', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed');
+assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@teddyzhu/clipboard-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must be ${version}`);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`./${nativeBinary}`), 'loader must probe the packaged OpenHarmony binding');
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const binaryBytes = fs.readFileSync(nativeBinary);
+for (const symbol of [
+  'OH_Pasteboard_SetData',
+  'OH_Pasteboard_GetData',
+  'OH_Pasteboard_Subscribe',
+  'OH_UdmfData_Create',
+  'OH_UdmfRecord_AddPlainText',
+  'OH_UdmfRecord_AddArrayBuffer',
+]) {
+  assert.ok(binaryBytes.includes(symbol), `binding must contain the ${symbol} OpenHarmony API name`);
+}
+const api = require(process.cwd());
+for (const name of [
+  'ClipboardListener',
+  'ClipboardManager',
+  'clearClipboard',
+  'getClipboardBuffer',
+  'getClipboardFiles',
+  'getClipboardHtml',
+  'getClipboardImage',
+  'getClipboardImageData',
+  'getClipboardImageRaw',
+  'getClipboardText',
+  'getFullClipboardData',
+  'isWaylandClipboardAvailable',
+  'setClipboardBuffer',
+  'setClipboardContents',
+  'setClipboardFiles',
+  'setClipboardHtml',
+  'setClipboardImage',
+  'setClipboardImageRaw',
+  'setClipboardText',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(nativeBinary)),
+  'OpenHarmony loader did not select the packaged native binding',
+);
+NODE
+}

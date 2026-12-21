@@ -1,0 +1,29 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -21,3 +21,3 @@
+ # Wayland 读写和监听共用同一套协议实现。
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+ wl-clipboard-rs = "0.9.4"
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,2 +3,9 @@
++#[cfg(target_env = "ohos")]
++mod ohos;
++#[cfg(target_env = "ohos")]
++pub use ohos::*;
++
++#[cfg(not(target_env = "ohos"))]
++mod upstream {
+ use base64::prelude::*;
+ use clipboard_rs::common::{RustImage, RustImageData};
+@@ -1400,3 +1407,7 @@
+     let _ = self.stop();
+   }
+ }
++}
++
++#[cfg(not(target_env = "ohos"))]
++pub use upstream::*;
