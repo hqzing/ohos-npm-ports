@@ -1,0 +1,10 @@
+--- a/lib/resolve-bindings.js
++++ b/lib/resolve-bindings.js
+@@ -34,6 +34,7 @@
+   }
+   if (
+     platform === 'linux' ||
++    platform === 'openharmony' ||
+     platform === 'freebsd' ||
+     process.env.BLUETOOTH_HCI_SOCKET_UART_PORT ||
+     process.env.BLUETOOTH_HCI_SOCKET_FORCE_UART ||

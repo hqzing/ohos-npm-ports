@@ -1,0 +1,11 @@
+--- a/index.js
++++ b/index.js
+@@ -22,7 +22,7 @@
+     return loadDriver('uart');
+   } else if (process.env.BLUETOOTH_HCI_SOCKET_FORCE_USB || platform === 'win32' || platform === 'freebsd') {
+     return loadDriver('usb');
+-  } else if (platform === 'linux' || platform === 'android') {
++  } else if (platform === 'linux' || platform === 'android' || platform === 'openharmony') {
+     return loadDriver('native');
+   } else {
+     return loadDriver('unsupported');

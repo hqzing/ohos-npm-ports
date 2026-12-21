@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="stoprocent-noble"
+upstream="@stoprocent/noble"
+version="2.8.0"
+revision=1
+source="https://registry.npmjs.org/@stoprocent/noble/-/noble-${version}.tgz"
+sha256="da0c535052f7b745b3a5c2976efdef371a061be7e2d1860c30c45e81e1614bd4"
+dist_tag="latest"
+hci_socket_version="2.3.0"
+resource "bluetooth_hci_socket" \
+  "https://registry.npmjs.org/@stoprocent/bluetooth-hci-socket/-/bluetooth-hci-socket-${hci_socket_version}.tgz" \
+  "e0c0d8422c000b5c93ef975d2b03109034dce1d6aab47ee9b9a826eb7b08d7dd"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+hci_source_dir="$NPMBUILD_WORK_DIR/bluetooth-hci-socket-${hci_socket_version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+vendor_dir="$package_dir/native/bluetooth-hci-socket"
+native_addon_rel="native/bluetooth-hci-socket/prebuilds/openharmony-arm64/bluetooth_hci_socket.node"
+native_addon="$package_dir/${native_addon_rel}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "bluetooth_hci_socket" "$hci_source_dir"
+}
+
+build() {
+  local node_prefix
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  node_prefix="$(brew --prefix)"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-bindings.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-hci-driver.patch"
+  grep -q "platform === 'openharmony'" lib/resolve-bindings.js
+  grep -q "process.platform === 'openharmony'" lib/hci-socket/hci.js
+  grep -q "../../native/bluetooth-hci-socket" lib/hci-socket/hci.js
+
+  # Upstream keeps the native HCI socket driver in an optional dependency whose
+  # os list excludes OpenHarmony, so npm skips it there. Build the pinned 2.3.0
+  # source for the OpenHarmony AArch64 host and bundle it inside the package.
+  cd "$hci_source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-hci-socket.patch"
+  grep -q "platform === 'openharmony'" index.js
+  node --check index.js
+  rm -rf "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save \
+    node-gyp node-addon-api@8.3.1 debug@4.4.3 node-gyp-build@4.8.4
+  mkdir -p node_modules
+  cp -R "$tools_dir/node_modules/node-addon-api" node_modules/node-addon-api
+  "$tools_dir/node_modules/.bin/node-gyp" rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/bluetooth_hci_socket.node
+  llvm-strip --strip-all build/Release/bluetooth_hci_socket.node
+  chmod 0644 build/Release/bluetooth_hci_socket.node
+
+  cd "$package_dir"
+  rm -rf native
+  mkdir -p "${native_addon%/*}"
+  cp "$hci_source_dir/build/Release/bluetooth_hci_socket.node" "$native_addon"
+  cp "$hci_source_dir/index.js" "$vendor_dir/index.js"
+  cp -R "$hci_source_dir/lib" "$vendor_dir/lib"
+  cp "$hci_source_dir/LICENSE" "$vendor_dir/LICENSE"
+  chmod 0644 "$native_addon"
+
+  # Disable npm's implicit node-gyp rebuild and dev scripts; desktop platforms
+  # keep using their shipped prebuilds through node-gyp-build at runtime.
+  manifest_clear_scripts package.json
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  manifest_set_files package.json index.js index.d.ts lib prebuilds native LICENSE README.md
+
+  node --check index.js
+  node --check lib/resolve-bindings.js
+  node --check lib/hci-socket/hci.js
+  node --check native/bluetooth-hci-socket/index.js
+  node --check native/bluetooth-hci-socket/lib/native.js
+
+  NODE_PATH="$tools_dir/node_modules" node - "$package_dir" "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, addonPath] = process.argv.slice(2);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'HCI addon must be ELF');
+assert.equal(header[4], 2, 'HCI addon must be 64-bit');
+assert.equal(header[5], 1, 'HCI addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'HCI addon must target AArch64');
+const noble = require(root);
+assert.equal(typeof noble.withBindings, 'function');
+assert.equal(typeof noble.hciStatusMessage, 'function');
+const driver = require(path.join(root, 'native/bluetooth-hci-socket'));
+assert.equal(typeof driver.loadDriver, 'function');
+const Socket = driver.loadDriver('native');
+const socket = new Socket();
+for (const method of ['bindRaw', 'bindUser', 'start', 'stop', 'setFilter', 'write', 'isDevUp', 'getDeviceList']) {
+  assert.equal(typeof socket[method], 'function', `missing HCI socket method ${method}`);
+}
+const loaded = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(loaded.includes(path.resolve(addonPath)), 'OpenHarmony HCI addon was not loaded');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_addon_rel"
+  test -s "$native_addon_rel"
+  test ! -L "$native_addon_rel"
+  test -f native/bluetooth-hci-socket/index.js
+  test -f native/bluetooth-hci-socket/lib/native.js
+  test -f native/bluetooth-hci-socket/lib/unsupported.js
+  test -f native/bluetooth-hci-socket/LICENSE
+  test ! -e build
+  test ! -e node_modules
+  if find native -type l | grep -q .; then
+    echo 'native vendor files must be regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "platform === 'openharmony'" lib/resolve-bindings.js
+  grep -q "process.platform === 'openharmony'" lib/hci-socket/hci.js
+  grep -q "../../native/bluetooth-hci-socket" lib/hci-socket/hci.js
+  grep -q "platform === 'openharmony'" native/bluetooth-hci-socket/index.js
+  while IFS= read -r -d '' file; do
+    node --check "$file"
+  done < <(find lib native/bluetooth-hci-socket -name '*.js' -print0)
+
+  NODE_PATH="$tools_dir/node_modules" node - "$version" "$native_addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.name, '@stoprocent/noble');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', 'lib', 'prebuilds', 'native', 'LICENSE', 'README.md']);
+assert.equal(pkg.optionalDependencies?.['@stoprocent/bluetooth-hci-socket'], '^2.3.0');
+assert.equal(pkg.dependencies?.['node-gyp-build'], '^4.8.1');
+
+const addon = path.resolve(addonRel);
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'HCI addon must be a regular file');
+assert.ok(stat.size > 0, 'HCI addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'HCI addon must not be executable');
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'HCI addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'HCI addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'HCI addon must target AArch64');
+assert.ok(fs.existsSync('native/bluetooth-hci-socket/LICENSE'), 'vendored HCI driver license is missing');
+
+const noble = require('.');
+assert.equal(typeof noble.withBindings, 'function');
+assert.equal(typeof noble.hciStatusMessage, 'function');
+assert.equal(noble.hciStatusMessage(0x3e), 'Connection Failed to be Established');
+const loaded = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(loaded.includes(addon), 'packaged OpenHarmony HCI addon was not loaded');
+NODE
+}

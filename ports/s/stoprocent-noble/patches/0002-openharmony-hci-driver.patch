@@ -1,0 +1,13 @@
+--- a/lib/hci-socket/hci.js
++++ b/lib/hci-socket/hci.js
+@@ -2,7 +2,9 @@
+
+ const { EventEmitter } = require('events');
+
+-const { loadDriver } = require('@stoprocent/bluetooth-hci-socket');
++const { loadDriver } = process.platform === 'openharmony'
++  ? require('../../native/bluetooth-hci-socket')
++  : require('@stoprocent/bluetooth-hci-socket');
+ const vendorSpecific = require('./vs');
+
+ const HCI_COMMAND_PKT = 0x01;
