@@ -1,0 +1,26 @@
+--- a/index.js
++++ b/index.js
+@@ -299,6 +299,23 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    if (arch !== 'arm64') {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    localFileExisted = existsSync(
++      join(__dirname, 'ngrok.openharmony-arm64.node')
++    )
++    try {
++      if (localFileExisted) {
++        nativeBinding = require('./ngrok.openharmony-arm64.node')
++      } else {
++        throw new Error('OpenHarmony native binding is missing')
++      }
++    } catch (e) {
++      loadError = e
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }
