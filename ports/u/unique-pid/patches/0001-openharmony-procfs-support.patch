@@ -1,0 +1,65 @@
+--- a/index.mjs
++++ b/index.mjs
+@@ -7,7 +7,9 @@
+ const failure = (code, message) => ({ ok: false, error: { code, message } });
+
+ function observe(pid) {
+-  if (process.platform === "linux") return readLinux(pid);
++  if (process.platform === "linux" || process.platform === "openharmony") {
++    return readLinux(pid, process.platform);
++  }
+   if (process.platform !== "darwin" && process.platform !== "win32") {
+     return failure(
+       "UNSUPPORTED_PLATFORM",
+--- a/lib/linux.mjs
++++ b/lib/linux.mjs
+@@ -36,7 +36,7 @@
+   return { state: fields[0], startTime: fields[19] };
+ }
+
+-export function readLinux(pid) {
++export function readLinux(pid, platform = "linux") {
+   let raw;
+   try {
+     raw = boundedRead(`/proc/${pid}/stat`, 8192);
+@@ -88,7 +88,7 @@
+       ok: true,
+       value: {
+         version: 1,
+-        platform: "linux",
++        platform,
+         pid,
+         bootId: `${bootId}:${namespace.dev}:${namespace.ino}`,
+         startTime: parsed.startTime,
+--- a/lib/token.mjs
++++ b/lib/token.mjs
+@@ -22,7 +22,7 @@
+   if (value.platform === "win32")
+     return value.bootId === null && integer(value.startTime);
+   if (typeof value.startTime !== "string") return false;
+-  if (value.platform === "linux")
++  if (value.platform === "linux" || value.platform === "openharmony")
+     return (
+       typeof value.bootId === "string" &&
+       new RegExp(`^${uuid}:[0-9]{1,20}:[0-9]{1,20}$`).test(value.bootId) &&
+--- a/index.d.mts
++++ b/index.d.mts
+@@ -11,7 +11,7 @@
+   | { ok: false; error: { code: ErrorCode; message: string } };
+ export interface ProcessIdentity {
+   readonly version: 1;
+-  readonly platform: "darwin" | "linux" | "win32";
++  readonly platform: "darwin" | "linux" | "openharmony" | "win32";
+   readonly pid: number;
+   readonly bootId: string | null;
+   readonly startTime: string;
+--- a/package.json
++++ b/package.json
+@@ -10,6 +10,7 @@
+   "os": [
+     "darwin",
+     "linux",
++    "openharmony",
+     "win32"
+   ],
+   "exports": {

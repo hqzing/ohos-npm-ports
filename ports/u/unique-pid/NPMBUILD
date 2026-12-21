@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+pkgname="unique-pid"
+upstream="unique-pid"
+version="0.1.1"
+revision=1
+source="https://registry.npmjs.org/unique-pid/-/unique-pid-${version}.tgz"
+sha256="68a581f1635099964d45e839cf6044931cc0019ed42deea21f155a58cfc62b0d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # OpenHarmony exposes /proc like Linux, but reports process.platform as
+  # "openharmony". Upstream only accepts "linux" on the procfs path and rejects
+  # openharmony identities, so support OpenHarmony through the same reader.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-procfs-support.patch"
+
+  grep -q 'process.platform === "linux" || process.platform === "openharmony"' index.mjs
+  grep -q 'readLinux(pid, process.platform)' index.mjs
+  grep -q 'export function readLinux(pid, platform = "linux")' lib/linux.mjs
+  grep -q 'value.platform === "linux" || value.platform === "openharmony"' lib/token.mjs
+  grep -q 'platform: "darwin" | "linux" | "openharmony" | "win32"' index.d.mts
+
+  node --check index.mjs
+  node --check lib/linux.mjs
+  node --check lib/token.mjs
+
+  # The published tarball omits the upstream scripts/ and test/ trees, so drop
+  # development scripts that cannot run from the installed package.
+  manifest_clear_scripts package.json
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  for file in index.mjs index.d.mts lib/linux.mjs lib/token.mjs LICENSE README.md; do
+    test -s "$file"
+  done
+  for platform in darwin-arm64 darwin-x64 win32-arm64 win32-x64; do
+    test -s "prebuilds/${platform}/node.napi.node"
+  done
+
+  node --check index.mjs
+  node --check lib/linux.mjs
+  node --check lib/token.mjs
+
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  if (!Array.isArray(pkg.os) || !pkg.os.includes("openharmony")) {
+    throw new Error("package os must include openharmony");
+  }
+  if (!Array.isArray(pkg.files)) throw new Error("package files must be an array");
+  for (const entry of ["index.mjs", "index.d.mts", "lib", "prebuilds", "LICENSE", "README.md"]) {
+    if (!pkg.files.includes(entry)) throw new Error(`package files missing ${entry}`);
+  }
+  if ("scripts" in pkg) throw new Error("upstream development scripts must be removed");
+  if (!pkg.dependencies || typeof pkg.dependencies["node-gyp-build"] !== "string") {
+    throw new Error("node-gyp-build dependency is required for desktop prebuild loading");
+  }
+  if (pkg.exports?.["."]?.import !== "./index.mjs") {
+    throw new Error("ESM export must remain ./index.mjs");
+  }
+  '
+}
