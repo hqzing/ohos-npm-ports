@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+pkgname="variance-authority-sense"
+upstream="@variance-authority/sense"
+version="0.40.2"
+revision=1
+source="https://registry.npmjs.org/@variance-authority/sense/-/sense-0.40.2.tgz"
+sha256="757c662bac4ac2aecbe07c980cc71455aa3089c370b9e61cbc7f471f4c41a6fe"
+oxc_resolver_version="11.25.0"
+resource "upstream_source" \
+  "https://codeload.github.com/Variance-Authority/variance-authority/tar.gz/refs/tags/%40variance-authority%2Fsense%40${version}" \
+  "4001eb544c2293b2286d167ea810c113b3680304f6964ae9d81805061034b3b6"
+resource "oxc_resolver_source" \
+  "https://codeload.github.com/oxc-project/oxc-resolver/tar.gz/refs/tags/v${oxc_resolver_version}" \
+  "74b9fbfd0233b9e6d609c6c3858183dad086bd7bc55ff7561c5273799740a8d0"
+dist_tag="latest"
+
+packages=(
+  "@ohos-npm-ports/variance-authority-sense-openharmony-arm64:slots/openharmony-arm64/build/variance-authority-sense-openharmony-arm64-${version}"
+  "build/variance-authority-sense-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+root_dir="$NPMBUILD_WORK_DIR"
+source_dir="$root_dir/upstream-source"
+oxc_resolver_dir="$root_dir/oxc-resolver-source"
+slot_pkgname="variance-authority-sense-openharmony-arm64"
+package_dir="$root_dir/${pkgname}-${version}"
+slot_package_dir="$root_dir/${slot_pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The published loader maps process.platform-process.arch to the optional
+  # platform package that carries the prebuilt scanner. Add the OpenHarmony
+  # platform package built in the slot below.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.js
+  grep -q "'win32-x64': '@variance-authority/sense-win32-x64-msvc'" dist/addon.js
+  node --check dist/addon.js
+
+  # The upstream OpenHarmony oxc-resolver binding needs __emutls_get_address,
+  # which OpenHarmony libc does not provide. Load the binding built in the slot
+  # through oxc-resolver's own NAPI_RS_NATIVE_LIBRARY_PATH override instead.
+  patch -p1 <"$port_dir/patches/0003-openharmony-oxc-resolver-loader.patch"
+  grep -q "from './oxc-resolver.js'" dist/resolve.js
+  grep -q 'NAPI_RS_NATIVE_LIBRARY_PATH' dist/oxc-resolver.js
+  node --check dist/resolve.js
+  node --check dist/oxc-resolver.js
+
+  # Pin the resolver whose ABI the OpenHarmony slot binding is built from.
+  manifest_set_dependency dependencies package.json 'oxc-resolver' "$oxc_resolver_version"
+
+  # Install the OpenHarmony platform package under the name the patched loader
+  # requires; normalize injects the final port version after package().
+  manifest_set_dependency optionalDependencies package.json \
+    '@variance-authority/sense-openharmony-arm64' \
+    "npm:@ohos-npm-ports/${slot_pkgname}@${version}"
+}
+
+package() {
+  cd "$package_dir"
+  for required in package.json dist/index.js dist/index.d.ts dist/addon.js dist/resolve.js dist/oxc-resolver.js LICENSE README.md; do
+    test -s "$required"
+  done
+  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.js
+  grep -q "from './oxc-resolver.js'" dist/resolve.js
+  grep -q 'NAPI_RS_NATIVE_LIBRARY_PATH' dist/oxc-resolver.js
+  node --check dist/addon.js
+  node --check dist/resolve.js
+  node --check dist/oxc-resolver.js
+  if find . -type f -name '*.node' -print -quit | grep -q .; then
+    echo "main package must not ship the native scanner; it belongs to the platform slot" >&2
+    exit 1
+  fi
+
+  node - "$version" "$oxc_resolver_version" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const version = process.argv[2];
+const oxcResolverVersion = process.argv[3];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.equal(pkg.exports['./read'].default, './dist/read.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'));
+assert.equal(pkg.dependencies['oxc-resolver'], oxcResolverVersion);
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(
+  optional['@variance-authority/sense-openharmony-arm64'],
+  `npm:@ohos-npm-ports/variance-authority-sense-openharmony-arm64@${version}`,
+);
+for (const name of [
+  '@variance-authority/sense-darwin-arm64',
+  '@variance-authority/sense-linux-arm64-gnu',
+  '@variance-authority/sense-linux-x64-gnu',
+  '@variance-authority/sense-win32-x64-msvc',
+]) {
+  assert.equal(optional[name], version, name);
+}
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "oxc_resolver_source" "$oxc_resolver_dir"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  command -v cc >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # The crate ships no rustup toolchain here; the container's Harmonybrew
+  # rustc already targets aarch64-unknown-linux-ohos.
+  rm -f "$source_dir/packages/sense/native/rust-toolchain.toml"
+  cd "$source_dir/packages/sense/native"
+
+  # OpenHarmony uses the system allocator because the bundled jemalloc is not
+  # supported by OpenHarmony's libc.
+  patch -p1 <"$port_dir/patches/0002-openharmony-system-allocator.patch"
+  grep -q 'not(target_env = "ohos")' Cargo.toml
+  grep -q 'not(target_env = "ohos")' src/lib.rs
+
+  export CARGO_TARGET_DIR="$root_dir/cargo-target"
+  cargo build --locked --release --lib --bin variance -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libsense_native.so"
+  test -s "$CARGO_TARGET_DIR/release/variance"
+
+  cp "$CARGO_TARGET_DIR/release/libsense_native.so" "$root_dir/scan.node"
+  cp "$CARGO_TARGET_DIR/release/variance" "$root_dir/variance.exe"
+  chmod 0644 "$root_dir/scan.node"
+  chmod 0755 "$root_dir/variance.exe"
+  llvm-strip --strip-all "$root_dir/scan.node" "$root_dir/variance.exe"
+  test -s "$root_dir/scan.node"
+  test -s "$root_dir/variance.exe"
+
+  node - "$root_dir/scan.node" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const binary = process.argv[2];
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'scanner must be a 64-bit ELF');
+assert.equal(header[5], 1, 'scanner must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'scanner must target AArch64');
+const addon = require(binary);
+for (const name of ['readSource', 'readLanguage', 'scanBatch', 'instrument', 'probeRecipe']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+const read = JSON.parse(addon.readSource('src/cart.ts', [
+  "import { tax } from './tax';",
+  'export function total(x: number) {',
+  '  return x + tax(x);',
+  '}',
+  '',
+].join('\n')));
+assert.ok(read.symbols.some((symbol) => symbol.name === 'total'));
+assert.ok(read.requests.some((request) => request.value === './tax'));
+const python = JSON.parse(addon.readLanguage('python', [
+  'from shop.tax import tax',
+  '',
+  'def total(x):',
+  '    return x + tax(x)',
+  '',
+].join('\n')));
+assert.ok(python.symbols.some((symbol) => symbol.name === 'total'));
+assert.match(addon.probeRecipe(false), /^sense:instrument\/presence-/);
+JS
+
+  # oxc-resolver's published OpenHarmony binding references __emutls_get_address,
+  # absent from OpenHarmony libc. Build the same N-API binding from its tagged
+  # source with this container's aarch64-unknown-linux-ohos rustc instead.
+  rm -f "$oxc_resolver_dir/rust-toolchain.toml"
+  cd "$oxc_resolver_dir"
+  cargo build --locked --release -p oxc_resolver_napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liboxc_resolver_napi.so"
+
+  cp "$CARGO_TARGET_DIR/release/liboxc_resolver_napi.so" "$root_dir/resolver.openharmony-arm64.node"
+  chmod 0644 "$root_dir/resolver.openharmony-arm64.node"
+  llvm-strip --strip-all "$root_dir/resolver.openharmony-arm64.node"
+  test -s "$root_dir/resolver.openharmony-arm64.node"
+
+  node - "$root_dir/resolver.openharmony-arm64.node" "$source_dir/packages/sense" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const binary = process.argv[2];
+const root = process.argv[3];
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'resolver binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'resolver binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'resolver binding must target AArch64');
+const binding = require(binary);
+assert.equal(typeof binding.ResolverFactory, 'function');
+const factory = new binding.ResolverFactory({});
+const result = factory.sync(root, './package.json');
+assert.ok(result && typeof result === 'object', 'resolver must return a result object');
+assert.match(result.path ?? '', /package\.json$/);
+JS
+}
+
+slot_openharmony_arm64_package() {
+  mkdir -p "$slot_package_dir"
+  cp "$root_dir/scan.node" "$slot_package_dir/scan.node"
+  cp "$root_dir/variance.exe" "$slot_package_dir/variance.exe"
+  cp "$root_dir/resolver.openharmony-arm64.node" "$slot_package_dir/resolver.openharmony-arm64.node"
+  cp "$source_dir/packages/sense/LICENSE" "$slot_package_dir/LICENSE"
+  cat > "$slot_package_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "main": "scan.node",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "scan.node",
+    "variance.exe",
+    "resolver.openharmony-arm64.node",
+    "LICENSE"
+  ]
+}
+JSON
+
+  cd "$slot_package_dir"
+  test -s scan.node
+  test -s variance.exe
+  test -s resolver.openharmony-arm64.node
+  test -s LICENSE
+  test ! -L scan.node
+  test ! -L variance.exe
+  test ! -L resolver.openharmony-arm64.node
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'scan.node');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes('scan.node'));
+assert.ok(pkg.files.includes('variance.exe'));
+assert.ok(pkg.files.includes('resolver.openharmony-arm64.node'));
+const addon = require(process.cwd());
+assert.equal(typeof addon.readSource, 'function');
+const resolver = require('./resolver.openharmony-arm64.node');
+assert.equal(typeof resolver.ResolverFactory, 'function');
+JS
+}

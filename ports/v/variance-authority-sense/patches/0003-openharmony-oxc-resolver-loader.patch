@@ -1,0 +1,42 @@
+--- a/dist/resolve.js
++++ b/dist/resolve.js
+@@ -25,7 +25,7 @@
+  */
+ import { realpathSync } from 'node:fs';
+ import { dirname, isAbsolute, relative, resolve } from 'node:path';
+-import { ResolverFactory } from 'oxc-resolver';
++import { ResolverFactory } from './oxc-resolver.js';
+ import { native } from './addon.js';
+ import { caseFolded, isDeclaration } from './case-insensitive-match.js';
+ import { customConditionsFor } from './conditions.js';
+--- /dev/null
++++ b/dist/oxc-resolver.js
+@@ -0,0 +1,28 @@
++import { createRequire } from 'node:module';
++
++const require = createRequire(import.meta.url);
++const previous = process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
++
++if (process.platform === 'openharmony' && process.arch === 'arm64' && previous === undefined) {
++  try {
++    process.env.NAPI_RS_NATIVE_LIBRARY_PATH = require.resolve(
++      '@variance-authority/sense-openharmony-arm64/resolver.openharmony-arm64.node',
++    );
++  } catch {
++    // The platform slot is optional; oxc-resolver reports its own refusal.
++  }
++}
++
++let oxcResolver;
++try {
++  oxcResolver = require('oxc-resolver');
++} finally {
++  if (previous === undefined) {
++    delete process.env.NAPI_RS_NATIVE_LIBRARY_PATH;
++  } else {
++    process.env.NAPI_RS_NATIVE_LIBRARY_PATH = previous;
++  }
++}
++
++const { ResolverFactory } = oxcResolver;
++export { ResolverFactory };

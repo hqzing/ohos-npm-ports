@@ -1,0 +1,10 @@
+--- a/dist/addon.js
++++ b/dist/addon.js
+@@ -46,6 +46,7 @@
+     'darwin-arm64': '@variance-authority/sense-darwin-arm64',
+     'linux-arm64': '@variance-authority/sense-linux-arm64-gnu',
+     'linux-x64': '@variance-authority/sense-linux-x64-gnu',
++    'openharmony-arm64': '@variance-authority/sense-openharmony-arm64',
+     'win32-x64': '@variance-authority/sense-win32-x64-msvc',
+ };
+ let loaded;

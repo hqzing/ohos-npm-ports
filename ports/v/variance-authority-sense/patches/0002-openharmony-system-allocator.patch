@@ -1,0 +1,27 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -175,6 +175,10 @@
+ # static TLS left for jemalloc's initial-exec model.
+ [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+ libc = "0.2"
++
++# OpenHarmony keeps the system allocator: the bundled jemalloc is not
++# supported by OpenHarmony's libc.
++[target.'cfg(all(any(target_os = "macos", target_os = "linux"), not(target_env = "ohos")))'.dependencies]
+ tikv-jemallocator = { version = "0.7", features = ["disable_initial_exec_tls"] }
+
+ # The tests' dependencies, oxc above all, built optimised: the instrument crate
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -45,9 +45,9 @@
+ mod checkout_layers;
+ mod commit_text;
+ mod compact;
+-#[cfg(any(target_os = "macos", target_os = "linux"))]
++#[cfg(all(any(target_os = "macos", target_os = "linux"), not(target_env = "ohos")))]
+ mod large_alloc;
+-#[cfg(any(target_os = "macos", target_os = "linux"))]
++#[cfg(all(any(target_os = "macos", target_os = "linux"), not(target_env = "ohos")))]
+ #[global_allocator]
+ static ALLOCATOR: large_alloc::Mapped = large_alloc::Mapped;
+ mod conditions;
