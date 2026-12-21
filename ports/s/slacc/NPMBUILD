@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+pkgname="slacc"
+upstream="slacc"
+version="0.3.0"
+revision=1
+source="https://registry.npmjs.org/slacc/-/slacc-${version}.tgz"
+sha256="f47d93d07659db271d3cfbc1758e69d3fa41931fd69018c6b1040b758d48108d"
+resource "upstream_source" \
+  "https://codeload.github.com/misskey-dev/slacc/tar.gz/refs/tags/v${version}" \
+  "db5c4e67b475b9de522a8bb741baf22edd5363bee975d3eae9c16c1b1fa3c0b0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="slacc.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball only carries the generated napi-rs loader; the matching
+  # GitHub tag supplies the Rust sources for the OpenHarmony native binding.
+  # aws-lc-sys compiles its bundled C sources through CMake.
+  brew install -y cmake
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local rust_host
+  rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+  if [ "$rust_host" != "aarch64-unknown-linux-ohos" ]; then
+    echo "Expected an aarch64-unknown-linux-ohos Rust host, got: ${rust_host}" >&2
+    exit 1
+  fi
+
+  cd "$source_dir"
+  # Upstream does not commit Cargo.lock, so resolve dependencies and compile
+  # the cdylib directly for the container's OpenHarmony host target.
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libslacc.so
+
+  cp target/release/libslacc.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # The generated loader already probes the package-local openharmony-arm64
+  # binding before its optional platform package fallback.
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./slacc.openharmony-arm64.node')" index.js
+  node --check index.js
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+
+const slacc = require(process.argv[2]);
+assert.equal(typeof slacc.init, 'function');
+assert.equal(typeof slacc.AhoCorasick, 'function');
+assert.equal(typeof slacc.Signer, 'function');
+assert.equal(typeof slacc.Verifier, 'function');
+
+slacc.init(1);
+assert.throws(() => slacc.init(1), /already initialized/);
+const matcher = slacc.AhoCorasick.withPatterns(['needle', 'haystack']);
+assert.equal(matcher.isMatch('find the needle'), true);
+assert.equal(matcher.isMatch('nothing here'), false);
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+  params: { seed: Buffer.alloc(32, 0x42) },
+});
+const signer = slacc.Signer.fromPkcs8Der(
+  'Eddsa',
+  privateKey.export({ type: 'pkcs8', format: 'der' }),
+);
+const verifier = slacc.Verifier.fromSpkiDer(
+  'Eddsa',
+  publicKey.export({ type: 'spki', format: 'der' }),
+);
+const payload = Buffer.from('slacc build smoke payload');
+
+(async () => {
+  const signature = await new Promise((resolve, reject) => {
+    signer.signRaw(payload, (error, value) => (error ? reject(error) : resolve(value)));
+  });
+  assert.equal(signature.length, 64);
+  const verified = await new Promise((resolve, reject) => {
+    verifier.verifyRaw(signature, payload, (error, value) => (error ? reject(error) : resolve(value)));
+  });
+  assert.equal(verified, true);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  # pnpm has no OpenHarmony release; drop the packageManager pin.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const version = process.argv[3];
+const binary = 'slacc.openharmony-arm64.node';
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+assert.ok(pkg.files.includes(binary), 'OpenHarmony binding must be published');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly script must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('slacc-') && range !== version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${version}`);
+  }
+}
+for (const file of ['index.js', 'index.d.ts', 'LICENSE', 'README.md', binary]) {
+  assert.ok(fs.existsSync(path.join(root, file)), `missing published file: ${file}`);
+}
+const loader = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.match(loader, /require\('\.\/slacc\.openharmony-arm64\.node'\)/);
+const bindingPath = path.join(root, binary);
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+assert.ok(stat.size > 0, 'binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = fs.readFileSync(bindingPath).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+NODE
+}
