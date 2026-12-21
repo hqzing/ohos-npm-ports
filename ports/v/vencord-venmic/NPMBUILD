@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="vencord-venmic"
+upstream="@vencord/venmic"
+version="7.2.5"
+revision=1
+source="https://registry.npmjs.org/@vencord/venmic/-/venmic-${version}.tgz"
+sha256="c3b145b2b020a1d4b22a76bb735a9125f83482583e10d77576c6feefc39595a1"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_addon="prebuilds/venmic-addon-openharmony-arm64/node-napi-v7.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix ohos_include node_include
+
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  brew_prefix="$(brew --prefix)"
+  ohos_include="$brew_prefix/opt/ohos-sdk-native/sysroot/usr/include"
+  node_include="$brew_prefix/opt/node/include/node"
+  test -d "$ohos_include/ohaudio"
+  test -f "$node_include/node_api.h"
+
+  cd "$package_dir"
+
+  # Upstream builds a Linux addon against PipeWire and PulseAudio at install
+  # time. OpenHarmony has neither service; keep the upstream JS loader and
+  # manifest shape, and replace the addon with an N-API implementation that
+  # enumerates audio endpoints through OHAudio's routing manager. OHAudio is
+  # loaded dynamically so the addon still loads on headless hosts.
+  grep -q 'find_package(PulseAudio)' CMakeLists.txt
+  grep -q 'pkg-prebuilds' lib/index.js
+  grep -q '"pkg-prebuilds"' package.json
+
+  mkdir -p "$(dirname "$native_addon")"
+  clang++ -shared -fPIC -O2 -std=c++17 -fvisibility=hidden \
+    -DNAPI_VERSION=7 \
+    -I"$node_include" -I"$ohos_include" \
+    "$NPMBUILD_DIR/openharmony-addon.cpp" \
+    -static-libstdc++ -pthread \
+    -o "$native_addon"
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  llvm-strip --strip-all "$native_addon"
+  chmod 0644 "$native_addon"
+
+  # This port only ships the source-built OpenHarmony arm64 addon.
+  rm -rf prebuilds/venmic-addon-linux-arm64 prebuilds/venmic-addon-linux-x64
+
+  # Consumers do not compile or download binaries during installation.
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json cmake-js node-addon-api
+  manifest_remove_dependency devDependencies package.json \
+    @typescript-eslint/eslint-plugin @typescript-eslint/parser eslint
+  manifest_set_files package.json lib/index.js lib/options.js lib/module.d.ts "$native_addon"
+
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+delete pkg.publishConfig;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  local brew_prefix
+  cd "$package_dir"
+
+  brew_prefix="$(brew --prefix)"
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  test ! -x "$native_addon"
+  test ! -e build
+  test ! -d node_modules
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node --check lib/index.js
+  node --check lib/options.js
+  grep -q 'pkg-prebuilds' lib/index.js
+  grep -q '"venmic-addon"' lib/options.js
+  grep -q 'napi_versions' lib/options.js
+
+  node - "$version" "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeAddon] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@vencord/venmic');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './lib/index.js');
+assert.equal(pkg.types, './lib/module.d.ts');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed');
+assert.equal(pkg.dependencies?.['cmake-js'], undefined, 'cmake-js build dependency must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'node-addon-api build dependency must be removed');
+assert.ok(pkg.dependencies?.['pkg-prebuilds'], 'pkg-prebuilds runtime dependency is missing');
+assert.deepEqual(pkg.devDependencies, {}, 'development dependencies must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['lib/index.js', 'lib/options.js', 'lib/module.d.ts', nativeAddon]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.ok(!pkg.files.some((file) => file.includes('linux-arm64') || file.includes('linux-x64')), 'desktop prebuilds must not be published');
+assert.ok(!fs.existsSync('prebuilds/venmic-addon-linux-arm64'));
+assert.ok(!fs.existsSync('prebuilds/venmic-addon-linux-x64'));
+
+const options = require(path.resolve('lib/options.js'));
+assert.equal(options.name, 'venmic-addon');
+assert.deepEqual(options.napi_versions, [7]);
+const expectedPrebuild = path.posix.join('prebuilds', `${options.name}-openharmony-arm64`, `node-napi-v${options.napi_versions[0]}.node`);
+assert.equal(nativeAddon, expectedPrebuild, 'addon must use the pkg-prebuilds OpenHarmony path');
+
+const stat = fs.lstatSync(nativeAddon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(nativeAddon);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+for (const marker of [
+  'napi_register_module_v1',
+  'libohaudio.so',
+  'OH_GetAudioManager',
+  'OH_AudioManager_GetAudioRoutingManager',
+  'OH_AudioRoutingManager_GetDevices',
+  'OH_AudioDeviceDescriptor_GetDeviceDisplayName',
+]) {
+  assert.ok(binary.includes(Buffer.from(marker)), `addon is missing ${marker}`);
+}
+for (const forbidden of ['libpipewire', 'libpulse', 'pw_context_new', 'pa_context_new', 'libc++_shared.so']) {
+  assert.ok(!binary.includes(Buffer.from(forbidden)), `addon must not reference ${forbidden}`);
+}
+
+const addon = require(path.resolve(nativeAddon));
+assert.equal(typeof addon.PatchBay, 'function');
+assert.equal(typeof addon.PatchBay.hasPipeWire, 'function');
+assert.equal(addon.PatchBay.hasPipeWire(), false);
+const bay = new addon.PatchBay();
+assert.equal(typeof bay.list, 'function');
+assert.equal(typeof bay.link, 'function');
+assert.equal(typeof bay.unlink, 'function');
+assert.equal(typeof bay.unmute, 'function');
+assert.ok(Array.isArray(bay.list()));
+assert.ok(Array.isArray(bay.list(['node.name'])));
+assert.throws(() => bay.list('node.name'), /expected list of strings/);
+assert.throws(() => bay.link(), /expected link object/);
+assert.throws(() => bay.link({}), /expected at least one of keys/);
+assert.throws(() => bay.link({ include: 'bad' }), /arrays of key-value pairs/);
+assert.equal(bay.link({ include: [{ 'node.name': 'test' }], mute: true }), true);
+bay.unmute();
+bay.unlink();
+const shared = new addon.PatchBay();
+assert.equal(typeof shared.list, 'function');
+NODE
+}
