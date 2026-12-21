@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+pkgname="moq-web-transport"
+upstream="@moq/web-transport"
+version="0.1.6"
+revision=1
+source="https://registry.npmjs.org/@moq/web-transport/-/web-transport-${version}.tgz"
+sha256="7b8919d654a486484560d2cb4f803705b37266d2e4fdb62daadb31c7cc66dbd2"
+resource "upstream_source" \
+  "https://codeload.github.com/moq-dev/web-transport/tar.gz/abc632e0ced846ba074594cff14e3cfd5d1c951c" \
+  "535e6ce6c188b3245863a1204be18889e935d5b4b65e153fd86f092ce1841958"
+# The published npm tarball's gitHead is this exact commit and upstream has no
+# web-transport-node 0.1.x release tag, so maintain the source pin manually.
+bump=false
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="web-transport.openharmony-arm64.node"
+
+prepare() {
+  command -v cmake >/dev/null || brew install -y cmake
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local rust_host
+
+  rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+  if [ "$rust_host" != "aarch64-unknown-linux-ohos" ]; then
+    echo "Expected an aarch64-unknown-linux-ohos Rust host, got: ${rust_host}" >&2
+    exit 1
+  fi
+
+  node - "$source_dir" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [sourceDir, version] = process.argv.slice(2);
+assert.equal(process.platform, "openharmony");
+assert.equal(process.arch, "arm64");
+const pkg = JSON.parse(fs.readFileSync(path.join(sourceDir, "js/web-transport/package.json"), "utf8"));
+assert.equal(pkg.name, "@moq/web-transport");
+assert.equal(pkg.version, version);
+assert.ok(fs.existsSync(path.join(sourceDir, "rs/web-transport-node/Cargo.toml")));
+NODE
+
+  cd "$source_dir"
+  # The npm tarball only ships prebuilt desktop bindings. Build the matching
+  # napi-rs cdylib from the pinned commit on the container's OpenHarmony host.
+  # Upstream does not commit Cargo.lock, so resolve its crates during build.
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --release -p web-transport-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libweb_transport_node.so"
+
+  # The pinned source commit must remain byte-identical to the published npm
+  # JavaScript surface before its native binding is replaced.
+  diff -r "$source_dir/js/web-transport/src" "$package_dir/src"
+  cmp "$source_dir/js/web-transport/napi.cjs" "$package_dir/napi.cjs"
+  cmp "$source_dir/js/web-transport/napi.d.cts" "$package_dir/napi.d.cts"
+
+  cd "$package_dir"
+  install -m 0644 "$target_dir/release/libweb_transport_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Node refuses to strip TypeScript types for files installed under
+  # node_modules, so compile the published TypeScript sources into plain ESM
+  # JavaScript and point the package entry at dist/index.js.
+  node "$port_dir/compile-typescript.mjs" "$package_dir"
+  for file in dist/*.js; do
+    node --check "$file"
+  done
+  test -s dist/index.js
+  test -s dist/session.js
+  grep -q 'from "./error.js"' dist/index.js
+  grep -q 'from "./datagrams.js"' dist/session.js
+
+  # The generated napi-rs loader already probes this package-local OpenHarmony
+  # arm64 binding before its optional platform package fallback.
+  manifest_add_files package.json dist "$native_binary"
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, version] = process.argv.slice(2);
+const file = path.join(root, "package.json");
+const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+assert.equal(pkg.name, "@moq/web-transport");
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, "module");
+pkg.exports = { ...pkg.exports, ".": "./dist/index.js" };
+pkg.types = "./src/index.ts";
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q 'process.platform === "openharmony"' napi.cjs
+  grep -qF "./${native_binary}" napi.cjs
+  node --check napi.cjs
+  grep -q "\"${native_binary}\"" package.json
+  grep -q '"dist"' package.json
+  grep -q '"./dist/index.js"' package.json
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [binary, version] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony binding must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony binding is empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony binding must not be executable");
+const contents = fs.readFileSync(binary);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "binding must be ELF");
+assert.equal(header[4], 2, "binding must be a 64-bit ELF");
+assert.equal(header[5], 1, "binding must be little-endian ELF");
+assert.equal(header.readUInt16LE(18), 183, "binding must target AArch64");
+assert.ok(contents.includes(Buffer.from(".note.ohos.ident")), "binding must carry the OpenHarmony ELF note");
+const binding = require(path.join(process.cwd(), binary));
+for (const name of [
+  "NapiClient",
+  "NapiServer",
+  "NapiSession",
+  "NapiBiStream",
+  "NapiRecvStream",
+  "NapiSendStream",
+  "NapiSendClosed",
+  "NapiRequest",
+  "NapiErrorSource",
+]) {
+  assert.ok(binding[name] !== undefined, `native binding is missing export ${name}`);
+}
+assert.equal(typeof binding.NapiClient.disableVerify, "function");
+assert.equal(typeof binding.NapiServer.bind, "function");
+assert.equal(typeof binding.NapiSendClosed.prototype.wait, "function");
+assert.equal(binding.NapiErrorSource.Stream, "stream");
+assert.equal(binding.NapiErrorSource.Session, "session");
+const client = binding.NapiClient.disableVerify();
+assert.equal(typeof client.connect, "function");
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -x "$native_binary"
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo "package must contain regular files, not symbolic links" >&2
+    exit 1
+  fi
+
+  node --check napi.cjs
+  for file in dist/*.js; do
+    node --check "$file"
+  done
+  grep -q 'process.platform === "openharmony"' napi.cjs
+  grep -qF "./${native_binary}" napi.cjs
+  grep -q "\"${native_binary}\"" package.json
+  grep -q '"dist"' package.json
+  grep -q '"./dist/index.js"' package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.equal(pkg.name, "@moq/web-transport");
+  assert.equal(pkg.version, version);
+  assert.equal(pkg.type, "module");
+  assert.equal(pkg.exports["."], "./dist/index.js");
+  assert.equal(pkg.types, "./src/index.ts");
+  assert.ok(Array.isArray(pkg.files), "published files must remain an array");
+  for (const entry of ["./src", "dist", "napi.cjs", "napi.d.cts", binary]) {
+    assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+  }
+const optional = pkg.optionalDependencies ?? {};
+for (const platform of [
+  "darwin-x64",
+  "darwin-arm64",
+  "win32-x64-msvc",
+  "linux-x64-gnu",
+  "linux-arm64-gnu",
+]) {
+  const name = `@moq/web-transport-${platform}`;
+  assert.equal(optional[name], version, `optionalDependencies[${name}] must keep the upstream version`);
+}
+assert.equal(Object.keys(optional).length, 5, "upstream desktop optional dependencies must remain intact");
+  for (const entry of [
+    "src/index.ts",
+    "src/session.ts",
+    "src/server.ts",
+    "src/request.ts",
+    "src/datagrams.ts",
+    "src/error.ts",
+    "dist/index.js",
+    "dist/session.js",
+    "dist/server.js",
+    "dist/request.js",
+    "dist/datagrams.js",
+    "dist/error.js",
+    "napi.d.cts",
+  ]) {
+    assert.ok(fs.statSync(path.join(root, entry)).size > 0, `${entry} must be published`);
+  }
+  for (const file of fs.readdirSync(path.join(root, "dist")).filter((entry) => entry.endsWith(".js"))) {
+    const source = fs.readFileSync(path.join(root, "dist", file), "utf8");
+    assert.ok(!/\bfrom\s+["']\.{1,2}\/[^"']+\.ts["']/.test(source), `${file} must not import TypeScript sources`);
+  }
+const nativePath = path.join(root, binary);
+const stat = fs.lstatSync(nativePath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony binding must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony binding is empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony binding must not be executable");
+const contents = fs.readFileSync(nativePath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "binding must be ELF");
+assert.equal(header[4], 2, "binding must be a 64-bit ELF");
+assert.equal(header[5], 1, "binding must be little-endian ELF");
+assert.equal(header.readUInt16LE(18), 183, "binding must target AArch64");
+assert.ok(contents.includes(Buffer.from(".note.ohos.ident")), "binding must carry the OpenHarmony ELF note");
+const binding = require(path.join(root, "napi.cjs"));
+for (const name of [
+  "NapiClient",
+  "NapiServer",
+  "NapiSession",
+  "NapiBiStream",
+  "NapiRecvStream",
+  "NapiSendStream",
+  "NapiSendClosed",
+  "NapiRequest",
+  "NapiErrorSource",
+]) {
+  assert.ok(binding[name] !== undefined, `loader is missing export ${name}`);
+}
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+const resolvedNative = fs.realpathSync(nativePath).replaceAll("\\", "/");
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file).replaceAll("\\", "/") === resolvedNative;
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(", ")}`,
+);
+NODE
+}
