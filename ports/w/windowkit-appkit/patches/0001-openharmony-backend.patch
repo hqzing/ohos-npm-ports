@@ -1,0 +1,22 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,8 @@
+ 'use strict';
+
+-if (process.platform !== 'darwin') {
++const isOpenHarmony = process.platform === 'openharmony';
++
++if (!isOpenHarmony && process.platform !== 'darwin') {
+   throw new Error('@windowkit/appkit is macOS-only (Core Animation backend)');
+ }
+
+@@ -11,6 +13,9 @@
+ // the npm tarball for this platform/arch (see scripts/install.js — the
+ // package works even when install scripts are disabled), then a clear error.
+ function loadNative() {
++  if (isOpenHarmony) {
++    return require('./openharmony-backend.js');
++  }
+   const candidates = [
+     'build/Release/calayers.node',
+     'build/Debug/calayers.node',

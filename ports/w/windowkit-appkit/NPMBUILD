@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+pkgname="windowkit-appkit"
+upstream="@windowkit/appkit"
+version="0.41.0"
+revision=1
+source="https://registry.npmjs.org/@windowkit/appkit/-/appkit-${version}.tgz"
+sha256="4d18c7493f755efe8faaa82fe531c4c6965680c55e98daffd2806a4b9fbb9ac9"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+backend_file="openharmony-backend.js"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream is a macOS-only AppKit/Core Animation addon. Keep the macOS
+  # loader path intact and route OpenHarmony to the portable software
+  # backend implemented in openharmony-backend.js.
+  patch -p1 <"$port_dir/patches/0001-openharmony-backend.patch"
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./openharmony-backend.js')" index.js
+  cp "$port_dir/$backend_file" "$backend_file"
+  chmod 0644 "$backend_file"
+  test -s "$backend_file"
+  test ! -L "$backend_file"
+
+  manifest_add_files package.json "$backend_file"
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+const systems = new Set(Array.isArray(pkg.os) ? pkg.os : []);
+systems.add('openharmony');
+pkg.os = [...systems];
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(pkg.os.includes('openharmony'), 'package must declare OpenHarmony support');
+assert.ok(pkg.os.includes('darwin'), 'macOS support must be preserved');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('openharmony-backend.js'), 'backend must be published');
+NODE
+  grep -q '"openharmony"' package.json
+  grep -q '"openharmony-backend.js"' package.json
+
+  node --check index.js
+  node --check "$backend_file"
+
+  # Smoke-check the loader and the backend on the OpenHarmony host.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = process.argv[2];
+const api = require(root);
+for (const name of [
+  'app', 'Window', 'Layer', 'TextLayer', 'GradientLayer', 'ShapeLayer',
+  'transaction', 'withoutAnimations', 'text', 'controls', 'permissions',
+  'notifications', 'calendars', 'screenColor', 'accessibility', 'native',
+]) {
+  assert.ok(api[name] !== undefined, `missing export ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.deepEqual(loaded, [], `OpenHarmony must not load a native addon: ${loaded.join(', ')}`);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(root, 'openharmony-backend.js')),
+  'loader did not select openharmony-backend.js',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$backend_file"
+  test ! -L "$backend_file"
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./openharmony-backend.js')" index.js
+  grep -q "OpenHarmony compatibility backend" "$backend_file"
+  node --check index.js
+  node --check "$backend_file"
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'), 'package must declare OpenHarmony support');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('index.js'), 'index.js must be published');
+assert.ok(pkg.files.includes('openharmony-backend.js'), 'OpenHarmony backend must be published');
+assert.ok(pkg.license === 'MIT', 'upstream license must be preserved');
+assert.equal(pkg.dependencies?.['node-addon-api'] !== undefined, true);
+const backend = path.join(root, 'openharmony-backend.js');
+const stat = fs.lstatSync(backend);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'backend must be a non-empty regular file');
+
+const api = require(root);
+const apiNames = [
+  'app', 'Window', 'Layer', 'TextLayer', 'GradientLayer', 'ShapeLayer',
+  'transaction', 'withoutAnimations', 'text', 'controls', 'permissions',
+  'notifications', 'calendars', 'screenColor', 'accessibility', 'native',
+];
+for (const name of apiNames) assert.ok(api[name] !== undefined, `missing export ${name}`);
+assert.equal(api.native.colorSpace(), 'sRGB');
+assert.deepEqual(api.native.transformForms(), ['translate', 'rotate', 'scale', 'matrix', 'matrix3d']);
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.deepEqual(loaded, [], `OpenHarmony must not load a native addon: ${loaded.join(', ')}`);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(root, 'openharmony-backend.js')),
+  'loader must select the packaged OpenHarmony backend',
+);
+
+const window = new api.Window({ width: 120, height: 80, title: 'port check' });
+const layer = new api.Layer();
+layer.set({ frame: [10, 12, 40, 20], backgroundColor: [1, 0, 0, 1] });
+window.root.add(layer);
+assert.equal(window.hitTest(20, 20), layer);
+const surface = api.native.createSurface(8, 8, 1);
+api.native.ctxSetFillColor(surface, 0, 1, 0, 1);
+api.native.ctxFillRect(surface, 1, 1, 3, 3);
+const pixels = api.native.ctxGetImageData(surface, 2, 2, 1, 1);
+assert.deepEqual([...pixels], [0, 255, 0, 255]);
+api.native.releaseSurface(surface);
+window.close();
+NODE
+}
