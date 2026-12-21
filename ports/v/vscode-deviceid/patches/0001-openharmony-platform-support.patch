@@ -1,0 +1,27 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -21,7 +21,8 @@
+ if (process.platform !== "win32" &&
+     process.platform !== "darwin" &&
+     process.platform !== "linux" &&
+-    process.platform !== "freebsd") {
++    process.platform !== "freebsd" &&
++    process.platform !== "openharmony") {
+     throw new Error("Unsupported platform");
+ }
+ __exportStar(require("./devdeviceid.js"), exports);
+--- a/dist/storage.js
++++ b/dist/storage.js
+@@ -57,7 +57,11 @@
+     if (process.platform === "darwin") {
+         folder = path.join(process.env.HOME, "Library", "Application Support");
+     }
+-    else if (process.platform === "linux" || process.platform === "freebsd") {
++    else if (
++        process.platform === "linux" ||
++        process.platform === "freebsd" ||
++        process.platform === "openharmony"
++    ) {
+         folder =
+             process.env.XDG_CACHE_HOME ?? path.join(process.env.HOME, ".cache");
+     }

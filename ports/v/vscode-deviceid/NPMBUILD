@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+pkgname="vscode-deviceid"
+upstream="@vscode/deviceid"
+version="0.1.6"
+revision=1
+source="https://registry.npmjs.org/@vscode/deviceid/-/deviceid-${version}.tgz"
+sha256="72330f320afbf5497fece83f56ce7c4496019490f144a6d6780a1b81ebc3323a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # OpenHarmony runs Node with process.platform === "openharmony", which
+  # upstream rejects in both its entry point and storage layer. Keep the
+  # Windows registry backend unchanged and store the device ID under the
+  # XDG cache directory on OpenHarmony, matching the Linux layout.
+  patch -p1 <"$port_dir/patches/0001-openharmony-platform-support.patch"
+
+  grep -q 'process.platform !== "openharmony"' dist/index.js
+  grep -q 'process.platform === "openharmony"' dist/storage.js
+  node --check dist/index.js
+  node --check dist/storage.js
+  node --check dist/devdeviceid.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f dist/index.js
+  test -f dist/index.d.ts
+  test -f dist/storage.js
+  test -f dist/devdeviceid.js
+  grep -q 'process.platform !== "openharmony"' dist/index.js
+  grep -q 'process.platform === "openharmony"' dist/storage.js
+  node --check dist/index.js
+  node --check dist/storage.js
+  node --check dist/devdeviceid.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.typings, './dist/index.d.ts');
+for (const name of ['fs-extra', 'node-gyp-build', 'uuid']) {
+  assert.ok(pkg.dependencies?.[name], `missing runtime dependency: ${name}`);
+}
+assert.equal(pkg.scripts?.install, 'node scripts/install.mjs');
+const indexSource = fs.readFileSync(path.join(root, 'dist', 'index.js'), 'utf8');
+assert.match(indexSource, /process\.platform !== "openharmony"/);
+const storageSource = fs.readFileSync(path.join(root, 'dist', 'storage.js'), 'utf8');
+assert.match(storageSource, /process\.platform === "openharmony"/);
+assert.match(storageSource, /XDG_CACHE_HOME/);
+assert.match(storageSource, /process\.platform === "win32"/);
+for (const file of [
+  'dist/index.js',
+  'dist/index.d.ts',
+  'dist/storage.js',
+  'dist/devdeviceid.js',
+  'scripts/install.mjs',
+  'prebuilds/win32-x64/@vscode+deviceid.node',
+  'prebuilds/win32-arm64/@vscode+deviceid.node',
+]) {
+  const stat = fs.lstatSync(path.join(root, file));
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `missing regular file: ${file}`);
+}
+console.log('main package manifest, OpenHarmony platform support, and layout OK');
+NODE
+}
