@@ -1,0 +1,23 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -32,10 +32,7 @@
+   "publishConfig": {
+     "access": "public"
+   },
+-  "os": [
+-    "darwin",
+-    "linux"
+-  ],
++  "gypfile": false,
+   "dependencies": {
+     "bindings": "^1.5.0",
+     "node-addon-api": "^8.3.1"
+@@ -57,7 +54,6 @@
+   "main": "./lib/sqlite3",
+   "types": "./lib/sqlite3.d.ts",
+   "files": [
+-    "binding.gyp",
+     "deps/common-sqlite.gypi",
+     "deps/sqlcipher-amalgamation/VERSION.txt",
+     "deps/sqlcipher-amalgamation/sqlite3.c",

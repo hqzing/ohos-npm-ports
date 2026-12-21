@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+pkgname="journeyapps-sqlcipher"
+upstream="@journeyapps/sqlcipher"
+version="6.0.0"
+revision=1
+source="https://registry.npmjs.org/@journeyapps/sqlcipher/-/sqlcipher-${version}.tgz"
+sha256="ad3ee0e551de315b230db78e2294d41868b5c166d44c0c87da35fb6b87bde54c"
+resource "upstream" \
+  "https://codeload.github.com/journeyapps/node-sqlcipher/tar.gz/refs/tags/v${version}" \
+  "8e90e36055435ebe42bff1874461b5e9ae736e7064069c506d40a01dcb0a2f8d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching source
+  # tag as a verified resource so build() can run it against the OHOS addon.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+  local brew_prefix crypto_cflags crypto_libs crypto_libdir crypto_version crypto_soname
+
+  cd "$source_dir"
+
+  # Build the bundled SQLCipher amalgamation for OpenHarmony using the
+  # container's OpenSSL, and teach the loader about packaged prebuilds.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-package.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'function getPrebuiltPath' lib/sqlite3-binding.js
+  grep -q "prebuilds" lib/sqlite3-binding.js
+  grep -q "require('bindings')('node_sqlite3.node')" lib/sqlite3-binding.js
+  node --check lib/sqlite3-binding.js
+
+  manifest_remove_script package.json install
+  manifest_add_files package.json prebuilds
+
+  brew_prefix="$(brew --prefix)"
+  export PKG_CONFIG_PATH="$brew_prefix/lib/pkgconfig:$brew_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  crypto_cflags="$(pkg-config --cflags libcrypto)"
+  crypto_libs="$(pkg-config --libs libcrypto)"
+  crypto_libdir="$(pkg-config --variable=libdir libcrypto)"
+  crypto_version="$(pkg-config --modversion libcrypto)"
+  case "$crypto_version" in
+    1.1.*) crypto_soname="libcrypto.so.1.1" ;;
+    *) crypto_soname="libcrypto.so.${crypto_version%%.*}" ;;
+  esac
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund node-gyp@12.3.0 mocha@11.7.5
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+
+  # Link against the container's OpenSSL headers and libraries, and record
+  # $ORIGIN so the packaged addon loads its bundled libcrypto on devices.
+  export CFLAGS="${CFLAGS:+$CFLAGS }$crypto_cflags"
+  export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$crypto_cflags"
+  export LDFLAGS="${LDFLAGS:+$LDFLAGS }$crypto_libs -Wl,-rpath,'\$\$ORIGIN'"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/node_sqlite3.node
+
+  # Run the complete upstream test suite against the freshly built addon.
+  cp -R "$upstream_dir/test" test
+  npm test
+  rm -rf test
+
+  # Ship the OpenHarmony prebuild together with its OpenSSL runtime library.
+  mkdir -p prebuilds/openharmony-arm64
+  llvm-strip --strip-all build/Release/node_sqlite3.node
+  cp build/Release/node_sqlite3.node prebuilds/openharmony-arm64/node_sqlite3.node
+  cp -L "$crypto_libdir/$crypto_soname" "prebuilds/openharmony-arm64/$crypto_soname"
+  chmod 0644 prebuilds/openharmony-arm64/node_sqlite3.node "prebuilds/openharmony-arm64/$crypto_soname"
+  rm -rf build node_modules
+  rm -f binding.gyp
+
+  # Verify the packaged layout loads the addon and bundled libcrypto.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const bindingDir = path.join(process.cwd(), 'prebuilds', `${process.platform}-${process.arch}`);
+const bindingPath = path.join(bindingDir, 'node_sqlite3.node');
+assert.ok(fs.existsSync(bindingPath), `missing packaged addon: ${bindingPath}`);
+const sqlite3 = require('./lib/sqlite3');
+assert.ok(require.cache[require.resolve(bindingPath)], 'loader did not select the packaged prebuild');
+const cryptoLibrary = fs.readdirSync(bindingDir).find((name) => name.startsWith('libcrypto.so.'));
+assert.ok(cryptoLibrary, 'bundled OpenSSL library is missing');
+if (process.platform === 'openharmony') {
+  const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+  assert.ok(maps.includes(path.join(bindingDir, cryptoLibrary)), 'bundled OpenSSL library was not loaded');
+}
+const db = new sqlite3.Database(':memory:');
+db.serialize(() => {
+  db.run("PRAGMA key = 'openharmony-port-build'");
+  db.run('CREATE TABLE build_check (value INTEGER)');
+  db.run('INSERT INTO build_check VALUES (42)');
+  db.get('SELECT value FROM build_check', (error, row) => {
+    assert.equal(error, null);
+    assert.deepEqual(row, { value: 42 });
+    db.close((closeError) => assert.equal(closeError, null));
+  });
+});
+NODE
+  test ! -e build
+  test ! -d node_modules
+  test ! -e test
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local crypto_libraries
+
+  cd "$source_dir"
+
+  test -s prebuilds/openharmony-arm64/node_sqlite3.node
+  crypto_libraries=(prebuilds/openharmony-arm64/libcrypto.so.*)
+  test "${#crypto_libraries[@]}" -eq 1
+  test -s "${crypto_libraries[0]}"
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test ! -e build
+  test ! -d node_modules
+  test ! -e test
+  test ! -e binding.gyp
+
+  node --check sqlite3.js
+  node --check lib/sqlite3.js
+  node --check lib/sqlite3-binding.js
+  node --check lib/index.js
+  node --check lib/trace.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.os, undefined, 'package must not restrict supported platforms');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'), 'prebuilds must be published');
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[name], undefined, `unexpected lifecycle script: ${name}`);
+}
+assert.equal(pkg.main, './lib/sqlite3');
+
+const bindingDir = path.join(process.cwd(), 'prebuilds', `${process.platform}-${process.arch}`);
+const bindingPath = path.join(bindingDir, 'node_sqlite3.node');
+assert.ok(fs.existsSync(bindingPath), `missing packaged addon: ${bindingPath}`);
+const sqlite3 = require('./lib/sqlite3');
+assert.ok(require.cache[require.resolve(bindingPath)], 'loader did not select the packaged prebuild');
+const cryptoLibrary = fs.readdirSync(bindingDir).find((name) => name.startsWith('libcrypto.so.'));
+assert.ok(cryptoLibrary, 'bundled OpenSSL library is missing');
+if (process.platform === 'openharmony') {
+  const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+  assert.ok(maps.includes(path.join(bindingDir, cryptoLibrary)), 'bundled OpenSSL library was not loaded');
+}
+const db = new sqlite3.Database(':memory:');
+db.serialize(() => {
+  db.run("PRAGMA key = 'openharmony-port-package'");
+  db.get('PRAGMA cipher_provider', (error, provider) => {
+    assert.equal(error, null);
+    assert.equal(provider.cipher_provider, process.platform === 'darwin' ? 'commoncrypto' : 'openssl');
+    db.get('PRAGMA cipher_version', (error, version) => {
+      assert.equal(error, null);
+      assert.match(version.cipher_version, /^\d+\.\d+\.\d+/);
+      db.close((closeError) => assert.equal(closeError, null));
+    });
+  });
+});
+NODE
+}
