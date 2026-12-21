@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+pkgname="passcod-faith"
+upstream="@passcod/faith"
+version="1.1.0"
+revision=1
+source="https://registry.npmjs.org/@passcod/faith/-/faith-${version}.tgz"
+sha256="d217b128b91d2e92af449e8e068e1bdea65be42f0f6a2e15a9a63e00ffe0f996"
+resource "source_repo" \
+  "https://codeload.github.com/passcod/faith/tar.gz/refs/tags/v${version}" \
+  "bfd176042a33425ea55cbeea28d1468c762a982ff6ada79316b821284b4b7110"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="faith.openharmony-arm64.node"
+rust_target="aarch64-unknown-linux-ohos"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "$rust_target"
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    fi
+  fi
+  command -v cmake >/dev/null
+  extract_source "$package_dir"
+  extract_resource "source_repo" "$source_dir"
+}
+
+build() {
+  # The container's rustc host triple is already aarch64-unknown-linux-ohos,
+  # so cargo builds the N-API cdylib directly for OpenHarmony.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  cargo build --locked --release -p web-faith-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libfaith.so"
+
+  cd "$package_dir"
+  install -m 0644 "$cargo_target_dir/release/libfaith.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # The upstream napi-rs loader already probes the package-local
+  # OpenHarmony AArch64 binding before falling back to platform packages.
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node --check index.js
+  node --check wrapper.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  node --check wrapper.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'wrapper.js');
+assert.equal(pkg.module, 'wrapper.mjs');
+assert.equal(pkg.types, 'wrapper.d.ts');
+assert.equal(pkg.scripts, undefined, 'upstream lifecycle scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'wrapper.js', 'wrapper.mjs', 'wrapper.d.ts', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 12, 'desktop platform optional dependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `${name} must track upstream ${version}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const binary = fs.readFileSync(nativeBinary);
+assert.ok(binary.length > 0, 'OpenHarmony binding must not be empty');
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(binary.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const indexSource = fs.readFileSync('index.js', 'utf8');
+assert.ok(indexSource.includes("process.platform === 'openharmony'"));
+assert.ok(indexSource.includes(`require('./${nativeBinary}')`));
+const loader = require('./index.js');
+assert.equal(typeof loader.faithFetch, 'function');
+assert.equal(typeof loader.Agent, 'function');
+assert.equal(typeof loader.errorCodes, 'function');
+assert.ok(loader.errorCodes().includes('InvalidUrl'));
+assert.equal(loader.FAITH_VERSION, version);
+const wrapper = require('./wrapper.js');
+assert.equal(typeof wrapper.fetch, 'function');
+assert.equal(typeof wrapper.Response, 'function');
+assert.equal(typeof wrapper.Agent, 'function');
+assert.equal(wrapper.FAITH_VERSION, version);
+assert.equal(wrapper.ERROR_CODES.InvalidUrl, 'InvalidUrl');
+NODE
+}
