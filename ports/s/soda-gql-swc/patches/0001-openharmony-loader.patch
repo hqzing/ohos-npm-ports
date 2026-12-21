@@ -1,0 +1,29 @@
+--- a/dist/native/index.js
++++ b/dist/native/index.js
+@@ -299,6 +299,26 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'swc.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./swc.openharmony-arm64.node')
++          } else {
++            throw new Error('Missing OpenHarmony arm64 native binding')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }

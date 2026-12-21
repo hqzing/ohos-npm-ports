@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+pkgname="soda-gql-swc"
+upstream="@soda-gql/swc"
+version="0.15.0"
+revision=1
+source="https://registry.npmjs.org/@soda-gql/swc/-/swc-${version}.tgz"
+sha256="d65f1fcda865a3c2597af5c836c9ac74de6d2e89cc7b428e19b25eab7cfc99cc"
+resource "source_tag" \
+  "https://codeload.github.com/whatasoda/soda-gql/tar.gz/refs/tags/v${version}" \
+  "1fd6ae387c0f42b11ee83587314ab7c236d75b94505d9a3683f3a5614fb17e81"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_file="swc.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir/packages/swc"
+  export CARGO_TARGET_DIR="$build_dir/target"
+
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libswc.so"
+}
+
+package() {
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+
+  cp "$build_dir/target/release/libswc.so" "dist/native/${native_file}"
+  llvm-strip --strip-all "dist/native/${native_file}"
+  chmod 0644 "dist/native/${native_file}"
+
+  # The upstream package declares "type": "module" but ships a generated
+  # CommonJS loader under dist/native. Scope that directory as CommonJS so
+  # require(), module.exports, and __dirname work when Node loads it.
+  printf '{\n  "type": "commonjs"\n}\n' >dist/native/package.json
+
+  test -s "dist/native/${native_file}"
+  test ! -L "dist/native/${native_file}"
+  node --check dist/native/index.js
+  grep -q "case 'openharmony':" dist/native/index.js
+  grep -q "${native_file}" dist/native/index.js
+
+  node - "$native_file" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [nativeFile, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'));
+for (const [name, range] of Object.entries(pkg.dependencies ?? {})) {
+  if (name.startsWith('@soda-gql/')) assert.equal(range, version, name);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@soda-gql/swc-')) assert.equal(range, version, name);
+}
+const binary = fs.readFileSync(`dist/native/${nativeFile}`);
+assert.deepEqual([...binary.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(binary[5], 1, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(binary.readUInt16LE(18), 183, 'OpenHarmony binding must be AArch64');
+const loader = fs.readFileSync('dist/native/index.js', 'utf8');
+assert.match(loader, /case 'openharmony':/);
+assert.ok(loader.includes(nativeFile));
+assert.match(loader, /Unsupported architecture on OpenHarmony/);
+assert.equal(JSON.parse(fs.readFileSync('dist/native/package.json', 'utf8')).type, 'commonjs');
+NODE
+}
