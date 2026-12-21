@@ -1,0 +1,38 @@
+diff --git a/lib/connect.c b/lib/connect.c
+--- a/lib/connect.c
++++ b/lib/connect.c
+@@ -30,7 +30,7 @@
+ #ifdef HAVE_SYS_UN_H
+ #include <sys/un.h> /* for sockaddr_un */
+ #endif
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+ #elif defined(HAVE_NETINET_TCP_H)
+ #include <netinet/tcp.h>
+diff --git a/lib/cf-socket.c b/lib/cf-socket.c
+--- a/lib/cf-socket.c
++++ b/lib/cf-socket.c
+@@ -30,7 +30,7 @@
+ #ifdef HAVE_SYS_UN_H
+ #include <sys/un.h> /* for sockaddr_un */
+ #endif
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+ #elif defined(HAVE_NETINET_TCP_H)
+ #include <netinet/tcp.h>
+diff --git a/lib/sendf.c b/lib/sendf.c
+--- a/lib/sendf.c
++++ b/lib/sendf.c
+@@ -31,2 +31,2 @@
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+diff --git a/lib/setopt.c b/lib/setopt.c
+--- a/lib/setopt.c
++++ b/lib/setopt.c
+@@ -33,2 +33,2 @@
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>

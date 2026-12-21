@@ -1,0 +1,473 @@
+#!/usr/bin/env bash
+pkgname="ossiana-node-libcurl"
+upstream="@ossiana/node-libcurl"
+version="1.10.8"
+revision=1
+source="https://registry.npmjs.org/@ossiana/node-libcurl/-/node-libcurl-${version}.tgz"
+sha256="90c000ff26f52220edb4f19e6e55d3a4e108ab4f14fcc967846e8b5d6b80ee74"
+dist_tag="latest"
+
+curl_commit="d755a5f7c009dd63a61b2c745180d8ba937cbfeb"
+boringssl_commit="1c7d52ef3e3f373302cb957089fa783d1e5fd8cd"
+nghttp2_commit="05b792901933664e7aeb7ebb8c87db81123d484a"
+ngtcp2_commit="843aa72100b508e192f119439a943028b0c6f030"
+nghttp3_commit="868e81b343d1350597b47f78a5958d60c3695aa4"
+zlib_commit="04f42ceca40f73e2978b50e93806c2a18c1281fc"
+zstd_commit="a58b48ef0e543980888a4d9d16c9072ff22135ca"
+brotli_commit="71fe6cac061ac62c0241f410fbd43a04a6b4f303"
+sfparse_commit="4b313cfd2e1b389ae632b36dcd50402307289af2"
+patches_commit="359a151e1f4d9e418b3af5c987d51d26104088d0"
+
+packages=("build/${pkgname}-${version}")
+
+resource "upstream_source" \
+  "https://codeload.github.com/Ossianaa/node-libcurl/tar.gz/refs/tags/v${version}" \
+  "b63761f830b35250610799f464dd146bb2d8e043f59a70e40c136c6169ff52f5"
+resource "patch_sources" \
+  "https://codeload.github.com/Ossianaa/node-libcurl-patches-docker/tar.gz/${patches_commit}" \
+  "982b8d6fd70ea941a07ae62f619057cf1b16a5baec245eab21a410e70fb57a55"
+resource "brotli_source" \
+  "https://codeload.github.com/google/brotli/tar.gz/${brotli_commit}" \
+  "c49076e749fdff12db1f7ae171471da38739b84be85413ec3e08408d030e9b9a"
+resource "zstd_source" \
+  "https://codeload.github.com/facebook/zstd/tar.gz/${zstd_commit}" \
+  "1a5daba35f96bcf63b259b969f8c9a32d49adaf5128cccfab455447bff678f04"
+resource "zlib_source" \
+  "https://codeload.github.com/madler/zlib/tar.gz/${zlib_commit}" \
+  "90f43a9c998740e8a0db24b0af0147033db2aaaa99423129abbd76640757cac9"
+resource "nghttp2_source" \
+  "https://codeload.github.com/nghttp2/nghttp2/tar.gz/${nghttp2_commit}" \
+  "1c817e3305e6b98c46a008165c096dde478ffeaed8408ec31e61b39256564922"
+resource "boringssl_source" \
+  "https://codeload.github.com/google/boringssl/tar.gz/${boringssl_commit}" \
+  "526c8aa7871394aa5c7ea2f46390c2c9b3135b61e24ff9f2f54a938178762eff"
+resource "nghttp3_source" \
+  "https://codeload.github.com/ngtcp2/nghttp3/tar.gz/${nghttp3_commit}" \
+  "9a47d816d524575081cc27a08781d72172537d36ed74b3fffa5674bd3d1491a1"
+resource "sfparse_source" \
+  "https://codeload.github.com/ngtcp2/sfparse/tar.gz/${sfparse_commit}" \
+  "cc8256a65a03577654941839e100b3d61fe7f7d69f2a08f9b2f17a123b580b4c"
+resource "ngtcp2_source" \
+  "https://codeload.github.com/ngtcp2/ngtcp2/tar.gz/${ngtcp2_commit}" \
+  "4b7fef286e211670bef63fa578ab4c457351b92e4fdc1a7e7510efc12e44f58e"
+resource "curl_source" \
+  "https://codeload.github.com/curl/curl/tar.gz/${curl_commit}" \
+  "9258eafb941236685417073307487901459342217c5ee801a9ff6d9ad7934f43"
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-${version}"
+patches_dir="$work_dir/patch-sources"
+brotli_source_dir="$work_dir/brotli"
+brotli_build_dir="$work_dir/brotli-build"
+brotli_install_dir="$work_dir/brotli-install"
+zstd_source_dir="$work_dir/zstd"
+zstd_build_dir="$work_dir/zstd-build"
+zstd_install_dir="$work_dir/zstd-install"
+zlib_source_dir="$work_dir/zlib"
+zlib_build_dir="$work_dir/zlib-build"
+nghttp2_source_dir="$work_dir/nghttp2"
+nghttp2_build_dir="$work_dir/nghttp2-build"
+nghttp2_install_dir="$work_dir/nghttp2-install"
+boringssl_source_dir="$work_dir/boringssl"
+boringssl_build_dir="$work_dir/boringssl-build"
+nghttp3_source_dir="$work_dir/nghttp3"
+nghttp3_build_dir="$work_dir/nghttp3-build"
+nghttp3_install_dir="$work_dir/nghttp3-install"
+ngtcp2_source_dir="$work_dir/ngtcp2"
+ngtcp2_build_dir="$work_dir/ngtcp2-build"
+ngtcp2_install_dir="$work_dir/ngtcp2-install"
+curl_source_dir="$work_dir/curl"
+curl_build_dir="$work_dir/curl-build"
+addon_output="$work_dir/build-output/bao_curl_node_addon.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location> and the libc++ ABI from
+  # llvm@22; the SDK clang 15 predates it. llvm@22 conflicts with the
+  # unversioned ohos-sdk clang links, so unlink ohos-sdk first. CMake and
+  # Ninja build the pinned BoringSSL/libcurl stack from source for OHOS.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja llvm@22 lld@22
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "patch_sources" "$patches_dir"
+
+  extract_resource "brotli_source" "$brotli_source_dir"
+  extract_resource "zstd_source" "$zstd_source_dir"
+  extract_resource "zlib_source" "$zlib_source_dir"
+  extract_resource "nghttp2_source" "$nghttp2_source_dir"
+  extract_resource "boringssl_source" "$boringssl_source_dir"
+  extract_resource "nghttp3_source" "$nghttp3_source_dir"
+  extract_resource "sfparse_source" "$nghttp3_source_dir/lib/sfparse"
+  extract_resource "ngtcp2_source" "$ngtcp2_source_dir"
+  extract_resource "curl_source" "$curl_source_dir"
+
+  test -f "$package_dir/dist/index.js"
+  test -f "$source_dir/binding.gyp"
+  test -f "$patches_dir/curl-${curl_commit}.patch"
+  test -f "$patches_dir/boringssl-${boringssl_commit}.patch"
+  test -f "$patches_dir/nghttp3-${nghttp3_commit}.patch"
+  test -f "$patches_dir/ngtcp2-${ngtcp2_commit}.patch"
+}
+
+build() {
+  local brew_prefix llvm_bin lld_bin jobs file
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  lld_bin="$brew_prefix/opt/lld@22/bin"
+  export PATH="$llvm_bin:$lld_bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  jobs="${JOBS:-$(nproc)}"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  [ "$("$llvm_bin/clang" -dumpmachine)" = "aarch64-unknown-linux-ohos" ]
+
+  # Apply the pinned upstream fingerprint patches, then the OpenHarmony
+  # header fix that avoids the linux/tcp.h vs sys/socket.h redefinition.
+  (cd "$boringssl_source_dir" && patch -p1 --batch <"$patches_dir/boringssl-${boringssl_commit}.patch")
+  (cd "$nghttp3_source_dir" && patch -p1 --batch <"$patches_dir/nghttp3-${nghttp3_commit}.patch")
+  (cd "$ngtcp2_source_dir" && patch -p1 --batch <"$patches_dir/ngtcp2-${ngtcp2_commit}.patch")
+  (cd "$curl_source_dir" && patch -p1 --batch <"$patches_dir/curl-${curl_commit}.patch" && patch -p1 --batch <"$NPMBUILD_DIR/patches/0001-openharmony-curl-headers.patch")
+
+  grep -q 'SSL_CTX_set_ciphersuites_quic' "$boringssl_source_dir/include/openssl/ssl.h"
+  grep -q 'ngtcp2_conn_set_local_transport_params_custom' "$ngtcp2_source_dir/lib/includes/ngtcp2/ngtcp2.h"
+  grep -q 'fp_ivlen' "$nghttp3_source_dir/lib/includes/nghttp3/nghttp3.h"
+  grep -q 'CURLOPT_HTTP3_FP_QUIC' "$curl_source_dir/include/curl/curl.h"
+  grep -q 'CURLOPT_TLS_VERIFY_SIGALGS' "$curl_source_dir/include/curl/curl.h"
+  for file in connect.c cf-socket.c sendf.c setopt.c; do
+    grep -q 'defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)' "$curl_source_dir/lib/$file"
+  done
+
+  rm -rf "$brotli_build_dir" "$brotli_install_dir"
+  cmake -S "$brotli_source_dir" -B "$brotli_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$brotli_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DBUILD_SHARED_LIBS=0 \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$brotli_build_dir" --target install --parallel "$jobs"
+  test -s "$brotli_install_dir/lib/libbrotlidec.a"
+  test -s "$brotli_install_dir/lib/libbrotlicommon.a"
+
+  rm -rf "$zstd_build_dir" "$zstd_install_dir"
+  cmake -S "$zstd_source_dir/build/cmake" -B "$zstd_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$zstd_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DZSTD_BUILD_PROGRAMS=OFF \
+    -DZSTD_BUILD_TESTS=OFF \
+    -DZSTD_BUILD_SHARED=OFF \
+    -DZSTD_BUILD_STATIC=ON \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$zstd_build_dir" --target install --parallel "$jobs"
+  test -s "$zstd_install_dir/lib/libzstd.a"
+
+  rm -rf "$zlib_build_dir"
+  cmake -S "$zlib_source_dir" -B "$zlib_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DZLIB_BUILD_EXAMPLES=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$zlib_build_dir" --target zlibstatic --parallel "$jobs"
+  test -s "$zlib_build_dir/libz.a"
+
+  rm -rf "$nghttp2_build_dir" "$nghttp2_install_dir"
+  cmake -S "$nghttp2_source_dir" -B "$nghttp2_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$nghttp2_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DENABLE_SHARED_LIB=OFF \
+    -DENABLE_STATIC_LIB=ON \
+    -DENABLE_APP=OFF \
+    -DENABLE_HPACK_TOOLS=OFF \
+    -DENABLE_EXAMPLES=OFF \
+    -DBUILD_TESTING=OFF
+  cmake --build "$nghttp2_build_dir" --target install --parallel "$jobs"
+  test -s "$nghttp2_install_dir/lib/libnghttp2.a"
+
+  rm -rf "$boringssl_build_dir"
+  cmake -S "$boringssl_source_dir" -B "$boringssl_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=OFF \
+    -DBENCHMARK_ENABLE_TESTING=OFF \
+    -DBUILD_SHARED_LIBS=0 \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=1 \
+    -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY="$boringssl_build_dir/lib" \
+    -DCMAKE_C_FLAGS="-Wno-stringop-overflow"
+  cmake --build "$boringssl_build_dir" --target ssl crypto --parallel "$jobs"
+  test -s "$boringssl_build_dir/lib/libssl.a"
+  test -s "$boringssl_build_dir/lib/libcrypto.a"
+  mkdir -p "$boringssl_build_dir/include"
+  cp -R "$boringssl_source_dir/include/." "$boringssl_build_dir/include/"
+
+  rm -rf "$nghttp3_build_dir" "$nghttp3_install_dir"
+  cmake -S "$nghttp3_source_dir" -B "$nghttp3_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$nghttp3_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DENABLE_SHARED_LIB=OFF \
+    -DENABLE_STATIC_LIB=ON \
+    -DENABLE_LIB_ONLY=1 \
+    -DBUILD_TESTING=OFF
+  cmake --build "$nghttp3_build_dir" --target install --parallel "$jobs"
+  test -s "$nghttp3_install_dir/lib/libnghttp3.a"
+
+  rm -rf "$ngtcp2_build_dir" "$ngtcp2_install_dir"
+  cmake -S "$ngtcp2_source_dir" -B "$ngtcp2_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$ngtcp2_install_dir" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DENABLE_SHARED_LIB=OFF \
+    -DENABLE_STATIC_LIB=ON \
+    -DENABLE_LIB_ONLY=1 \
+    -DENABLE_OPENSSL=OFF \
+    -DENABLE_BORINGSSL=1 \
+    -DBUILD_TESTING=OFF \
+    -DBORINGSSL_INCLUDE_DIR="$boringssl_source_dir/include" \
+    -DBORINGSSL_LIBRARIES="$boringssl_build_dir/lib/libssl.a;$boringssl_build_dir/lib/libcrypto.a"
+  cmake --build "$ngtcp2_build_dir" --target install --parallel "$jobs"
+  test -s "$ngtcp2_install_dir/lib/libngtcp2.a"
+  test -s "$ngtcp2_install_dir/lib/libngtcp2_crypto_boringssl.a"
+
+  rm -rf "$curl_build_dir"
+  cmake -S "$curl_source_dir" -B "$curl_build_dir" -G Ninja \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DBUILD_SHARED_LIBS=0 \
+    -DOPENSSL_ROOT_DIR="$boringssl_build_dir" \
+    -DOPENSSL_INCLUDE_DIR="$boringssl_build_dir/include" \
+    -DOPENSSL_SSL_LIBRARY="$boringssl_build_dir/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$boringssl_build_dir/lib/libcrypto.a" \
+    -DHAVE_SSL_CTX_SET_QUIC_METHOD=1 \
+    -DZLIB_INCLUDE_DIR="$zlib_source_dir" \
+    -DZLIB_LIBRARY="$zlib_build_dir/libz.a" \
+    -DUSE_NGHTTP2=1 \
+    -DNGHTTP2_INCLUDE_DIR="$nghttp2_install_dir/include" \
+    -DNGHTTP2_LIBRARY="$nghttp2_install_dir/lib/libnghttp2.a" \
+    -DUSE_NGTCP2=1 \
+    -DNGTCP2_INCLUDE_DIR="$ngtcp2_install_dir/include" \
+    -DNGTCP2_LIBRARY="$ngtcp2_install_dir/lib/libngtcp2.a" \
+    -Dngtcp2_crypto_boringssl_LIBRARY="$ngtcp2_install_dir/lib/libngtcp2_crypto_boringssl.a" \
+    -DNGHTTP3_INCLUDE_DIR="$nghttp3_install_dir/include" \
+    -DNGHTTP3_LIBRARY="$nghttp3_install_dir/lib/libnghttp3.a" \
+    -DCURL_ZSTD=1 \
+    -DZstd_INCLUDE_DIR="$zstd_install_dir/include" \
+    -DZstd_LIBRARY="$zstd_install_dir/lib/libzstd.a" \
+    -DCURL_BROTLI=1 \
+    -DBROTLI_INCLUDE_DIR="$brotli_install_dir/include" \
+    -DBROTLIDEC_LIBRARY="$brotli_install_dir/lib/libbrotlidec.a" \
+    -DBROTLICOMMON_LIBRARY="$brotli_install_dir/lib/libbrotlicommon.a" \
+    -DENABLE_WEBSOCKETS=1 \
+    -DBUILD_CURL_EXE=0 \
+    -DBUILD_TESTING=OFF \
+    -DCURL_USE_LIBPSL=OFF \
+    -DCURL_USE_LIBSSH2=OFF \
+    -DCURL_USE_LIBSSH=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=1 \
+    -DCMAKE_C_FLAGS="-I$boringssl_build_dir/include"
+  cmake --build "$curl_build_dir" --target libcurl_static --parallel "$jobs"
+  test -s "$curl_build_dir/lib/libcurl.a"
+  grep -q '^HAVE_BORINGSSL:INTERNAL=1' "$curl_build_dir/CMakeCache.txt"
+  grep -q '^#define USE_OPENSSL 1' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_NGTCP2 1' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_NGHTTP3 1' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_WEBSOCKETS 1' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define HAVE_BROTLI 1' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define HAVE_ZSTD 1' "$curl_build_dir/lib/curl_config.h"
+
+  cd "$source_dir"
+  npm install --ignore-scripts --include=dev --omit=optional --no-audit --no-fund --no-package-lock
+  test -f node_modules/node-addon-api/napi.h
+  test -f node_modules/express/package.json
+  test ! -d node_modules/@ossiana
+
+  mkdir -p "$work_dir/build-output"
+  "$llvm_bin/clang++" -shared -fPIC -std=gnu++20 -O2 -fexceptions -frtti \
+    -DNAPI_CPP_EXCEPTIONS \
+    -DBUILDING_NODE_EXTENSION \
+    -DNODE_GYP_MODULE_NAME=bao_curl_node_addon \
+    -DUSING_UV_SHARED=1 \
+    -DUSING_V8_SHARED=1 \
+    -DCURL_STATICLIB \
+    -DNGHTTP2_STATICLIB \
+    "-I$brew_prefix/include/node" \
+    "-I$source_dir/node_modules/node-addon-api" \
+    "-I$source_dir/src/libcurl/include" \
+    "$source_dir/src/libcurl/bao_curl_node_addon.cpp" \
+    "$source_dir/src/libcurl/bao_curl.cpp" \
+    "$source_dir/src/libcurl/bao_curl_multi.cpp" \
+    "$source_dir/src/libcurl/bao_curl_websocket.cpp" \
+    "$source_dir/src/libcurl/utils.cpp" \
+    "$curl_build_dir/lib/libcurl.a" \
+    "$zlib_build_dir/libz.a" \
+    "$brotli_install_dir/lib/libbrotlidec.a" \
+    "$brotli_install_dir/lib/libbrotlicommon.a" \
+    "$zstd_install_dir/lib/libzstd.a" \
+    "$ngtcp2_install_dir/lib/libngtcp2.a" \
+    "$ngtcp2_install_dir/lib/libngtcp2_crypto_boringssl.a" \
+    "$nghttp3_install_dir/lib/libnghttp3.a" \
+    "$nghttp2_install_dir/lib/libnghttp2.a" \
+    "$boringssl_build_dir/lib/libssl.a" \
+    "$boringssl_build_dir/lib/libcrypto.a" \
+    -lpthread -ldl \
+    -o "$addon_output"
+  test -s "$addon_output"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_output"
+  chmod 0644 "$addon_output"
+
+  mkdir -p "$package_dir/build/Release" "$source_dir/build/Release"
+  install -m 0644 "$addon_output" "$package_dir/build/Release/bao_curl_node_addon.node"
+  install -m 0644 "$addon_output" "$source_dir/build/Release/bao_curl_node_addon.node"
+
+  cd "$package_dir"
+  patch -p1 --batch <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'case "openharmony"' scripts/postinstall.js
+  grep -q '../build/Release/bao_curl_node_addon.node' scripts/postinstall.js
+  node --check scripts/bindings.js
+  node --check scripts/postinstall.js
+  node --check dist/index.js
+  node --check dist/libcurl.js
+  node --check dist/libcurlWebSocket.js
+
+  node - "$package_dir/build/Release/bao_curl_node_addon.node" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(file, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'addon must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+NODE
+
+  # Run the complete upstream suite against the freshly built OHOS addon.
+  cp -R "$package_dir/dist" "$source_dir/"
+  cp "$package_dir/scripts/postinstall.js" "$source_dir/scripts/postinstall.js"
+  cp "$package_dir/scripts/bindings.js" "$source_dir/scripts/bindings.js"
+  (cd "$source_dir" && node test/libcurl_test.js)
+
+  cd "$package_dir"
+  manifest_clear_scripts package.json
+  manifest_add_files package.json 'build/Release/bao_curl_node_addon.node'
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e test
+  test ! -L build/Release/bao_curl_node_addon.node
+  test -s build/Release/bao_curl_node_addon.node
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q 'case "openharmony"' scripts/postinstall.js
+  grep -q '../build/Release/bao_curl_node_addon.node' scripts/postinstall.js
+  node --check scripts/bindings.js
+  node --check scripts/postinstall.js
+  node --check dist/index.js
+  node --check dist/libcurl.js
+  node --check dist/libcurlWebSocket.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+for (const entry of ['dist/', 'LICENSE', 'package.json', 'readme.md', 'scripts/postinstall.js', 'scripts/bindings.js', 'build/Release/bao_curl_node_addon.node']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.equal(pkg.gypfile, undefined, 'gypfile must not trigger install-time builds');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'upstream desktop optional packages must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@ossiana/node-libcurl-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must match ${version}`);
+}
+const addon = 'build/Release/bao_curl_node_addon.node';
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(16), 3);
+assert.equal(header.readUInt16LE(18), 183);
+const bindings = require('./scripts/bindings');
+assert.equal(typeof bindings.BaoLibCurl, 'function');
+assert.equal(typeof bindings.processRequestHeaders, 'function');
+assert.equal(typeof bindings.processRequestHeadersV2, 'function');
+assert.ok(require.cache[path.resolve(addon)], 'loader did not load the bundled OpenHarmony addon');
+const postinstall = require('./scripts/postinstall');
+assert.equal(typeof postinstall.BaoLibCurl, 'function');
+const lib = require('./dist/index.js');
+for (const name of ['LibCurl', 'LibCurlWebSocket', 'fetch', 'requests', 'LibCurlTLSVerifySigalgs']) {
+  assert.ok(lib[name], `missing export ${name}`);
+}
+assert.equal(typeof lib.fetch, 'function');
+assert.equal(typeof lib.requests.session, 'function');
+assert.equal(typeof lib.LibCurlWebSocket, 'function');
+assert.equal(typeof lib.LibCurl, 'function');
+assert.equal(typeof lib.LibCurlTLSVerifySigalgs.ml_dsa_44, 'number');
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { fetch, requests } = require('./dist/index.js');
+(async () => {
+  const server = http.createServer((_request, response) => {
+    response.setHeader('x-port', 'ok');
+    response.end('openharmony-libcurl');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(response.status(), 200);
+    assert.equal(await response.text(), 'openharmony-libcurl');
+    assert.equal((await response.headers()).get('x-port'), 'ok');
+    const session = requests.session();
+    const result = await session.get(`http://127.0.0.1:${port}/`);
+    assert.equal(result.status, 200);
+    assert.equal(result.text, 'openharmony-libcurl');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}

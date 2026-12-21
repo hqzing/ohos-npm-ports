@@ -1,0 +1,16 @@
+diff --git a/scripts/postinstall.js b/scripts/postinstall.js
+--- a/scripts/postinstall.js
++++ b/scripts/postinstall.js
+@@ -26,3 +26,12 @@
+ switch (platform) {
++    case "openharmony":
++        try {
++            nativeBinding = require("../build/Release/bao_curl_node_addon.node");
++        } catch (e) {
++            loadError = e;
++        }
++
++        break;
++
+     case "android":
+         throw new Error(`Unsupported architecture on Android ${arch}`);
