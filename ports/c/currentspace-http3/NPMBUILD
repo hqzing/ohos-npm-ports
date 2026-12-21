@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+pkgname="currentspace-http3"
+upstream="@currentspace/http3"
+version="1.0.1"
+revision=1
+source="https://registry.npmjs.org/@currentspace/http3/-/http3-${version}.tgz"
+sha256="d3935f0c2d69964b8987e9d58c16f7c54b162c1714cd2ea0503f488644d4ac83"
+resource "upstream_source" \
+  "https://codeload.github.com/currentspace/http3/tar.gz/refs/tags/v${version}" \
+  "7f12919a0e0023dd3333f1ce61aa902a57a57933736247f1baf686e8b9a8fba7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="http3.openharmony-arm64.node"
+
+prepare() {
+  # BoringSSL builds through CMake.
+  brew install -y cmake
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  # OpenHarmony ships libc++ instead of libstdc++, so tell boring-sys which C++
+  # runtime to link. OpenHarmony's musl thread teardown crashes inside
+  # jemalloc's tcache_destroy when native workers exit, so build with the
+  # system allocator while keeping N-API, OS transport, and qlog support.
+  BORING_BSSL_RUST_CPPLIB=c++ cargo build --locked --release --lib \
+    --no-default-features --features node-api,os-runtime,qlog-files \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libhttp3.so"
+
+  cd "$package_dir"
+  # The Rust transport targets the Linux poll/io_uring drivers on OpenHarmony,
+  # so make runtime metadata report those drivers instead of kqueue.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-runtime-driver.patch"
+  grep -q "platform === 'linux' || platform === 'openharmony'" dist/runtime.js
+
+  cp "$CARGO_TARGET_DIR/release/libhttp3.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  # Upstream's generated loader already probes ./http3.openharmony-arm64.node
+  # on OpenHarmony before optional platform packages.
+  node --check index.js
+  node --check dist/index.js
+  node --check dist/runtime.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "process.arch === 'arm64'" index.js
+  grep -q "./$native_binary" index.js
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node - "$native_binary" "${version}" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [binary, version] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binding = require(`./${binary}`);
+assert.equal(binding.version(), version);
+for (const name of ['NativeWorkerServer', 'NativeWorkerClient', 'NativeQuicServer', 'NativeQuicClient']) {
+  assert.equal(typeof binding[name], 'function', `missing native export ${name}`);
+}
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  node --check dist/index.js
+  node --check dist/runtime.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./$native_binary" index.js
+  grep -q "platform === 'linux' || platform === 'openharmony'" dist/runtime.js
+
+  node - "${version}" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.bin?.http3, 'bin/http3.cjs');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const entry of ['dist', 'bin', 'LICENSE', 'index.js', 'index.d.ts', 'http3.openharmony-arm64.node']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal('packageManager' in pkg, false, 'packageManager pin must be removed');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 6, 'upstream desktop optional platform packages must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@currentspace/http3-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const stat = fs.lstatSync('http3.openharmony-arm64.node');
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('http3.openharmony-arm64.node', 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'OpenHarmony binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require('./index.js');
+assert.equal(native.version(), version);
+assert.equal(native.__napiBindingTarget, 'native');
+for (const name of ['NativeWorkerServer', 'NativeWorkerClient', 'NativeQuicServer', 'NativeQuicClient']) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+const indexSource = fs.readFileSync('index.js', 'utf8');
+assert.ok(indexSource.includes("process.platform === 'openharmony'"));
+assert.ok(indexSource.includes('./http3.openharmony-arm64.node'));
+JS
+}

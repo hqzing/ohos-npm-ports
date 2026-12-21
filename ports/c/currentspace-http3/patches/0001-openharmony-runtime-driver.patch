@@ -1,0 +1,11 @@
+--- a/dist/runtime.js
++++ b/dist/runtime.js
+@@ -93,7 +93,7 @@
+     // driver, so it is not platform-dependent like 'fast'/'portable' are.
+     if (mode === 'wasm')
+         return 'wasm';
+-    if (platform === 'linux') {
++    if (platform === 'linux' || platform === 'openharmony') {
+         return mode === 'fast' ? 'io_uring' : 'poll';
+     }
+     return 'kqueue';
