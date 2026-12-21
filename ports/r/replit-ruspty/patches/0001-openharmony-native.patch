@@ -1,0 +1,223 @@
+--- a/Cargo.toml	2026-12-21 04:57:56.909886556 +0000
++++ b/Cargo.toml	2026-12-21 04:58:00.786580832 +0000
+@@ -17,7 +17,7 @@
+ # Default enable napi4 feature, see https://nodejs.org/api/n-api.html#node-api-version-matrix
+ napi = { version = "2.12.2", default-features = false, features = ["napi4"] }
+ napi-derive = "2.12.2"
+-nix = { version = "0.29.0", features = ["fs", "term", "poll", "signal", "ptrace"] }
++nix = { version = "0.32.0", features = ["fs", "term", "poll", "signal", "ptrace"] }
+
+ [target.'cfg(target_os = "linux")'.dependencies]
+ anyhow = "1.0.94"
+--- a/src/bin/ruspty-sandbox.rs	2026-12-21 04:57:56.922841040 +0000
++++ b/src/bin/ruspty-sandbox.rs	2026-12-21 04:58:00.789290365 +0000
+@@ -13,12 +13,12 @@
+ //! stdout and stderr are inherited, the command's exit status becomes this process's exit status,
+ //! and a rule violation prints the rule's message to stderr and exits with 254.
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ #[allow(dead_code)]
+ #[path = "../sandbox.rs"]
+ mod sandbox;
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ fn main() {
+   use std::os::unix::process::CommandExt;
+
+@@ -53,13 +53,13 @@
+   };
+ }
+
+-#[cfg(not(target_os = "linux"))]
++#[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
+ fn main() {
+   eprintln!("ruspty-sandbox is only supported on Linux");
+   std::process::exit(1);
+ }
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ fn parse_args(args: &[String]) -> anyhow::Result<(sandbox::Options, Option<String>, Vec<String>)> {
+   use anyhow::{bail, Context};
+
+@@ -94,7 +94,7 @@
+   bail!("missing -- before the command")
+ }
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ fn parse_rules(json: &str) -> anyhow::Result<Vec<sandbox::Rule>> {
+   use anyhow::{bail, Context};
+   use serde_json::Value;
+--- a/src/lib.rs	2026-12-21 04:57:56.916202551 +0000
++++ b/src/lib.rs	2026-12-21 04:58:00.787991875 +0000
+@@ -2,8 +2,8 @@
+ use std::fs::File;
+ use std::io::ErrorKind;
+ use std::io::{Error, Write};
+-use std::os::fd::{AsRawFd, OwnedFd};
+-use std::os::fd::{FromRawFd, IntoRawFd, RawFd};
++use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
++use std::os::fd::{FromRawFd, IntoRawFd};
+ use std::os::unix::process::CommandExt;
+ use std::process::{Command, Stdio};
+ use std::thread;
+@@ -22,7 +22,7 @@
+ #[macro_use]
+ extern crate napi_derive;
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ mod sandbox;
+
+ #[napi]
+@@ -110,7 +110,7 @@
+   #[napi(constructor)]
+   #[allow(dead_code)]
+   pub fn new(_env: Env, opts: PtyOptions) -> Result<Self, napi::Error> {
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
+     if opts.cgroup_path.is_some() {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -118,7 +118,7 @@
+       ));
+     }
+
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
+     if opts.sandbox.is_some() {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -126,7 +126,7 @@
+       ));
+     }
+
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
+     if opts.apparmor_profile.is_some() {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -134,7 +134,7 @@
+       ));
+     }
+
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(any(not(target_os = "linux"), target_env = "ohos"))]
+     if opts.new_cgroup_namespace.unwrap_or(false) {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -142,7 +142,7 @@
+       ));
+     }
+
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+     if opts.new_cgroup_namespace.unwrap_or(false) && opts.cgroup_path.is_none() {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -150,7 +150,7 @@
+       ));
+     }
+
+-    #[cfg(target_os = "linux")]
++    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+     if opts.sandbox.is_some() && opts.cgroup_path.is_none() {
+       return Err(napi::Error::new(
+         napi::Status::GenericFailure,
+@@ -221,7 +221,7 @@
+       // this is all run in the context of the child process
+       cmd.pre_exec(move || {
+         // set the cgroup if specified
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+         if let Some(cgroup_path) = &opts.cgroup_path {
+           let pid = libc::getpid();
+           let cgroup_procs = format!("{}/cgroup.procs", cgroup_path);
+@@ -238,7 +238,7 @@
+           }
+         }
+
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+         sandbox::prepare_sandbox(
+           opts.sandbox.as_ref().map(|sandbox_opts| sandbox::Options {
+             rules: sandbox_opts
+@@ -282,13 +282,29 @@
+
+         // just to be safe, mark every single file descriptor as close-on-exec.
+         // needs to use the raw syscall to avoid dependencies on newer versions of glibc.
+-        #[cfg(target_os = "linux")]
++        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+         libc::syscall(
+           libc::SYS_close_range,
+           3,
+           libc::c_uint::MAX,
+           libc::CLOSE_RANGE_CLOEXEC as c_int,
+         );
++        // OpenHarmony kernels may reject close_range with SIGSYS instead of
++        // returning ENOSYS, so use a bounded fcntl loop for the child instead.
++        #[cfg(all(target_os = "linux", target_env = "ohos"))]
++        {
++          let mut limit: libc::rlimit = std::mem::zeroed();
++          let max_fd = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
++            limit.rlim_cur.min(65536) as c_int
++          } else {
++            1024
++          };
++          let mut fd = 3;
++          while fd < max_fd {
++            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
++            fd += 1;
++          }
++        }
+
+         // set input modes
+         let user_fd = OwnedFd::from_raw_fd(raw_user_fd);
+@@ -424,7 +440,7 @@
+ #[napi]
+ #[allow(dead_code)]
+ fn set_close_on_exec(fd: i32, close_on_exec: bool) -> Result<(), napi::Error> {
+-  let old_flags = match fcntl(fd as RawFd, FcntlArg::F_GETFD) {
++  let old_flags = match fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, FcntlArg::F_GETFD) {
+     Ok(flags) => FdFlag::from_bits_truncate(flags),
+     Err(err) => {
+       return Err(napi::Error::new(
+@@ -440,7 +456,7 @@
+     return Ok(());
+   }
+
+-  if let Err(err) = fcntl(fd as RawFd, FcntlArg::F_SETFD(new_flags)) {
++  if let Err(err) = fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, FcntlArg::F_SETFD(new_flags)) {
+     return Err(napi::Error::new(
+       GenericFailure,
+       format!("fcntl F_SETFD: {}", err,),
+@@ -455,7 +471,7 @@
+ #[napi]
+ #[allow(dead_code)]
+ fn get_close_on_exec(fd: i32) -> Result<bool, napi::Error> {
+-  match fcntl(fd as RawFd, FcntlArg::F_GETFD) {
++  match fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, FcntlArg::F_GETFD) {
+     Ok(flags) => Ok(FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC)),
+     Err(err) => Err(napi::Error::new(
+       GenericFailure,
+@@ -467,7 +483,7 @@
+ /// Set the file descriptor to be non-blocking.
+ #[allow(dead_code)]
+ fn set_nonblocking(fd: i32) -> Result<(), napi::Error> {
+-  let old_flags = match fcntl(fd, FcntlArg::F_GETFL) {
++  let old_flags = match fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, FcntlArg::F_GETFL) {
+     Ok(flags) => OFlag::from_bits_truncate(flags),
+     Err(err) => {
+       return Err(napi::Error::new(
+@@ -480,7 +496,7 @@
+   let mut new_flags = old_flags;
+   new_flags.set(OFlag::O_NONBLOCK, true);
+   if old_flags != new_flags {
+-    if let Err(err) = fcntl(fd, FcntlArg::F_SETFL(new_flags)) {
++    if let Err(err) = fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, FcntlArg::F_SETFL(new_flags)) {
+       return Err(napi::Error::new(
+         GenericFailure,
+         format!("fcntl F_SETFL: {}", err),

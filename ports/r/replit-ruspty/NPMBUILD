@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="replit-ruspty"
+upstream="@replit/ruspty"
+version="3.9.1"
+revision=1
+source="https://registry.npmjs.org/@replit/ruspty/-/ruspty-${version}.tgz"
+sha256="e2974f9531f3bd0926c6088fd9d9b646b0bcd46c8daa0a5fa4a56cf15f944030"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  # The npm tarball contains the complete Rust crate and generated JS loaders,
+  # but no OpenHarmony binding. Adapt the native crate for the OHOS target and
+  # teach both loaders to select the binding bundled with the main package.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+
+  grep -q 'nix = { version = "0.32.0"' Cargo.toml
+  grep -q 'not(target_env = "ohos")' src/lib.rs
+  grep -q 'target_env = "ohos"' src/lib.rs
+  grep -q 'not(target_env = "ohos")' src/bin/ruspty-sandbox.rs
+  grep -q "case 'openharmony':" index.js
+  grep -q 'case "openharmony":' dist/wrapper.js
+
+  # This container's rustc host triple is already aarch64-unknown-linux-ohos,
+  # so cargo builds the N-API cdylib directly for OpenHarmony. The patched crate
+  # uses nix 0.32 for OHOS target_env support, keeps ptrace sandbox support for
+  # desktop Linux, rejects sandbox/cgroup options on OHOS, and replaces the
+  # close_range child probe with a bounded fcntl loop that cannot SIGSYS.
+  cargo build --release --lib
+
+  test -s target/release/libreplit_ruspty.so
+  mkdir -p dist
+  cp target/release/libreplit_ruspty.so ruspty.openharmony-arm64.node
+  llvm-strip --strip-all ruspty.openharmony-arm64.node
+  chmod 0644 ruspty.openharmony-arm64.node
+  rm -rf target Cargo.lock
+
+  test -s ruspty.openharmony-arm64.node
+  test ! -L ruspty.openharmony-arm64.node
+  test ! -e target
+  test ! -e Cargo.lock
+
+  node --check index.js
+  node --check dist/wrapper.js
+
+  # Verify both package entry loaders select the bundled OpenHarmony binding
+  # and that real PTY sessions work in the packaged layout.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const wrapper = require('./dist/wrapper.js');
+const index = require('./index.js');
+assert.equal(wrapper.Operation.Modify, 'Modify');
+assert.equal(wrapper.Operation.Delete, 'Delete');
+assert.equal(index.MIN_U16_VALUE, 0);
+assert.equal(index.MAX_U16_VALUE, 65535);
+assert.deepEqual([...index.getSyntheticEofSequence()], [0x1b, 0x5d, 0x37, 0x38, 0x37, 0x38, 0x1b, 0x5c]);
+
+const header = fs.readFileSync('ruspty.openharmony-arm64.node').subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const fd = fs.openSync('/dev/null', 'r');
+try {
+  index.setCloseOnExec(fd, true);
+  assert.equal(index.getCloseOnExec(fd), true);
+  index.setCloseOnExec(fd, false);
+  assert.equal(index.getCloseOnExec(fd), false);
+} finally {
+  fs.closeSync(fd);
+}
+
+assert.throws(
+  () => new wrapper.Pty({
+    command: process.execPath,
+    args: ['-e', ''],
+    sandbox: { rules: [] },
+    onExit: () => {},
+  }),
+  /sandbox is only supported on Linux/,
+);
+assert.throws(() => wrapper.getSandboxBinaryPath(), /only available on Linux x64/);
+
+(async () => {
+  const result = await new Promise((resolve, reject) => {
+    let output = '';
+    const pty = new wrapper.Pty({
+      command: process.execPath,
+      args: ['-e', 'console.log("ohos-pty-ok"); process.exit(17);'],
+      envs: { PATH: process.env.PATH ?? '' },
+      size: { rows: 24, cols: 80 },
+      onExit: (error, code) => resolve({ error, code, output, pty }),
+    });
+    const timer = setTimeout(() => reject(new Error(`PTY timeout: ${JSON.stringify(output)}`)), 10000);
+    timer.unref();
+    pty.read.on('data', (chunk) => { output += chunk.toString(); });
+  });
+  assert.equal(result.error, null);
+  assert.equal(result.code, 17);
+  assert.match(result.output, /ohos-pty-ok/);
+  assert.equal(result.pty.pid > 0, true);
+  const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+  assert.ok(shared.some((file) => file.endsWith('/ruspty.openharmony-arm64.node')));
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s ruspty.openharmony-arm64.node
+  test ! -L ruspty.openharmony-arm64.node
+  test ! -e target
+  test ! -e Cargo.lock
+  node --check index.js
+  node --check dist/wrapper.js
+  grep -q 'not(target_env = "ohos")' src/lib.rs
+  grep -q 'target_env = "ohos"' src/lib.rs
+  grep -q 'not(target_env = "ohos")' src/bin/ruspty-sandbox.rs
+  grep -q "case 'openharmony':" index.js
+  grep -q 'case "openharmony":' dist/wrapper.js
+  grep -q 'ruspty.openharmony-arm64.node' index.js
+  grep -q 'ruspty.openharmony-arm64.node' dist/wrapper.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/wrapper.js');
+assert.equal(pkg.types, 'dist/wrapper.d.ts');
+if (Array.isArray(pkg.files)) {
+  assert.ok(pkg.files.includes('ruspty.openharmony-arm64.node'), 'OpenHarmony binding must be published');
+}
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync('ruspty.openharmony-arm64.node', 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.equal(fs.statSync('ruspty.openharmony-arm64.node').mode & 0o111, 0);
+
+const wrapper = require('./dist/wrapper.js');
+const index = require('./index.js');
+assert.equal(typeof wrapper.Pty, 'function');
+assert.equal(typeof index.Pty, 'function');
+assert.equal(typeof wrapper.getSandboxBinaryPath, 'function');
+NODE
+}

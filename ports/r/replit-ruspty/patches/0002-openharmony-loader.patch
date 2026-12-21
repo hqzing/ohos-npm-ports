@@ -1,0 +1,58 @@
+--- a/dist/wrapper.js	2026-12-21 04:57:56.938032975 +0000
++++ b/dist/wrapper.js	2026-12-21 04:57:56.939506907 +0000
+@@ -333,6 +333,26 @@
+             throw new Error(`Unsupported architecture on Linux: ${arch}`);
+         }
+         break;
++      case "openharmony":
++        switch (arch) {
++          case "arm64":
++            localFileExisted = existsSync2(
++              join2(__dirname, "..", "ruspty.openharmony-arm64.node")
++            );
++            try {
++              if (localFileExisted) {
++                nativeBinding = require("../ruspty.openharmony-arm64.node");
++              } else {
++                nativeBinding = require("@replit/ruspty-openharmony-arm64");
++              }
++            } catch (e) {
++              loadError = e;
++            }
++            break;
++          default:
++            throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`);
++        }
++        break;
+       default:
+         throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`);
+     }
+--- a/index.js	2026-12-21 04:57:56.931433047 +0000
++++ b/index.js	2026-12-21 04:57:56.932236894 +0000
+@@ -310,6 +310,26 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`);
+     }
+     break;
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'ruspty.openharmony-arm64.node'),
++        );
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./ruspty.openharmony-arm64.node');
++          } else {
++            nativeBinding = require('@replit/ruspty-openharmony-arm64');
++          }
++        } catch (e) {
++          loadError = e;
++        }
++        break;
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`);
++    }
++    break;
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`);
+ }
