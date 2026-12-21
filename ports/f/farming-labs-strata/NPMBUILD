@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+pkgname="farming-labs-strata"
+upstream="@farming-labs/strata"
+version="0.1.3"
+revision=1
+source="https://registry.npmjs.org/@farming-labs/strata/-/strata-${version}.tgz"
+sha256="b00aa830ec6f6ff959d1ccefdf11ec7081d489598724a4613d3b143b999eb9f7"
+resource "upstream_source" \
+  "https://codeload.github.com/farming-labs/strata/tar.gz/refs/tags/v${version}" \
+  "23a0431efd176be6f5e800093570eb9b5f67b8fffbcdc01cfd63bd60b9b64a68"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="strata.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo test --locked --release -p strata -j "${CARGO_BUILD_JOBS:-2}"
+  cargo build --locked --release -p strata -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libstrata.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libstrata.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Upstream binding.js probes ./strata.openharmony-arm64.node on OpenHarmony
+  # before optional platform packages, so publish the source-built addon in
+  # the main package. Keep local manifest edits idempotent and leave publish
+  # metadata to normalize.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'provenance')) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+
+  node --check index.js
+  node --check binding.js
+  node --check react-server.js
+  grep -Fq "process.platform === 'openharmony'" binding.js
+  grep -Fq "require('./$native_binary')" binding.js
+  grep -Fq "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const api = require(process.argv[2]);
+assert.equal(typeof api.render, 'function');
+assert.equal(typeof api.renderJson, 'function');
+assert.equal(typeof api.isRenderedFragment, 'function');
+const rendered = api.render({
+  type: 'document',
+  children: [
+    {
+      type: 'element',
+      tag: 'article',
+      attributes: { class: 'build-smoke' },
+      children: [
+        {
+          type: 'element',
+          tag: 'p',
+          children: [{ type: 'text', value: 'OpenHarmony <Rust> & N-API' }],
+        },
+      ],
+    },
+  ],
+});
+assert.equal(
+  rendered.html,
+  '<article class="build-smoke"><p>OpenHarmony &lt;Rust&gt; &amp; N-API</p></article>',
+);
+assert.equal(api.isRenderedFragment(rendered), true);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  node --check binding.js
+  node --check react-server.js
+  grep -Fq "process.platform === 'openharmony'" binding.js
+  grep -Fq "require('./$native_binary')" binding.js
+
+  node - "$package_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const binary = 'strata.openharmony-arm64.node';
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.exports['.'].default, './index.js');
+assert.equal(pkg.exports['./react-server'].default, './react-server.js');
+assert.equal(pkg.exports['./package.json'], './package.json');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly script must be removed');
+assert.equal(pkg.publishConfig?.provenance, undefined, 'publishConfig.provenance must be removed');
+
+const expectedOptional = [
+  '@farming-labs/strata-darwin-arm64',
+  '@farming-labs/strata-darwin-x64',
+  '@farming-labs/strata-win32-x64-msvc',
+  '@farming-labs/strata-win32-arm64-msvc',
+  '@farming-labs/strata-linux-x64-gnu',
+  '@farming-labs/strata-linux-arm64-gnu',
+  '@farming-labs/strata-linux-x64-musl',
+  '@farming-labs/strata-linux-arm64-musl',
+];
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, expectedOptional.length);
+for (const name of expectedOptional) {
+  assert.equal(optional[name], version, `optionalDependencies["${name}"] must be ${version}`);
+}
+
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(binaryPath);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(bytes[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(bytes[5], 1, 'binding must be little-endian');
+assert.equal(bytes.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'binding is missing its N-API entry point');
+
+const api = require(root);
+const rendered = api.render({
+  type: 'document',
+  children: [
+    {
+      type: 'element',
+      tag: 'section',
+      attributes: { class: 'package-smoke' },
+      children: [{ type: 'text', value: 'Native <binding> & renderJson' }],
+    },
+  ],
+});
+assert.equal(
+  rendered.html,
+  '<section class="package-smoke">Native &lt;binding&gt; &amp; renderJson</section>',
+);
+assert.equal(rendered.hash, 'a5c680a389b829709a725538348447e8164edeb27e20f1a050d622108bdf31cc');
+assert.equal(api.isRenderedFragment(rendered), true);
+const loaded = Object.keys(require.cache)
+  .filter((file) => file.endsWith('.node'))
+  .map((file) => fs.realpathSync(file));
+assert.ok(loaded.includes(fs.realpathSync(binaryPath)), `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`);
+JS
+}
