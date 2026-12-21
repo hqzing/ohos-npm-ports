@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+pkgname="litko-yara-x"
+upstream="@litko/yara-x"
+version="0.15.0"
+revision=1
+source="https://registry.npmjs.org/@litko/yara-x/-/yara-x-${version}.tgz"
+sha256="fd207fce0e72aa7248f6652da4ad8b34ba607b521e229be6abb3095822d8a9ad"
+resource "upstream_source" \
+  "https://codeload.github.com/cawalch/node-yara-x/tar.gz/refs/tags/v${version}" \
+  "0dcfbbf8f638ae2736a2b84ce47ecd941aac178622e0922db5803c9324fb1f01"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+test_runtime_dir="$build_dir/test-runtime"
+native_binary="yara-x.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  test "$(node -p 'require("./package.json").version')" = "$version"
+
+  # The npm tarball contains only the generated JS loader and types, so build
+  # the napi-rs cdylib from the matching upstream tag for the OpenHarmony
+  # AArch64 host and ship it in the package's generated openharmony branch.
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libnode_yara_x.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libnode_yara_x.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # pnpm is not available on OpenHarmony, and upstream provenance/registry
+  # publishing settings break installation from local registries.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+delete pkg.publishConfig;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./yara-x.openharmony-arm64.node')" index.js
+  grep -Fq "\"$native_binary\"" package.json
+
+  # Run the upstream Node suites against the packaged loader and the freshly
+  # built OpenHarmony binding without leaving test fixtures in the package.
+  rm -rf "$test_runtime_dir"
+  mkdir -p "$test_runtime_dir/test"
+  cp index.js "$native_binary" "$test_runtime_dir/"
+  cp "$source_dir/__test__/index.spec.mjs" "$test_runtime_dir/test/"
+  cp "$source_dir/__test__/batch.spec.mjs" "$test_runtime_dir/test/"
+  cp "$source_dir/__test__/binary.spec.mjs" "$test_runtime_dir/test/"
+  cd "$test_runtime_dir"
+  node --test test/index.spec.mjs test/batch.spec.mjs test/binary.spec.mjs
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./yara-x.openharmony-arm64.node')" index.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'LICENSE-MIT', 'LICENSE-BSD-3-Clause', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.packageManager, undefined, 'packageManager must not require pnpm on OpenHarmony');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed from the published manifest');
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected lifecycle script: ${script}`);
+}
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 6, 'upstream desktop platform optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.ok(name.startsWith('@litko/yara-x-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track upstream ${version}`);
+}
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require(path.resolve('index.js'));
+for (const name of [
+  'BinaryMatchView',
+  'YaraX',
+  'compile',
+  'compileFileToWasm',
+  'compileToWasm',
+  'create',
+  'deserialize',
+  'fromFile',
+  'rulesFormatInfo',
+  'validate',
+]) {
+  assert.ok(api[name], `missing public export ${name}`);
+}
+const info = api.rulesFormatInfo();
+assert.ok(Number.isInteger(info.formatVersion) && info.formatVersion > 0);
+assert.equal(info.packageVersion, version);
+assert.match(info.yaraXVersion, /^\d+\.\d+\.\d+/);
+
+const scanner = api.compile(`
+  rule OpenHarmonyBuildCheck : build {
+    meta:
+      author = "OpenHarmony"
+      severity = 7
+    strings:
+      $payload = "openharmony-build-check"
+    condition:
+      $payload
+  }
+`);
+const matches = scanner.scan(Buffer.from('prefix openharmony-build-check suffix'));
+assert.equal(matches.length, 1);
+assert.equal(matches[0].ruleIdentifier, 'OpenHarmonyBuildCheck');
+assert.equal(matches[0].namespace, 'default');
+assert.deepEqual(matches[0].tags, ['build']);
+assert.equal(matches[0].meta.author, 'OpenHarmony');
+assert.equal(matches[0].meta.severity, 7);
+assert.equal(matches[0].matches[0].offset, 7);
+assert.equal(matches[0].matches[0].data, 'openharmony-build-check');
+assert.equal(scanner.isMatch(Buffer.from('openharmony-build-check')), true);
+
+const restored = api.deserialize(scanner.serialize());
+assert.equal(restored.scan(Buffer.from('openharmony-build-check')).length, 1);
+const binaryResult = scanner.scanBinary(Buffer.from('openharmony-build-check'));
+const view = new api.BinaryMatchView(binaryResult);
+assert.equal(view.matchCount, 1);
+assert.equal(view.getOffset(0), 0);
+assert.equal(view.getLength(0), 23);
+assert.equal(view.getPattern(0), '$payload');
+
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.basename(file) === binary),
+  `OpenHarmony loader did not select bundled ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}
