@@ -1,0 +1,16 @@
+--- a/nodehid.js
++++ b/nodehid.js
+@@ -13,7 +13,12 @@
+ function loadBinding() {
+     if (!binding) {
+         const options = require('./binding-options');
+-        if (process.platform === "linux" && (!driverType || driverType === "hidraw")) {
++        if (process.platform === "openharmony") {
++            if (driverType && driverType !== "hidraw") {
++                throw new Error(`Unsupported HID driverType on OpenHarmony: ${driverType}`);
++            }
++            options.name = 'HID_hidraw';
++        } else if (process.platform === "linux" && (!driverType || driverType === "hidraw")) {
+             options.name = 'HID_hidraw';
+         }
+         binding = require("pkg-prebuilds/bindings")(__dirname, options);

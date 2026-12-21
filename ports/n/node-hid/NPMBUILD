@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+pkgname="node-hid"
+upstream="node-hid"
+version="3.5.0"
+revision=1
+source="https://registry.npmjs.org/node-hid/-/node-hid-3.5.0.tgz"
+sha256="de6124efd43ee2be9abd311e29803f3775d97f78a35d67a6dcb15fe0fafc549d"
+dist_tag="latest"
+
+node_addon_api_version="8.9.0"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "19b87e2ce3a77fec0121ac97d7db088aae28aacfff481adab50d5f61b70e68f4"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+node_addon_api_dir="$work_dir/node-addon-api"
+objects_dir="$work_dir/objects"
+prebuild_path="prebuilds/HID_hidraw-openharmony-arm64/node-napi-v4.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "node_addon_api" "$node_addon_api_dir"
+}
+
+build() {
+  local node_prefix cflags cxxflags file object_name
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  [ "$(clang -dumpmachine)" = "aarch64-unknown-linux-ohos" ]
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream desktop loader branches and add the OpenHarmony
+  # hidraw branch backed by the source-built HID_hidraw addon.
+  patch -p1 --batch < "$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq 'process.platform === "openharmony"' nodehid.js
+  grep -Fq "options.name = 'HID_hidraw'" nodehid.js
+  grep -Fq "Unsupported HID driverType on OpenHarmony" nodehid.js
+  node --check nodehid.js
+  node --check report-descriptor.js
+  node --check binding-options.js
+  node --check src/show-devices.js
+
+  # Build the OpenHarmony AArch64 N-API addon from upstream sources. The
+  # hidapi/linux backend depends on libudev, which OpenHarmony does not ship;
+  # files/hid_openharmony.c provides the HID/USB DDK + sysfs hidraw backend.
+  rm -rf "$objects_dir" build
+  mkdir -p "$objects_dir" "${prebuild_path%/*}"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  cflags="-O2 -fPIC -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -DNODE_HID_HIDRAW"
+  cxxflags="$cflags -std=c++17 -fexceptions -DNAPI_VERSION=4 -DBUILDING_NODE_EXTENSION -DNODE_GYP_MODULE_NAME=HID_hidraw"
+  clang $cflags \
+    -I"$node_prefix/include/node" \
+    -Ihidapi/hidapi \
+    -c "$port_dir/files/hid_openharmony.c" \
+    -o "$objects_dir/hid_openharmony.o"
+  for file in src/exports.cc src/HID.cc src/HIDAsync.cc src/devices.cc src/read.cc src/util.cc; do
+    object_name="$(basename "$file" .cc).o"
+    clang++ $cxxflags \
+      -I"$node_prefix/include/node" \
+      -I"$node_addon_api_dir" \
+      -Ihidapi/hidapi \
+      -Isrc \
+      -c "$file" \
+      -o "$objects_dir/$object_name"
+  done
+  clang++ -shared -o "$prebuild_path" "$objects_dir"/*.o -ldl
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Publish only runtime files, all verified desktop prebuilds, and license
+  # texts. The binary is prebuilt for OpenHarmony so consumers must not run
+  # node-gyp or download anything during installation.
+  install -m 0644 "$port_dir/README.md" README.md
+  mkdir -p "$work_dir/hidapi-licenses"
+  cp hidapi/LICENSE*.txt "$work_dir/hidapi-licenses/"
+  rm -rf hidapi binding.gyp build node_modules package-lock.json
+  mkdir -p hidapi
+  cp "$work_dir/hidapi-licenses/"*.txt hidapi/
+  rm -rf "$work_dir/hidapi-licenses"
+  rm -f src/*.cc src/*.h
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_remove_dependency devDependencies package.json rimraf
+  manifest_set_files package.json \
+    nodehid.js \
+    nodehid.d.ts \
+    report-descriptor.js \
+    binding-options.js \
+    prebuilds \
+    src/show-devices.js \
+    LICENSE-bsd.txt \
+    README.md \
+    'hidapi/LICENSE*'
+
+  node - package.json "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const version = process.argv[3];
+const prebuildPath = process.argv[4];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+if (pkg.dependencies && Object.keys(pkg.dependencies).length === 0) delete pkg.dependencies;
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) delete pkg.devDependencies;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.main, './nodehid.js');
+assert.equal(pkg.types, './nodehid.d.ts');
+assert.equal(pkg.bin['hid-showdevices'], './src/show-devices.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.['pkg-prebuilds'], '^1.1.0');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(pkg.devDependencies, undefined);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of [
+  'nodehid.js',
+  'nodehid.d.ts',
+  'report-descriptor.js',
+  'binding-options.js',
+  'prebuilds',
+  'src/show-devices.js',
+  'LICENSE-bsd.txt',
+  'README.md',
+  'hidapi/LICENSE*',
+]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+const addon = fs.readFileSync(prebuildPath);
+const header = addon.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+for (const marker of [
+  'OH_Hid_Open',
+  'OH_Hid_ReadTimeout',
+  'OH_Hid_GetReportDescriptor',
+  'OH_Usb_GetDevices',
+  'OH_Usb_GetConfigDescriptor',
+  'libhid.z.so',
+  'libusb_ndk.z.so',
+  'NODE_HID_SYSFS_ROOT',
+  'napi_register_module_v1',
+]) {
+  assert.ok(addon.includes(Buffer.from(marker)), `addon is missing marker ${marker}`);
+}
+for (const forbidden of ['libudev.so', 'udev_new', 'libusb-1.0.so']) {
+  assert.ok(!addon.includes(Buffer.from(forbidden)), `addon must not depend on ${forbidden}`);
+}
+assert.equal(pkg.version, version);
+NODE
+
+  # Install the runtime dependency without lifecycle scripts, then verify that
+  # the upstream pkg-prebuilds loader selects the packaged OpenHarmony binary.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  test -d node_modules/pkg-prebuilds
+  node - "$package_dir" "$prebuild_path" "$work_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const [packageDir, prebuildRelative, workDir] = process.argv.slice(2);
+const addonPath = path.resolve(packageDir, prebuildRelative);
+const api = require(packageDir);
+for (const name of ['HID', 'HIDAsync', 'devices', 'devicesAsync', 'getHidapiVersion', 'parseReportDescriptor', 'setDriverType']) {
+  assert.ok(name in api, `missing export ${name}`);
+}
+assert.equal(api.getHidapiVersion(), '0.15.0');
+assert.ok(Array.isArray(api.devices()));
+const shared = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(shared.includes(addonPath), `upstream loader did not load ${addonPath}`);
+
+const fixture = path.join(workDir, 'smoke-fixture');
+const sysfs = path.join(fixture, 'sys');
+const devRoot = path.join(fixture, 'dev');
+const deviceDir = path.join(sysfs, 'devices', 'usb1', '1-1', '1-1:1.0', '0003:1234:5678.0001');
+const hidrawDir = path.join(sysfs, 'class', 'hidraw', 'hidraw0');
+fs.rmSync(fixture, { recursive: true, force: true });
+fs.mkdirSync(deviceDir, { recursive: true });
+fs.mkdirSync(hidrawDir, { recursive: true });
+fs.mkdirSync(devRoot, { recursive: true });
+fs.symlinkSync(path.relative(hidrawDir, deviceDir), path.join(hidrawDir, 'device'));
+fs.writeFileSync(path.join(deviceDir, 'uevent'), [
+  'HID_ID=0003:00001234:00005678',
+  'HID_NAME=Smoke HID Device',
+  'HID_UNIQ=SMOKE-SERIAL',
+  '',
+].join('\n'));
+fs.writeFileSync(path.join(deviceDir, '..', 'bInterfaceNumber'), '3\n');
+fs.writeFileSync(path.join(deviceDir, '..', '..', 'manufacturer'), 'Smoke Maker\n');
+fs.writeFileSync(path.join(deviceDir, '..', '..', 'product'), 'Smoke Product\n');
+fs.writeFileSync(path.join(deviceDir, '..', '..', 'bcdDevice'), '0201\n');
+fs.writeFileSync(path.join(deviceDir, 'report_descriptor'), Buffer.from([
+  0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00,
+  0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+  0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
+  0x81, 0x03, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81,
+  0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
+]));
+const script = `
+const assert = require('node:assert/strict');
+const api = require(process.env.NODE_HID_PACKAGE_DIR);
+const devices = api.devices(0x1234, 0x5678);
+assert.equal(devices.length, 1);
+assert.equal(devices[0].vendorId, 0x1234);
+assert.equal(devices[0].productId, 0x5678);
+assert.equal(devices[0].path, process.env.NODE_HID_DEV_ROOT + '/hidraw0');
+assert.equal(devices[0].serialNumber, 'SMOKE-SERIAL');
+assert.equal(devices[0].manufacturer, 'Smoke Maker');
+assert.equal(devices[0].product, 'Smoke Product');
+assert.equal(devices[0].release, 0x0201);
+assert.equal(devices[0].interface, 3);
+assert.equal(devices[0].usagePage, 1);
+assert.equal(devices[0].usage, 2);
+assert.equal(api.devices(0x1234, 0x9999).length, 0);
+process.stdout.write('ok');
+`;
+const result = spawnSync(process.execPath, ['-e', script], {
+  cwd: packageDir,
+  env: {
+    ...process.env,
+    NODE_HID_PACKAGE_DIR: packageDir,
+    NODE_HID_SYSFS_ROOT: sysfs,
+    NODE_HID_DEV_ROOT: devRoot,
+  },
+  encoding: 'utf8',
+});
+assert.equal(result.status, 0, result.stderr || result.stdout);
+assert.equal(result.stdout, 'ok');
+NODE
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -x "$prebuild_path"
+  test ! -e binding.gyp
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e hidapi/linux
+  test ! -e src/HID.cc
+  test -s nodehid.js
+  test -s nodehid.d.ts
+  test -s report-descriptor.js
+  test -s binding-options.js
+  test -s src/show-devices.js
+  test -s README.md
+  test -s LICENSE-bsd.txt
+  grep -Fq 'process.platform === "openharmony"' nodehid.js
+  grep -Fq "options.name = 'HID_hidraw'" nodehid.js
+  grep -Fq "Unsupported HID driverType on OpenHarmony" nodehid.js
+  node --check nodehid.js
+  node --check report-descriptor.js
+  node --check binding-options.js
+  node --check src/show-devices.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$prebuild_path" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [prebuildRelative, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './nodehid.js');
+assert.equal(pkg.types, './nodehid.d.ts');
+assert.equal(pkg.bin['hid-showdevices'], './src/show-devices.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.['pkg-prebuilds'], '^1.1.0');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(pkg.devDependencies, undefined);
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.files, [
+  'nodehid.js',
+  'nodehid.d.ts',
+  'report-descriptor.js',
+  'binding-options.js',
+  'prebuilds',
+  'src/show-devices.js',
+  'LICENSE-bsd.txt',
+  'README.md',
+  'hidapi/LICENSE*',
+]);
+for (const entry of [
+  'nodehid.js',
+  'nodehid.d.ts',
+  'report-descriptor.js',
+  'binding-options.js',
+  'src/show-devices.js',
+  'README.md',
+  'LICENSE-bsd.txt',
+  'hidapi/LICENSE-bsd.txt',
+  'hidapi/LICENSE-gpl3.txt',
+  'hidapi/LICENSE-orig.txt',
+  'hidapi/LICENSE.txt',
+  'prebuilds/HID_hidraw-openharmony-arm64/node-napi-v4.node',
+  'prebuilds/HID-linux-x64/node-napi-v4.node',
+  'prebuilds/HID-linux-arm64/node-napi-v4.node',
+  'prebuilds/HID_hidraw-linux-x64/node-napi-v4.node',
+  'prebuilds/HID_hidraw-linux-arm64/node-napi-v4.node',
+  'prebuilds/HID-darwin-arm64/node-napi-v4.node',
+  'prebuilds/HID-win32-x64/node-napi-v4.node',
+]) {
+  const stat = fs.lstatSync(entry);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${entry} must be a regular file`);
+  assert.ok(stat.size > 0, `${entry} must not be empty`);
+}
+const addonPath = path.resolve(prebuildRelative);
+const stat = fs.lstatSync(addonPath);
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const addon = fs.readFileSync(addonPath);
+const header = addon.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+for (const marker of ['OH_Hid_Open', 'OH_Usb_GetDevices', 'libhid.z.so', 'libusb_ndk.z.so', 'napi_register_module_v1']) {
+  assert.ok(addon.includes(Buffer.from(marker)), `addon is missing marker ${marker}`);
+}
+assert.ok(!addon.includes(Buffer.from('libudev.so')), 'addon must not depend on libudev');
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+assert.match(fs.readFileSync('nodehid.js', 'utf8'), /process\.platform === "openharmony"/);
+NODE
+}
