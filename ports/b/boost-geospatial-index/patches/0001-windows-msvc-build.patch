@@ -1,0 +1,21 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -28,6 +28,18 @@
+             'GCC_ENABLE_CPP_EXCEPTIONS': 'YES',
+             'CLANG_CXX_LANGUAGE_STANDARD': 'gnu++17'
+           }
++        }],
++        # Boost.Geometry uses C++ exceptions even with NAPI_DISABLE_CPP_EXCEPTIONS;
++        # MSVC inherits Node's exception-disabled defaults, and Node 24 defaults
++        # to C++20 while upstream pins gnu++17 for identical query results.
++        ['OS=="win"', {
++          'msvs_settings': {
++            'VCCLCompilerTool': {
++              'ExceptionHandling': 1,
++              'AdditionalOptions!': [ '-std:c++20' ],
++              'AdditionalOptions': [ '/std:c++17' ]
++            }
++          }
+         }]
+       ]
+     }

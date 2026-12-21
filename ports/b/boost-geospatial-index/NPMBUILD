@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+pkgname="boost-geospatial-index"
+upstream="boost-geospatial-index"
+version="1.5.0"
+revision=1
+source="https://registry.npmjs.org/boost-geospatial-index/-/boost-geospatial-index-${version}.tgz"
+sha256="d0a956e76c993017e963d1a19655dee3912c795b2cedf3970b037febf7a85f1a"
+resource "upstream" \
+  "https://codeload.github.com/kuzzleio/boost-geospatial-index/tar.gz/refs/tags/v${version}" \
+  "aff37502f6c1095fd4a8980653a84ad06aa2decb21d72aab7088b1c2bfe51f04"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+prebuild_path="prebuilds/openharmony-arm64/boost-geospatial-index.node"
+
+prepare() {
+  extract_source "$package_dir"
+  # The npm tarball omits the upstream test suite; fetch the matching tag.
+  extract_resource "upstream" "$upstream_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream enables C++ exceptions for GCC/Clang and pins gnu++17, but
+  # inherits Node's exception-disabled defaults and Node's C++ standard on
+  # Windows/MSVC. Boost.Geometry uses C++ exceptions even with
+  # NAPI_DISABLE_CPP_EXCEPTIONS, so enable MSVC exceptions and pin C++17 to
+  # match the packaged prebuilds.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-windows-msvc-build.patch"
+  grep -q "'ExceptionHandling': 1" binding.gyp
+  grep -q "'/std:c++17'" binding.gyp
+
+  # Install the runtime loader dependency and a pinned build-only node-gyp
+  # without running lifecycle scripts or fetching the upstream devDependencies.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$NPMBUILD_WORK_DIR/tools"
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
+    --no-audit --no-fund --no-package-lock node-gyp@12.1.0
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
+
+  # Build the N-API addon from source for the container's OpenHarmony/arm64
+  # target with the OpenHarmony Node headers and toolchain.
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/BoostSpatialIndex.node
+
+  # Stage the OpenHarmony prebuild where node-gyp-build resolves it and keep
+  # the upstream desktop prebuild matrix for other consumers.
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/BoostSpatialIndex.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build output so loader checks and upstream tests exercise the
+  # packaged prebuild instead of node-gyp's build/Release fast path.
+  rm -rf build
+
+  node - "$package_dir" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const packageDir = path.resolve(process.argv[2]);
+const prebuildRelative = process.argv[3];
+const prebuild = path.resolve(packageDir, prebuildRelative);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const resolved = path.resolve(require(path.join(packageDir, 'node_modules/node-gyp-build')).path(packageDir));
+assert.equal(resolved, prebuild, 'node-gyp-build must resolve the OpenHarmony prebuild');
+
+const BoostSpatialIndex = require(packageDir);
+const index = new BoostSpatialIndex();
+index.addBoundingBox('box', 0, 0, 10, 10);
+index.addCircle('circle', 5, 5, 100000);
+assert.deepEqual(index.queryPoint(5, 5).sort(), ['box', 'circle']);
+assert.equal(index.remove('box'), true);
+assert.deepEqual(index.queryPoint(5, 5), ['circle']);
+
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file === prebuild.replaceAll('\\', '/')),
+  `loader did not load the OpenHarmony prebuild: ${shared.join(', ')}`,
+);
+NODE
+
+  # Run the complete upstream test suite against the packaged prebuild layout.
+  cp -R "$upstream_dir/test" test
+  npm test
+  rm -rf test node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e test
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Preserve the upstream desktop prebuilds for other consumers.
+  for prebuild in \
+    darwin-arm64/boost-geospatial-index.glibc.node \
+    darwin-x64/boost-geospatial-index.glibc.node \
+    linux-arm64/boost-geospatial-index.glibc.node \
+    linux-x64/boost-geospatial-index.glibc.node \
+    openharmony-arm64/boost-geospatial-index.node; do
+    test -s "prebuilds/${prebuild}"
+    test ! -L "prebuilds/${prebuild}"
+  done
+
+  grep -q 'require("node-gyp-build")(__dirname)' index.js
+  node --check index.js
+  grep -q "'ExceptionHandling': 1" binding.gyp
+  grep -q "'/std:c++17'" binding.gyp
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+for (const entry of ['prebuilds/', 'include/', 'src/', 'binding.gyp', 'index.js']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const native = require(prebuild);
+assert.equal(typeof native.SpatialIndex, 'function');
+const raw = new native.SpatialIndex();
+assert.match(Function.prototype.toString.call(raw.queryPoint), /\[native code\]/);
+assert.equal(raw.addBBox('box', 0, 0, 1, 1), undefined);
+assert.deepEqual(raw.queryPoint(0.5, 0.5), ['box']);
+NODE
+}
