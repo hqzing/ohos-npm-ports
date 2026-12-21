@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+pkgname="lingui-swc"
+upstream="lingui-swc"
+version="0.10.0"
+revision=1
+# Upstream publishes no version tags; 0.10.0 is the source commit below.
+# Keep the commit-pinned source in lockstep with the npm version manually.
+bump=false
+source="https://registry.npmjs.org/lingui-swc/-/lingui-swc-${version}.tgz"
+sha256="92c3772b9e3f18e996530bfff35a47d09f96e30f1eaf37819b73fde3ab097302"
+resource "upstream_source" \
+  "https://codeload.github.com/timofei-iatsenko/lingui-rust-tools/tar.gz/56ef37e24605aa1e92996466dee290ea105e853f" \
+  "787fb05e556df2ab2de55cc4559709a11eaad009b0862ab185616c8f7a431c27"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="lingui-swc.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  grep -q "\"version\": \"${version}\"" "$source_dir/packages/lingui-swc/package.json"
+  grep -q "\"version\": \"${version}\"" "$package_dir/package.json"
+
+  # The npm tarball ships only the napi-rs loader, declarations, and compiled
+  # JS wrapper. Build the cdylib from the matching upstream commit for the
+  # OpenHarmony arm64 host and place it where the generated loader probes it.
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --manifest-path packages/lingui-swc/Cargo.toml \
+      --locked --release -p lingui_swc -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/liblingui_swc.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/liblingui_swc.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check binding.js
+  node --check dist/index.js
+  node --check dist/macro-src/map-options.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "require('./${native_binary}')" binding.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+(async () => {
+  const binary = process.argv[2];
+  const version = process.argv[3];
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.version, version);
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), `package.json files must include ${binary}`);
+  assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly must be removed');
+  const optional = Object.entries(pkg.optionalDependencies ?? {});
+  assert.ok(optional.length > 0, 'upstream platform optionalDependencies must be preserved');
+  for (const [name, range] of optional) {
+    assert.ok(name.startsWith('lingui-swc-'), `unexpected optional dependency ${name}`);
+    assert.equal(range, version, `optional dependency ${name} must track ${version}`);
+  }
+
+  const stat = fs.lstatSync(binary);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+  assert.ok(stat.size > 0, 'binding must not be empty');
+  assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+  const header = fs.readFileSync(binary).subarray(0, 20);
+  assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'binding must be ELF');
+  assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+  assert.equal(header[5], 1, 'binding must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+  const api = require('./dist/index.js');
+  for (const name of ['transform', 'extractMessages', 'extractMessagesFromFiles', 'createSwcExtractor']) {
+    assert.equal(typeof api[name], 'function', `missing export ${name}`);
+  }
+  const code = "import { t } from '@lingui/core/macro';\nconst msg = t`Hello world`;\n";
+  const extracted = await api.extractMessages(code, 'app.js');
+  assert.equal(extracted.messages.length, 1);
+  assert.equal(extracted.messages[0].id, '1nGWAC');
+  assert.equal(extracted.messages[0].message, 'Hello world');
+  const transformed = await api.transform(code, 'app.ts');
+  assert.match(transformed.code, /1nGWAC/);
+  assert.match(transformed.code, /Hello world/);
+  assert.equal(JSON.parse(transformed.map).version, 3);
+  const loaded = process.report.getReport().sharedObjects.map((file) => {
+    try { return fs.realpathSync(file); } catch { return file; }
+  });
+  assert.ok(
+    loaded.includes(fs.realpathSync(path.resolve(binary))),
+    `loader did not select packaged ${binary}: ${loaded.join(', ')}`,
+  );
+  console.log(`loaded ${binary} via dist/index.js (package ${version})`);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check binding.js
+  node --check dist/index.js
+  node --check dist/macro-src/map-options.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "require('./${native_binary}')" binding.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+
+(async () => {
+  const [binary, version] = process.argv.slice(2);
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.version, version);
+  assert.equal(pkg.exports['.'], './dist/index.js');
+  for (const file of ['binding.d.ts', 'binding.js', 'dist', binary]) {
+    assert.ok(pkg.files.includes(file), `package.json files must include ${file}`);
+  }
+  for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+    assert.equal(pkg.scripts?.[script], undefined, `unexpected lifecycle script ${script}`);
+  }
+  const optional = Object.entries(pkg.optionalDependencies ?? {});
+  assert.ok(optional.length > 0, 'upstream platform optionalDependencies must be preserved');
+  for (const [name, range] of optional) {
+    assert.ok(name.startsWith('lingui-swc-'), `unexpected optional dependency ${name}`);
+    assert.equal(range, version, `optional dependency ${name} must track ${version}`);
+  }
+
+  const stat = fs.lstatSync(binary);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+  assert.ok(stat.size > 0, 'binding must not be empty');
+  assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+  const header = fs.readFileSync(binary).subarray(0, 20);
+  assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'binding must be ELF');
+  assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+  assert.equal(header[5], 1, 'binding must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+  const loader = fs.readFileSync('binding.js', 'utf8');
+  assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must select OpenHarmony');
+  assert.ok(loader.includes(`require('./${binary}')`), 'loader must probe the packaged binding');
+
+  const api = require('./dist/index.js');
+  for (const name of ['transform', 'extractMessages', 'extractMessagesFromFiles', 'createSwcExtractor']) {
+    assert.equal(typeof api[name], 'function', `missing export ${name}`);
+  }
+  const code = "import { t } from '@lingui/core/macro';\nconst msg = t`Hello world`;\n";
+  const extracted = await api.extractMessages(code, 'app.js');
+  assert.equal(extracted.messages[0].id, '1nGWAC');
+  const transformed = await api.transform(code, 'app.ts');
+  assert.match(transformed.code, /1nGWAC/);
+  assert.equal(JSON.parse(transformed.map).version, 3);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
