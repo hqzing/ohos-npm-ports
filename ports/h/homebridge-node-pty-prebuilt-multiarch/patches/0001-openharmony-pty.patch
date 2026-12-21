@@ -1,0 +1,20 @@
+--- a/src/unix/pty.cc
++++ b/src/unix/pty.cc
+@@ -130,12 +130,17 @@
+  */
+ static void
+ pty_close_inherited_fds() {
++  // OpenHarmony can deliver SIGSYS instead of ENOSYS for unsupported syscalls
++  // such as close_range(), which would kill the freshly forked child, so use
++  // the fcntl fallback directly on that platform.
++  #if !defined(__OHOS__)
+   // Try close_range() first (Linux 5.9+, glibc 2.34+)
+   #if defined(SYS_close_range) && defined(CLOSE_RANGE_CLOEXEC)
+   if (syscall(SYS_close_range, 3, ~0U, CLOSE_RANGE_CLOEXEC) == 0) {
+     return;
+   }
+   #endif
++  #endif
+
+   int fd;
+   // Set the CLOEXEC flag on all open descriptors. Unconditionally try the first

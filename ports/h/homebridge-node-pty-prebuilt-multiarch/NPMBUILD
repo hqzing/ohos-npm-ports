@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+pkgname="homebridge-node-pty-prebuilt-multiarch"
+upstream="@homebridge/node-pty-prebuilt-multiarch"
+version="0.15.0"
+revision=1
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+source="https://registry.npmjs.org/@homebridge/node-pty-prebuilt-multiarch/-/node-pty-prebuilt-multiarch-${version}.tgz"
+sha256="e84851f4942505a702f8d9a7c37f3ab8bc4e22d7e4ca56e5782ca70feb650981"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # OpenHarmony can terminate a process with SIGSYS when close_range() is
+  # probed, instead of returning ENOSYS. Keep the portable fcntl fallback
+  # around the close_range() fast path on this platform.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-pty.patch"
+  grep -q '#if !defined(__OHOS__)' src/unix/pty.cc
+
+  # The upstream loader looks for prebuilds/<process.platform>-<process.arch>.
+  # On OpenHarmony that resolves to prebuilds/openharmony-arm64/pty.node, so
+  # build that addon from source and ship it in the same layout as the
+  # upstream desktop prebuilds.
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$(pwd)/node_modules/.bin:${PATH}"
+  node-gyp rebuild --jobs=max
+
+  test -f build/Release/pty.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/pty.node prebuilds/openharmony-arm64/pty.node
+  chmod 0644 prebuilds/openharmony-arm64/pty.node
+  rm -rf build node_modules package-lock.json
+
+  node -e "
+    const native = require('./prebuilds/openharmony-arm64/pty.node');
+    for (const name of ['fork', 'open', 'resize', 'process']) {
+      if (typeof native[name] !== 'function') throw new Error('missing native export: ' + name);
+    }
+    console.log('OpenHarmony pty.node loads and exports the native API');
+  "
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -f prebuilds/openharmony-arm64/pty.node
+  test ! -d build
+  for platform in darwin-arm64 darwin-x64 linux-arm linux-arm64 linux-ia32 \
+    linux-musl-arm linux-musl-arm64 linux-musl-x64 linux-x64 openharmony-arm64; do
+    test -f "prebuilds/${platform}/pty.node"
+  done
+  test -f prebuilds/darwin-arm64/spawn-helper
+  test -f prebuilds/darwin-x64/spawn-helper
+  test -f prebuilds/win32-arm64/conpty.node
+  test -f prebuilds/win32-arm64/conpty_console_list.node
+  test -f prebuilds/win32-x64/conpty.node
+  test -f prebuilds/win32-x64/conpty_console_list.node
+
+  node --check lib/index.js
+  node --check lib/unixTerminal.js
+  node --check lib/utils.js
+  node --check scripts/prebuild.js
+  node --check scripts/post-install.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pkg = require('./package.json');
+assert.equal(pkg.main, './lib/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'), 'prebuilds/ must be published');
+assert.ok(String(pkg.scripts?.install ?? '').includes('scripts/prebuild.js'), 'install script must check prebuilds');
+assert.ok(String(pkg.scripts?.postinstall ?? '').includes('scripts/post-install.js'), 'postinstall script must be preserved');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync('prebuilds/openharmony-arm64/pty.node', 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'pty.node must be an ELF file');
+assert.equal(header[4], 2, 'pty.node must be a 64-bit ELF');
+assert.equal(header[5], 1, 'pty.node must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'pty.node must target AArch64');
+
+assert.equal(process.platform, 'openharmony', 'build host must be OpenHarmony');
+assert.equal(process.arch, 'arm64', 'build host must be arm64');
+const { loadNativeModule } = require('./lib/utils');
+const loaded = loadNativeModule('pty');
+const selected = path.resolve(path.join(process.cwd(), 'lib'), loaded.dir, 'pty.node');
+const expected = path.join(process.cwd(), 'prebuilds', `${process.platform}-${process.arch}`, 'pty.node');
+assert.equal(selected, expected, 'loader must select the packaged OpenHarmony prebuild');
+for (const name of ['fork', 'open', 'resize', 'process']) {
+  assert.equal(typeof loaded.module[name], 'function', `missing native export: ${name}`);
+}
+const pty = require('./');
+for (const name of ['spawn', 'fork', 'createTerminal', 'open']) {
+  assert.equal(typeof pty[name], 'function', `missing JavaScript export: ${name}`);
+}
+assert.ok(pty.native && typeof pty.native.fork === 'function', 'native API must be exposed');
+console.log('loader selects packaged OpenHarmony pty.node');
+NODE
+}
