@@ -1,0 +1,86 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,17 @@
+ "use strict";
+
+-var binary = require('@mapbox/node-pre-gyp');
++var fs = require('fs');
+ var path = require('path');
+-var binding_path = binary.find(path.resolve(path.join(__dirname,'./package.json')));
+-module.exports = require(binding_path);
++var prebuild = path.join(
++  __dirname,
++  'prebuilds',
++  process.platform + '-' + process.arch,
++  'murmurhash.abi' + process.versions.modules + '.node'
++);
++if (fs.existsSync(prebuild)) {
++  module.exports = require(prebuild);
++} else {
++  var binary = require('@mapbox/node-pre-gyp');
++  var binding_path = binary.find(path.resolve(path.join(__dirname,'./package.json')));
++  module.exports = require(binding_path);
++}
+--- a/incremental.js
++++ b/incremental.js
+@@ -1,7 +1,18 @@
+ /* expose pure incremental api */
+ "use strict";
+
+-var binary = require('@mapbox/node-pre-gyp');
++var fs = require('fs');
+ var path = require('path');
+-var binding_path = binary.find(path.resolve(path.join(__dirname,'./package.json')));
+-module.exports = require(path.join(path.dirname(binding_path), 'murmurhashincremental.node'));
++var prebuild = path.join(
++  __dirname,
++  'prebuilds',
++  process.platform + '-' + process.arch,
++  'murmurhashincremental.abi' + process.versions.modules + '.node'
++);
++if (fs.existsSync(prebuild)) {
++  module.exports = require(prebuild);
++} else {
++  var binary = require('@mapbox/node-pre-gyp');
++  var binding_path = binary.find(path.resolve(path.join(__dirname,'./package.json')));
++  module.exports = require(path.join(path.dirname(binding_path), 'murmurhashincremental.node'));
++}
+--- a/package.json
++++ b/package.json
+@@ -23,7 +23,7 @@
+     "url": "git+https://github.com/royaltm/node-murmurhash-native.git"
+   },
+   "scripts": {
+-    "install": "node-pre-gyp install --fallback-to-build",
++    "install": "node install.js",
+     "test": "tap -C -Rclassic ./test/test*.js ./test/types/test*.js",
+     "test-ts": "tap -C -Rclassic ./test/types/test*.js",
+     "test-gc": "tap -Rspec --node-arg=--expose-gc ./test/persistent/test.gc.*.js",
+--- /dev/null
++++ b/install.js
+@@ -0,0 +1,25 @@
++'use strict';
++
++// Use the bundled native addons matching the current platform and Node ABI.
++// Platforms without a bundled binary compile the upstream sources locally with
++// node-pre-gyp instead of downloading a remote prebuilt tarball.
++var fs = require('fs');
++var path = require('path');
++var child_process = require('child_process');
++
++var platform_dir = process.platform + '-' + process.arch;
++var abi = process.versions.modules;
++var prebuilds = [
++  path.join(__dirname, 'prebuilds', platform_dir, 'murmurhash.abi' + abi + '.node'),
++  path.join(__dirname, 'prebuilds', platform_dir, 'murmurhashincremental.abi' + abi + '.node')
++];
++
++if (!prebuilds.every(function(file) { return fs.existsSync(file); })) {
++  var nodePreGyp = require.resolve('@mapbox/node-pre-gyp/bin/node-pre-gyp');
++  var result = child_process.spawnSync(process.execPath, [nodePreGyp, 'rebuild'], {
++    cwd: __dirname,
++    stdio: 'inherit'
++  });
++  if (result.error) throw result.error;
++  if (result.status !== 0) process.exit(result.status || 1);
++}

@@ -1,0 +1,271 @@
+#!/usr/bin/env bash
+pkgname="murmurhash-native"
+upstream="murmurhash-native"
+version="3.5.2"
+revision=1
+source="https://registry.npmjs.org/murmurhash-native/-/murmurhash-native-${version}.tgz"
+sha256="74f99526b008484a9f97e2b80a0794c5496a912ccc36a19aec315be2c6c488d7"
+dist_tag="latest"
+
+resource "upstream" \
+  "https://codeload.github.com/royaltm/node-murmurhash-native/tar.gz/refs/tags/v${version}" \
+  "8e2cfddfb3b909cd53365d9b7a69e3b2c5d1d998bb02f54cea3b3b4b691c6301"
+resource "darwin_arm64_115" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v115-darwin-arm64.tar.gz" \
+  "1de3eae00eb59c9583e3a518f371627125d622d188dc248a5ac5452bf952c5e3"
+resource "darwin_arm64_127" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v127-darwin-arm64.tar.gz" \
+  "280dccb1bb650f42a43ad89370d0d6e7ab06f2b165a684b0bd2a91556f5a9f72"
+resource "darwin_arm64_137" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v137-darwin-arm64.tar.gz" \
+  "6ebb965d6abe4839c06b6231d5e4461a5521c1a58badc36c524de14e8a3e2581"
+resource "darwin_arm64_141" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v141-darwin-arm64.tar.gz" \
+  "82054f98a4111c363ebff05d5e98520326cb8f5095c9daf42302ccf2ebe0da0c"
+resource "darwin_arm64_147" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v147-darwin-arm64.tar.gz" \
+  "edefd30d357283ce28b9e1c8ad8133406e0d6d31d2678895368799cc04640efa"
+resource "linux_x64_115" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v115-linux-x64.tar.gz" \
+  "05b53b3ddca5aa4861f802e2941198e283325c7ee79d86d42f459e18717cfc47"
+resource "linux_x64_127" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v127-linux-x64.tar.gz" \
+  "1dcb6b3672afc957a3fb9392c956896d49a78cbf73f69e7296bd06f0dc38386f"
+resource "linux_x64_137" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v137-linux-x64.tar.gz" \
+  "7b86ea0f10407db6aa06f826aa2afdfdab3431381dc0c74d6795d6585f781986"
+resource "linux_x64_141" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v141-linux-x64.tar.gz" \
+  "c7d8667d2b95f2df0ae35cd525fcd8ce10bb130ba8e4d8ba2eb020b01ccb3b1f"
+resource "linux_x64_147" \
+  "https://github.com/royaltm/node-murmurhash-native/releases/download/v${version}/murmurhash-v${version}-node-v147-linux-x64.tar.gz" \
+  "eff272f378b309f9844164f4fec93565400b5974c634ded4e1066fb9800ea268"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  local abi platform resource_name
+
+  # Node 26 headers need C++20 <source_location>, which the image's default
+  # clang 15 libc++ lacks. Build with the same llvm@22 toolchain as node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching source
+  # tag as a verified resource so build() can run it against the OHOS addon.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+  # Bundle verified upstream desktop prebuilds for Node 20/22/24/25/26 so
+  # non-OHOS consumers do not download binaries during installation.
+  for platform in darwin-arm64 linux-x64; do
+    for abi in 115 127 137 141 147; do
+      resource_name="${platform//-/_}_${abi}"
+      extract_resource "$resource_name" "$NPMBUILD_WORK_DIR/prebuilds/${platform}_${abi}"
+    done
+  done
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local brew_prefix llvm_bin node_abi platform abi extracted_dir
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuild-loader.patch"
+  grep -q "prebuilds" index.js
+  grep -q "murmurhashincremental.abi" incremental.js
+  grep -q '"install": "node install.js"' package.json
+  node --check index.js
+  node --check incremental.js
+  node --check install.js
+
+  # Install build dependencies without running the upstream install script.
+  # node-gyp is not an upstream dependency, so install it explicitly.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+
+  # Stage the verified upstream desktop prebuilds under ABI-specific names
+  # resolved by the platform-aware loader.
+  for platform in darwin-arm64 linux-x64; do
+    mkdir -p "prebuilds/$platform"
+    for abi in 115 127 137 141 147; do
+      extracted_dir="$NPMBUILD_WORK_DIR/prebuilds/${platform}_${abi}"
+      test -s "$extracted_dir/murmurhash.node"
+      test -s "$extracted_dir/murmurhashincremental.node"
+      install -m 0644 "$extracted_dir/murmurhash.node" \
+        "prebuilds/$platform/murmurhash.abi${abi}.node"
+      install -m 0644 "$extracted_dir/murmurhashincremental.node" \
+        "prebuilds/$platform/murmurhashincremental.abi${abi}.node"
+    done
+  done
+
+  # Build both NAN/V8 addons from source for the OpenHarmony AArch64 target.
+  node-pre-gyp rebuild --jobs=max
+  test -s lib/Release/murmurhash.node
+  test -s lib/Release/murmurhashincremental.node
+
+  node_abi="$(node -p 'process.versions.modules')"
+  mkdir -p prebuilds/openharmony-arm64
+  install -m 0644 lib/Release/murmurhash.node \
+    "prebuilds/openharmony-arm64/murmurhash.abi${node_abi}.node"
+  install -m 0644 lib/Release/murmurhashincremental.node \
+    "prebuilds/openharmony-arm64/murmurhashincremental.abi${node_abi}.node"
+  "$llvm_bin/llvm-strip" --strip-all \
+    "prebuilds/openharmony-arm64/murmurhash.abi${node_abi}.node" \
+    "prebuilds/openharmony-arm64/murmurhashincremental.abi${node_abi}.node"
+  chmod 0644 \
+    "prebuilds/openharmony-arm64/murmurhash.abi${node_abi}.node" \
+    "prebuilds/openharmony-arm64/murmurhashincremental.abi${node_abi}.node"
+
+  # Remove local build outputs so loader checks and upstream tests exercise
+  # the packaged prebuilds layout instead of build/Release or lib/Release.
+  rm -rf build lib
+
+  # Run the complete upstream test suite against the packaged OpenHarmony addon.
+  cp -R "$upstream_dir/test" test
+  cp "$NPMBUILD_DIR/loader-fallback.test.cjs" test/test.prebuild-fallback.js
+  npm run tsc
+  npm test
+  rm -rf test .nyc_output .tap
+
+  # Publish only runtime files, upstream sources needed for desktop fallback
+  # builds, and bundled prebuilds.
+  manifest_set_files package.json \
+    index.js index.d.ts incremental.js incremental.d.ts \
+    stream.js stream.d.ts promisify.js promisify.d.ts lazy_transform.js \
+    install.js binding.gyp src prebuilds README.md LICENSE HISTORY.md
+
+  # Verify loader resolution and native loading through the packaged entry points.
+  node - "$node_abi" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = require('./');
+const incremental = require('./incremental');
+assert.equal(typeof root.murmurHash, 'function');
+assert.equal(typeof incremental.MurmurHash, 'function');
+assert.match(Function.prototype.toString.call(root.murmurHash), /\[native code\]/);
+assert.equal(root.murmurHash('hash me!'), 2061152078);
+assert.equal(root.murmurHash128x64('hash me!'), 'c43668294e89db0ba5772846e5804467');
+assert.equal(root.LE.murmurHash('hash me!', 0x12345789, 'hex'), '3555c471');
+const hasher = incremental.MurmurHash128x86();
+hasher.update('hash');
+assert.equal(hasher.digest('hex'), '0d872bbf2cd001722cd001722cd00172');
+const abi = process.argv[2];
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+for (const base of ['murmurhash', 'murmurhashincremental']) {
+  const file = path.resolve('prebuilds', 'openharmony-arm64', `${base}.abi${abi}.node`).replaceAll('\\', '/');
+  assert.ok(fs.existsSync(file), `missing OpenHarmony addon: ${file}`);
+  assert.ok(loaded.includes(file), `OpenHarmony addon was not loaded: ${file}`);
+}
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi platform abi
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+
+  test -s "prebuilds/openharmony-arm64/murmurhash.abi${node_abi}.node"
+  test -s "prebuilds/openharmony-arm64/murmurhashincremental.abi${node_abi}.node"
+  test ! -e build
+  test ! -e lib
+  test ! -d node_modules
+
+  for platform in darwin-arm64 linux-x64; do
+    for abi in 115 127 137 141 147; do
+      test -s "prebuilds/$platform/murmurhash.abi${abi}.node"
+      test -s "prebuilds/$platform/murmurhashincremental.abi${abi}.node"
+    done
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check incremental.js
+  node --check install.js
+  grep -q "prebuilds" index.js
+  grep -q "murmurhashincremental.abi" incremental.js
+  grep -q '"install": "node install.js"' package.json
+
+  node - "${version}" "$node_abi" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.binary?.module_name, 'murmurhash');
+assert.equal(pkg.binary?.module_path, './lib/{configuration}/');
+assert.ok(pkg.dependencies?.['@mapbox/node-pre-gyp']);
+assert.ok(pkg.dependencies?.nan);
+for (const file of ['index.js', 'incremental.js', 'install.js', 'binding.gyp', 'src', 'prebuilds']) {
+  assert.ok(pkg.files.includes(file), `missing published file: ${file}`);
+}
+for (const file of ['build', 'lib', 'test', 'node_modules']) {
+  assert.ok(!fs.existsSync(file), `build output must not be published: ${file}`);
+}
+function elfMachine(file) {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], file);
+  assert.equal(header[4], 2, `${file} must be a 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be a little-endian ELF`);
+  return header.readUInt16LE(18);
+}
+const version = process.argv[2];
+const abi = process.argv[3];
+const ohosFiles = [
+  `prebuilds/openharmony-arm64/murmurhash.abi${abi}.node`,
+  `prebuilds/openharmony-arm64/murmurhashincremental.abi${abi}.node`,
+];
+for (const file of ohosFiles) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  assert.equal(elfMachine(file), 183, `${file} must target AArch64`);
+}
+for (const desktopAbi of ['115', '127', '137', '141', '147']) {
+  for (const base of ['murmurhash', 'murmurhashincremental']) {
+    const linuxFile = `prebuilds/linux-x64/${base}.abi${desktopAbi}.node`;
+    const darwinFile = `prebuilds/darwin-arm64/${base}.abi${desktopAbi}.node`;
+    assert.equal(elfMachine(linuxFile), 62, `${linuxFile} must target x86-64`);
+    const darwin = fs.readFileSync(darwinFile);
+    assert.ok(darwin.length > 0, `${darwinFile} must not be empty`);
+    assert.equal(fs.lstatSync(darwinFile).mode & 0o111, 0, `${darwinFile} must not be executable`);
+  }
+}
+assert.ok(pkg.files.includes('prebuilds'), 'prebuilds must be published');
+const root = require('./');
+const incremental = require('./incremental');
+assert.equal(typeof root.murmurHash, 'function');
+assert.equal(typeof incremental.MurmurHash, 'function');
+assert.match(Function.prototype.toString.call(root.murmurHash), /\[native code\]/);
+assert.equal(root.murmurHash('hash me!'), 2061152078);
+assert.equal(root.murmurHash128x64('hash me!'), 'c43668294e89db0ba5772846e5804467');
+assert.equal(root.LE.murmurHash('hash me!', 0x12345789, 'hex'), '3555c471');
+const hasher = incremental.MurmurHash128x86();
+hasher.update('hash');
+assert.equal(hasher.digest('hex'), '0d872bbf2cd001722cd001722cd00172');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+for (const file of ohosFiles) {
+  const absolute = path.resolve(file).replaceAll('\\', '/');
+  assert.ok(loaded.includes(absolute), `native addon was not loaded: ${file}`);
+}
+NODE
+}
