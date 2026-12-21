@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenHarmony npm-ports <ports@ohos-node.invalid>
+Date: Mon, 21 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Treat OpenHarmony as a Linux ELF target when building deps
+
+node-gyp reports process.platform as "openharmony" on OpenHarmony, so the
+upstream Linux-only branches that add -fPIC never run. QPDF then ships
+non-PIC static objects and fails to link into the shared addon.
+
+---
+ scripts/download-harfbuzz.mjs | 2 +-
+ scripts/download-mozjpeg.mjs  | 2 +-
+ scripts/download-qpdf.mjs     | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/download-harfbuzz.mjs b/scripts/download-harfbuzz.mjs
+--- a/scripts/download-harfbuzz.mjs
++++ b/scripts/download-harfbuzz.mjs
+@@ -79,3 +79,3 @@
+-if (process.platform === 'linux') {
++if (process.platform === 'linux' || process.platform === 'openharmony') {
+   cmakeArgs.push('-DCMAKE_C_FLAGS=-fPIC', '-DCMAKE_CXX_FLAGS=-fPIC');
+ }
+diff --git a/scripts/download-mozjpeg.mjs b/scripts/download-mozjpeg.mjs
+--- a/scripts/download-mozjpeg.mjs
++++ b/scripts/download-mozjpeg.mjs
+@@ -75,4 +75,4 @@
+ // force -fPIC on Linux
+-if (process.platform === 'linux') {
++if (process.platform === 'linux' || process.platform === 'openharmony') {
+   cmakeArgs.push('-DCMAKE_C_FLAGS=-fPIC', '-DCMAKE_CXX_FLAGS=-fPIC');
+ }
+diff --git a/scripts/download-qpdf.mjs b/scripts/download-qpdf.mjs
+--- a/scripts/download-qpdf.mjs
++++ b/scripts/download-qpdf.mjs
+@@ -76,5 +76,5 @@
+ // force -fPIC for static library objects on Linux — CMAKE_POSITION_INDEPENDENT_CODE
+ // alone is not always respected by QPDF's CMake targets
+-if (process.platform === 'linux') {
++if (process.platform === 'linux' || process.platform === 'openharmony') {
+   cmakeArgs.push('-DCMAKE_C_FLAGS=-fPIC', '-DCMAKE_CXX_FLAGS=-fPIC -fvisibility=hidden');
+ }

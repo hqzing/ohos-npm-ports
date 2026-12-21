@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenHarmony npm-ports <ports@ohos-node.invalid>
+Date: Mon, 21 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Load packaged prebuilds, including openharmony-arm64
+
+Select the per-platform prebuilt addon from prebuilds/<platform>-<arch>
+before falling back to the upstream build/Release path. This lets the
+repackaged module ship verified desktop prebuilds and the source-built
+OpenHarmony N-API addon without downloading or compiling at install time.
+
+---
+ dist/index.js | 11 +++++++++--
+ lib/index.ts  | 14 ++++++++++++--
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1 +1,2 @@
++import { existsSync } from 'node:fs';
+ import { createRequire } from 'node:module';
+@@ -7,3 +8,9 @@
+ const __dirname = dirname(fileURLToPath(import.meta.url));
+-const addonDir = resolve(__dirname, '..', 'build', 'Release');
++const platformKey = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
++    ? `linux-musl-${process.arch}`
++    : `${process.platform}-${process.arch}`;
++const packagedAddon = resolve(__dirname, '..', 'prebuilds', platformKey, 'qpdf_compress.node');
++const addonDir = existsSync(packagedAddon)
++    ? resolve(__dirname, '..', 'prebuilds', platformKey)
++    : resolve(__dirname, '..', 'build', 'Release');
+ if (process.platform === 'win32') {
+@@ -13,3 +20,3 @@
+ // the module boundary; assert it to the typed surface once, here.
+-const addon = require('../build/Release/qpdf_compress.node');
++const addon = require(existsSync(packagedAddon) ? packagedAddon : '../build/Release/qpdf_compress.node');
+ export async function compress(input, options) {
+diff --git a/lib/index.ts b/lib/index.ts
+--- a/lib/index.ts
++++ b/lib/index.ts
+@@ -1 +1,2 @@
++import { existsSync } from 'node:fs';
+ import { createRequire } from 'node:module';
+@@ -10,3 +11,10 @@
+
+-const addonDir = resolve(__dirname, '..', 'build', 'Release');
++const platformKey =
++  process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime
++    ? `linux-musl-${process.arch}`
++    : `${process.platform}-${process.arch}`;
++const packagedAddon = resolve(__dirname, '..', 'prebuilds', platformKey, 'qpdf_compress.node');
++const addonDir = existsSync(packagedAddon)
++  ? resolve(__dirname, '..', 'prebuilds', platformKey)
++  : resolve(__dirname, '..', 'build', 'Release');
+ if (process.platform === 'win32') {
+@@ -17,4 +25,6 @@
+ // the module boundary; assert it to the typed surface once, here.
+-const addon = require('../build/Release/qpdf_compress.node') as NativeAddon;
++const addon = require(
++  existsSync(packagedAddon) ? packagedAddon : '../build/Release/qpdf_compress.node',
++) as NativeAddon;
+
+ type PdfInput = Buffer | string;

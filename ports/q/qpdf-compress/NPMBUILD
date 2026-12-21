@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+pkgname="qpdf-compress"
+upstream="qpdf-compress"
+version="0.8.2"
+revision=1
+source="https://registry.npmjs.org/qpdf-compress/-/qpdf-compress-0.8.2.tgz"
+sha256="f23e7a20593970863db8ded1b081240f7902c31b8004c13d300d68a08c6e440a"
+dist_tag="latest"
+
+resource "darwin_arm64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-darwin-arm64.tar.gz" \
+  "a2fda84bd3569abf5a39b7ce30a58652b8189751cedbaf943e391c9f0b45646c"
+resource "darwin_x64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-darwin-x64.tar.gz" \
+  "a908f0fe57b78a10e7dfa461a395da050da5499715f5aae2cf793dfe7a982e5f"
+resource "linux_arm" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-linux-arm.tar.gz" \
+  "39531172aa069e69e3b7db3ffc2462572fddf2a725d2f9ac9abca06513111184"
+resource "linux_arm64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-linux-arm64.tar.gz" \
+  "1216bea0d7a82fe47bcf3f77f3219f6f3a1620480ed42b3f3a9d0d688f88dbd3"
+resource "linux_musl_arm64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-linux-musl-arm64.tar.gz" \
+  "d0fe61e513147dced9454a590fe4c17a8f39c0ed9ed858b3f9d44d7b33ec0e86"
+resource "linux_musl_x64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-linux-musl-x64.tar.gz" \
+  "865748574c08bdd74decdb7c9acd91b7a0c7e4269e3cb48811d8a9b8c654ff17"
+resource "linux_x64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-linux-x64.tar.gz" \
+  "2e766fd34ee2ff86d0f4e8f02008b08507b4d59081bea68185dd78e1341be91f"
+resource "win32_arm64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-win32-arm64.tar.gz" \
+  "c6793d96feb0a272ced9ba18ec97b29dce6075fcef9692f095defa699252f657"
+resource "win32_x64" \
+  "https://github.com/xonaman/nodejs-qpdf-compress/releases/download/v${version}/qpdf-compress-v${version}-win32-x64.tar.gz" \
+  "fcc1c299080e87a5932d5dbe7fcb2ec5c849cf98a094eff55f8408ed1ccce524"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  local platform
+
+  extract_source "$package_dir"
+  # Keep upstream's verified desktop prebuilds in the published package. The
+  # patched loader looks in prebuilds/<platform>-<arch>/ first on every target.
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linux-arm linux-arm64 linux-musl-arm64 linux-musl-x64 linux-x64 \
+    win32-arm64 win32-x64; do
+    extract_resource "${platform//-/_}" "$package_dir/prebuilds/$platform" \
+      --strip-components=2 --wildcards 'build/Release/*'
+  done
+}
+
+build() {
+  local cmake_prefix node_prefix platform
+
+  cmake_prefix="$(brew --prefix ohos-sdk-native)"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+
+  cd "$package_dir"
+
+  # 0001: OpenHarmony reports process.platform as "openharmony", so upstream's
+  # Linux -fPIC branches never run and QPDF's static archive cannot be linked
+  # into the shared addon.
+  # 0002: load packaged per-platform prebuilds instead of install-time
+  # downloads/builds, including the source-built openharmony-arm64 addon.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build-flags.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-prebuild-loader.patch"
+  for script in scripts/download-harfbuzz.mjs scripts/download-mozjpeg.mjs scripts/download-qpdf.mjs; do
+    grep -q "process.platform === 'openharmony'" "$script"
+  done
+  grep -q 'prebuilds' dist/index.js
+  node --check dist/index.js
+
+  # npm refuses to install a package whose os field excludes the current
+  # platform, and the upstream packageManager pin is irrelevant to consumers.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const platforms = Array.isArray(pkg.os) ? pkg.os : [];
+if (!platforms.includes('openharmony')) platforms.push('openharmony');
+pkg.os = platforms;
+delete pkg.packageManager;
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  export PATH="$cmake_prefix/build-tools/cmake/bin:$package_dir/node_modules/.bin:$PATH"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  test -x node_modules/.bin/node-gyp
+
+  # Build the pinned QPDF, mozjpeg, and HarfBuzz static libraries and link the
+  # N-API addon for the container's OpenHarmony AArch64 toolchain.
+  node scripts/download-mozjpeg.mjs
+  node scripts/download-qpdf.mjs
+  node scripts/download-harfbuzz.mjs
+  node-gyp rebuild --jobs=max --nodedir="$node_prefix"
+  test -s build/Release/qpdf_compress.node
+  llvm-strip --strip-all build/Release/qpdf_compress.node
+  chmod 0644 build/Release/qpdf_compress.node
+  mkdir -p prebuilds/openharmony-arm64
+  mv build/Release/qpdf_compress.node prebuilds/openharmony-arm64/qpdf_compress.node
+
+  # Verify the freshly linked loader and native API before cleaning build
+  # intermediates out of the publish directory.
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+const qpdf = await import('./dist/index.js');
+const content = `BT /F1 12 Tf 20 100 Td (OpenHarmony qpdf-compress build check) Tj ET\n% ${'build-check '.repeat(2000)}`;
+const objects = [
+  '<< /Type /Catalog /Pages 2 0 R >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+  `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}\nendstream`,
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+];
+let pdf = '%PDF-1.4\n';
+const offsets = [0];
+for (let index = 0; index < objects.length; index += 1) {
+  offsets.push(Buffer.byteLength(pdf));
+  pdf += `${index + 1} 0 obj\n${objects[index]}\nendobj\n`;
+}
+const xref = Buffer.byteLength(pdf);
+pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+for (let index = 1; index < offsets.length; index += 1) {
+  pdf += `${String(offsets[index]).padStart(10, '0')} 00000 n \n`;
+}
+pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+const output = await qpdf.compress(Buffer.from(pdf, 'binary'));
+assert.ok(Buffer.isBuffer(output));
+assert.equal(output.subarray(0, 5).toString(), '%PDF-');
+assert.ok(output.length < Buffer.byteLength(pdf, 'binary'));
+const expected = path.resolve('prebuilds', 'openharmony-arm64', 'qpdf_compress.node').replaceAll('\\', '/');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(expected), `loader selected unexpected addon: ${shared.join(', ')}`);
+NODE
+
+  rm -rf build deps node_modules package-lock.json
+  chmod 0644 prebuilds/*/qpdf_compress.node
+
+  manifest_set_files package.json \
+    dist lib prebuilds README.md CHANGELOG.md THIRD-PARTY-NOTICES.md LICENSE
+  manifest_remove_script package.json install prepare prepublishOnly
+  manifest_remove_dependency dependencies package.json node-addon-api
+
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linux-arm linux-arm64 linux-musl-arm64 linux-musl-x64 linux-x64 \
+    win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/$platform/qpdf_compress.node"
+  done
+}
+
+package() {
+  local platform
+
+  cd "$package_dir"
+
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linux-arm linux-arm64 linux-musl-arm64 linux-musl-x64 linux-x64 \
+    win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/$platform/qpdf_compress.node"
+    test ! -L "prebuilds/$platform/qpdf_compress.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for leftover in build deps node_modules package-lock.json build-qpdf build-harfbuzz build-mozjpeg; do
+    test ! -e "$leftover"
+  done
+
+  node --check dist/index.js
+  node --check dist/concurrency.js
+  node --check dist/errors.js
+  grep -q 'prebuilds' dist/index.js
+  grep -q 'platformKey' dist/index.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const version = process.argv[2];
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.deepEqual(pkg.exports['.'], { types: './dist/index.d.ts', default: './dist/index.js' });
+assert.equal(pkg.exports['./package.json'], './package.json');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+for (const platform of ['darwin', 'linux', 'win32']) {
+  assert.ok(pkg.os.includes(platform), `missing platform: ${platform}`);
+}
+assert.deepEqual(pkg.files, [
+  'dist',
+  'lib',
+  'prebuilds',
+  'README.md',
+  'CHANGELOG.md',
+  'THIRD-PARTY-NOTICES.md',
+  'LICENSE',
+]);
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not trigger install-time compilation');
+for (const name of ['install', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[name], undefined, `unexpected lifecycle script: ${name}`);
+}
+assert.equal(pkg.dependencies?.['p-limit'], '^7.3.0');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(pkg.packageManager, undefined);
+assert.equal(pkg.gypfile, false, 'binding.gyp must not trigger an install-time node-gyp rebuild');
+
+const header = fs.readFileSync('prebuilds/openharmony-arm64/qpdf_compress.node').subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const addonPath = path.resolve('prebuilds', 'openharmony-arm64', 'qpdf_compress.node');
+const addon = require(addonPath);
+assert.equal(typeof addon.compress, 'function');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(addonPath.replaceAll('\\', '/')), 'OpenHarmony addon did not load');
+NODE
+}
