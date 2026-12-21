@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter-nginx"
+upstream="tree-sitter-nginx"
+version="1.0.1"
+revision=1
+source="https://registry.npmjs.org/tree-sitter-nginx/-/tree-sitter-nginx-1.0.1.tgz"
+sha256="011ce68dde1f1182d3758cc80884a23756bfd9f8e1954e9c0030e28aaf162b9d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/tree-sitter-nginx.node"
+  local resolved_path
+
+  cd "$package_dir"
+
+  # The published tarball points main at a root index.js that npm never
+  # included; point main at the shipped bindings/node loader and fix the
+  # misspelled optional peer dependency metadata key.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-fix-published-entry-and-peer-metadata.patch"
+  grep -q '"main": "bindings/node"' package.json
+
+  # Upstream publishes prebuilds only for desktop platforms. Build the N-API
+  # grammar binding from source with the container's OpenHarmony arm64
+  # toolchain and place it in the prebuilds slot resolved by node-gyp-build.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+  test -s build/Release/tree_sitter_nginx_binding.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_nginx_binding.node "$prebuild"
+  llvm-strip --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  # Remove the local build tree so loader checks exercise the packaged prebuild
+  # layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/tree-sitter-nginx.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  # Verify the packaged layout: AArch64 ELF addon, loader resolution, and the
+  # exported grammar metadata and queries used by tree-sitter consumers.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+assert.equal(pkg.peerDependenciesMeta?.tree_sitter, undefined);
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/**'));
+assert.ok(pkg.files.includes('bindings/node/*'));
+assert.ok(pkg.files.includes('queries/*'));
+assert.ok(pkg.files.includes('src/**'));
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.peerDependencies?.['tree-sitter']);
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tree-sitter-nginx.node');
+const stat = fs.lstatSync(expected);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const expectedAddon = require(expected);
+const addon = require('./');
+assert.equal(addon, expectedAddon, 'loader must select the OpenHarmony prebuild');
+assert.equal(typeof addon.language, 'object');
+assert.ok(Array.isArray(addon.nodeTypeInfo));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'source_file'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'directive'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'location'));
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/tree-sitter-nginx.node"
+  local platform
+
+  cd "$package_dir"
+
+  test -s "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/tree-sitter-nginx.node"
+  done
+
+  grep -q '"main": "bindings/node"' package.json
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+assert.equal(pkg.peerDependenciesMeta?.tree_sitter, undefined);
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/**'));
+assert.ok(pkg.files.includes('bindings/node/*'));
+assert.ok(pkg.files.includes('queries/*'));
+assert.ok(pkg.files.includes('src/**'));
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.peerDependencies?.['tree-sitter']);
+const prebuild = 'prebuilds/openharmony-arm64/tree-sitter-nginx.node';
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const expected = path.join(process.cwd(), prebuild);
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const addon = require('./');
+assert.equal(addon, require(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(typeof addon.language, 'object');
+assert.ok(Array.isArray(addon.nodeTypeInfo));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'source_file'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'directive'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'location'));
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}

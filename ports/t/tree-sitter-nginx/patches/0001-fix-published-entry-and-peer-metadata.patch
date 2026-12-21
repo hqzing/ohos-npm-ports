@@ -1,0 +1,17 @@
+--- a/package.json
++++ b/package.json
+@@ -4,4 +4,4 @@
+-  "main": "index.js",
++  "main": "bindings/node",
+   "types": "bindings/node",
+   "repository": "https://github.com/opa-oz/tree-sitter-nginx",
+   "author": "Vladimir Levin <opaozhub@gmail.com>",
+@@ -21,7 +21,7 @@
+     "tree-sitter": "^0.25.0"
+   },
+   "peerDependenciesMeta": {
+-    "tree_sitter": {
++    "tree-sitter": {
+       "optional": true
+     }
+   },
