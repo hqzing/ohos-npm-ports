@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+pkgname="godspeedai-domainforge"
+upstream="@godspeedai/domainforge"
+version="0.23.0"
+revision=1
+source="https://registry.npmjs.org/@godspeedai/domainforge/-/domainforge-${version}.tgz"
+sha256="4958583fc2fbc513550b5da6472ab716273dd6004415c9361d511df68ddaf05a"
+resource "upstream_source" \
+  "https://codeload.github.com/GodSpeedAI/DomainForge/tar.gz/refs/tags/v${version}" \
+  "a43ab41f136bb01f61013def91352645e0689eca12630598929d123f2e55e8b8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="domainforge-core.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # The npm tarball contains only the generated napi-rs loader, type
+  # declarations, and docs. Build the matching upstream crate as an
+  # OpenHarmony arm64 N-API cdylib instead of using desktop prebuilt packages.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release --features typescript,three_valued_logic -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libdomainforge_core.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libdomainforge_core.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream's generated napi-rs loader already has a dedicated OpenHarmony
+  # arm64 branch that loads the package-local binding before optional packages.
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./$native_binary')" index.js
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const binary = 'domainforge-core.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes(binary));
+assert.equal(pkg.scripts?.prepublishOnly, undefined);
+const data = readFileSync(path.join(root, binary));
+assert.ok(data.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
+assert.equal(data[4], 2);
+assert.equal(data[5], 1);
+assert.equal(data.readUInt16LE(18), 183);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./$native_binary')" index.js
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const binary = 'domainforge-core.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@godspeedai/domainforge-'), name);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const file = path.join(root, binary);
+const stat = lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(file).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const direct = require(file);
+assert.equal(typeof direct.Graph, 'function');
+assert.equal(typeof direct.formatSource, 'function');
+const api = require(root);
+assert.equal(api.__napiBindingTarget, 'native');
+const graph = api.Graph.parse('Entity "Warehouse" in logistics');
+assert.equal(graph.entityCount(), 1);
+assert.equal(graph.allEntities()[0].namespace, 'logistics');
+assert.equal(api.formatSource('Entity   "Warehouse"'), 'Entity "Warehouse"\n');
+NODE
+}
