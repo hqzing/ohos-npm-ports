@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+pkgname="mdpdf-mdpdf"
+upstream="@mdpdf/mdpdf"
+version="0.1.7"
+revision=1
+source="https://registry.npmjs.org/@mdpdf/mdpdf/-/mdpdf-0.1.7.tgz"
+sha256="9d7e1ee31fffaa2b235aa47dddd9b276a33cbdb51ab94b6dcfac29a21f509b4e"
+resource "source_archive" \
+  "https://codeload.github.com/westrik/mdpdf/tar.gz/refs/tags/v${version}" \
+  "3922e820864e452abdad2f2b2e9d0710b70ec270605cad273dcdb91d83da4a6a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release --features node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libmdpdf.so"
+
+  cd "$package_dir"
+  # Upstream's napi-rs loader already has an OpenHarmony branch that tries the
+  # package-local mdpdf.linux-arm64-ohos.node before optional platform packages.
+  cp "$CARGO_TARGET_DIR/release/libmdpdf.so" mdpdf.linux-arm64-ohos.node
+  llvm-strip --strip-all mdpdf.linux-arm64-ohos.node
+  chmod 0644 mdpdf.linux-arm64-ohos.node
+  test -s mdpdf.linux-arm64-ohos.node
+
+  manifest_add_files package.json 'mdpdf.linux-arm64-ohos.node'
+  manifest_remove_script package.json prepublishOnly
+  # This package ships a prebuilt binding and runs no package scripts, so the
+  # upstream Yarn pin and npmjs publish target must not affect consumers.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  if (pkg.publishConfig) {
+    delete pkg.publishConfig.registry;
+    if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+  }
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+
+  node --check index.js
+  grep -q 'process.platform === "openharmony"' index.js
+  grep -q './mdpdf.linux-arm64-ohos.node' index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s mdpdf.linux-arm64-ohos.node
+  node --check index.js
+  grep -q 'process.platform === "openharmony"' index.js
+  grep -q './mdpdf.linux-arm64-ohos.node' index.js
+
+  node - "$version" <<'JS'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.main, "index.js");
+assert.equal(pkg.types, "index.d.ts");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes("mdpdf.linux-arm64-ohos.node"));
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, "prepublishOnly"), "prepublishOnly must be removed");
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, "install"), "install script must not be added");
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, "prepare"), "prepare script must not be added");
+assert.ok(!("packageManager" in pkg), "packageManager must be removed");
+assert.equal(pkg.publishConfig?.registry, undefined, "upstream publish registry must be removed");
+const platforms = [
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-arm64-gnu",
+  "linux-arm64-musl",
+  "linux-x64-gnu",
+  "linux-x64-musl",
+  "win32-x64-msvc",
+];
+assert.equal(Object.keys(pkg.optionalDependencies ?? {}).length, platforms.length);
+for (const platform of platforms) {
+  const name = `@mdpdf/mdpdf-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `optionalDependencies["${name}"]`);
+}
+const binary = fs.readFileSync("mdpdf.linux-arm64-ohos.node");
+assert.ok(binary.length > 0, "OpenHarmony binding is empty");
+assert.equal(binary.subarray(0, 4).toString("hex"), "7f454c46");
+assert.equal(binary[4], 2, "OpenHarmony binding must be a 64-bit ELF");
+assert.equal(binary[5], 1, "OpenHarmony binding must be little-endian");
+assert.equal(binary.readUInt16LE(18), 183, "OpenHarmony binding must be AArch64");
+JS
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const mdpdf = require("./");
+assert.equal(typeof mdpdf.markdownToPdf, "function");
+assert.equal(typeof mdpdf.markdownToPdfWithStats, "function");
+assert.equal(typeof mdpdf.markdownToTypstCode, "function");
+assert.equal(typeof mdpdf.evict, "function");
+(async () => {
+  const typst = await mdpdf.markdownToTypstCode("# OpenHarmony\n\nBuild check.");
+  assert.match(typst, /= OpenHarmony/);
+  const result = await mdpdf.markdownToPdfWithStats("# OpenHarmony\n\nBuild check.");
+  assert.ok(Buffer.isBuffer(result.pdf));
+  assert.equal(result.pdf.subarray(0, 5).toString(), "%PDF-");
+  assert.equal(result.stats.characterCount, "# OpenHarmony\n\nBuild check.".length);
+  mdpdf.evict(0);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
