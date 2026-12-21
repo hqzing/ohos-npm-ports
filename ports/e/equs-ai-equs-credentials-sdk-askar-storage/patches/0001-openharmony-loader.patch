@@ -1,0 +1,31 @@
+--- a/binary.js
++++ b/binary.js
+@@ -299,6 +299,28 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'equs-credentials-sdk-askar-storage.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./equs-credentials-sdk-askar-storage.openharmony-arm64.node')
++          } else {
++            loadError = new Error(
++              'OpenHarmony binding is missing: equs-credentials-sdk-askar-storage.openharmony-arm64.node'
++            )
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }
