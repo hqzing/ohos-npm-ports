@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+pkgname="xxhash-addon"
+upstream="xxhash-addon"
+version="2.2.0"
+revision=1
+bump=false
+# The upstream source tag and its pinned xxHash submodule commit must be
+# updated together by maintainers when the npm package is upgraded.
+source="https://registry.npmjs.org/xxhash-addon/-/xxhash-addon-${version}.tgz"
+sha256="128fac8dda3d82a5456c6ca7dd67e3036c6eb17698b50d9b33631413c720868d"
+xxhash_commit="c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0"
+resource "upstream_source" \
+  "https://codeload.github.com/ktrongnhan/xxhash-addon/tar.gz/refs/tags/v${version}" \
+  "73e6e20757269c5cf87e20c9dba23fa161b1db0a0f34e573e21be4622dde6e30"
+resource "xxhash_source" \
+  "https://codeload.github.com/Cyan4973/xxHash/tar.gz/${xxhash_commit}" \
+  "ed9fa05b338a5b308eca0c25e93fe4ba8e3adfaa6f94bedf1f39b0a0d1010751"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+source_dir="${build_dir}/upstream-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "xxhash_source" "$source_dir/xxHash"
+}
+
+build() {
+  cd "$source_dir"
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+
+  # Upstream publishes prebuilt binaries only for darwin, linux, and win32.
+  # Build the pure N-API addon from the tagged C sources for the container's
+  # OpenHarmony arm64 toolchain.
+  node-gyp rebuild --jobs=max
+  test -s build/Release/addon.node
+  llvm-strip --strip-all build/Release/addon.node
+
+  # Run the complete upstream test suite against the source-built OHOS addon.
+  node --expose-gc xxhash-addon.test.js
+
+  # node-gyp-build resolves prebuilds/<platform>-<arch>; the file has no libc
+  # tag so it matches regardless of the OpenHarmony LIBC value.
+  mkdir -p "$package_dir/prebuilds/openharmony-arm64"
+  cp build/Release/addon.node "$package_dir/prebuilds/openharmony-arm64/addon.napi.node"
+  chmod 0644 "$package_dir/prebuilds/openharmony-arm64/addon.napi.node"
+
+  # Verify the packaged loader wiring and native loading without relying on
+  # the source tree's build/Release output.
+  cd "$package_dir"
+  test ! -e build
+  NODE_PATH="$source_dir/node_modules" PREBUILDS_ONLY=1 node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const load = require('node-gyp-build');
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'addon.napi.node');
+assert.equal(path.resolve(load.path(process.cwd())), expected);
+const native = load(process.cwd());
+assert.equal(typeof native.xxh3HashHex, 'function');
+assert.match(Function.prototype.toString.call(native.xxh3HashHex), /\[native code\]/);
+const { XXHash32, XXHash64, XXHash3, XXHash128 } = require('./');
+assert.equal(typeof XXHash32, 'function');
+assert.equal(typeof XXHash64, 'function');
+assert.equal(typeof XXHash3, 'function');
+assert.equal(typeof XXHash128, 'function');
+assert.equal(XXHash32.hashHex(Buffer.alloc(0)), '02cc5d05');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/addon.napi.node
+  test ! -L prebuilds/openharmony-arm64/addon.napi.node
+  test ! -e build
+
+  # Keep every upstream desktop prebuild available for non-OHOS consumers.
+  for prebuild in \
+    prebuilds/darwin-arm64/addon.napi.node \
+    prebuilds/darwin-x64/addon.napi.node \
+    prebuilds/linux-arm64/addon.napi.glibc.node \
+    prebuilds/linux-arm64/addon.napi.musl.node \
+    prebuilds/linux-x64/addon.napi.glibc.node \
+    prebuilds/linux-x64/addon.napi.musl.node \
+    prebuilds/win32-arm64/addon.napi.node \
+    prebuilds/win32-x64/addon.napi.node; do
+    test -s "$prebuild"
+  done
+
+  node --check xxhash-addon.js
+
+  # Verify the published layout, manifest wiring, regular file, and ELF target.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'xxhash-addon.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+assert.ok(
+  pkg.files.some((entry) => entry === '/prebuilds' || entry === 'prebuilds' || entry === 'prebuilds/'),
+  'prebuilds directory must be published'
+);
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency is missing');
+for (const script of ['preinstall', 'install', 'postinstall']) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `unexpected install script: ${script}`);
+}
+const addonFile = 'prebuilds/openharmony-arm64/addon.napi.node';
+const stat = fs.lstatSync(addonFile);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = fs.readFileSync(addonFile).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+NODE
+
+  # Loader resolution and real native loading through the package entry point.
+  NODE_PATH="$source_dir/node_modules" PREBUILDS_ONLY=1 node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const load = require('node-gyp-build');
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'addon.napi.node');
+assert.equal(path.resolve(load.path(process.cwd())), expected);
+const native = load(process.cwd());
+assert.equal(typeof native.xxh3HashHex, 'function');
+assert.match(Function.prototype.toString.call(native.xxh3HashHex), /\[native code\]/);
+const { XXHash64, XXHash3, XXHash128 } = require('./');
+assert.equal(XXHash64.hashHex('OpenHarmony'), native.xxh64HashHex(Buffer.from('OpenHarmony')));
+assert.equal(XXHash3.hashHex('OpenHarmony'), native.xxh3HashHex(Buffer.from('OpenHarmony')));
+assert.equal(XXHash128.hashHex('OpenHarmony'), native.xxh128HashHex(Buffer.from('OpenHarmony')));
+NODE
+}
