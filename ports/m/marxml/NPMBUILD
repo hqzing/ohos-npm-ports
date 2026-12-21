@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+pkgname="marxml"
+upstream="marxml"
+version="0.1.3"
+revision=1
+source="https://registry.npmjs.org/marxml/-/marxml-${version}.tgz"
+sha256="7a20eba3c9b2c24c57b759c1d058660ac58152e6ff70baa09603e6a80c6bdb98"
+resource "upstream_source" \
+  "https://codeload.github.com/thebytefarm/marxml/tar.gz/refs/tags/v${version}" \
+  "963bcbe117d3c95414e2e19ebcaa1c1715100640be47d87f0800f83b1ab9c0c7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="marxml.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball contains only the generated JS loader and types. Build
+  # the napi-rs addon from the matching upstream release tag on this
+  # OpenHarmony host.
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the pinned rustup
+  # toolchain file would otherwise select an unavailable toolchain.
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$build_dir/target"
+  # The v0.1.3 lockfile still records workspace member versions from 0.1.0, so
+  # let cargo refresh those entries instead of rejecting --locked.
+  cargo build --release -p marxml-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libmarxml_node.so"
+
+  cp "$build_dir/target/release/libmarxml_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream index.js already dispatches process.platform === 'openharmony'
+  # and requires ./marxml.openharmony-arm64.node before optional platform
+  # packages, so ship the source-built addon in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json build build:debug test
+
+  node --check index.js
+  node --check marxml.mjs
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./marxml.openharmony-arm64.node')" index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node --input-type=module - "$package_dir" <<'JS'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = process.argv[2];
+const { parse } = await import(pathToFileURL(path.join(root, 'marxml.mjs')).href);
+const source = 'intro\n<phase id="1"><task id="1.1" status="todo">draft</task></phase>';
+const doc = parse(source);
+assert.equal(doc.raw, source);
+assert.equal(doc.elements[0].tag, 'phase');
+assert.equal(doc.select('task[status="todo"]')[0].attrs.id, '1.1');
+assert.equal(
+  doc.updateAttrs('task', [{ name: 'status', value: 'done' }]),
+  'intro\n<phase id="1"><task id="1.1" status="done">draft</task></phase>',
+);
+assert.equal(
+  doc.replaceText('task', '<done>'),
+  'intro\n<phase id="1"><task id="1.1" status="todo">&lt;done&gt;</task></phase>',
+);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  node --check marxml.mjs
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./marxml.openharmony-arm64.node')" index.js
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, lstatSync, openSync, readFileSync, readSync, closeSync } = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const binary = 'marxml.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].import, './marxml.mjs');
+assert.equal(pkg.types, './marxml.d.ts');
+for (const file of ['marxml.mjs', 'marxml.d.ts', 'index.js', 'index.d.ts', 'README.md', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+  assert.ok(existsSync(path.join(root, file)), `missing published file ${file}`);
+}
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'build'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'test'), false);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('marxml-')) {
+    assert.equal(range, pkg.version, `optional dependency ${name} must match ${pkg.version}`);
+  }
+}
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = openSync(binaryPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+JS
+}
