@@ -1,0 +1,31 @@
+--- a/src/pyinterpreter.cpp
++++ b/src/pyinterpreter.cpp
+@@ -1,6 +1,9 @@
+ #include "pyinterpreter.h"
+ #include <sstream>
+ #include <iostream>
++#ifndef WIN32
++#include <dlfcn.h>
++#endif
+ #include <csignal>
+ #include <cstdlib>
+ #include <future>
+@@ -21,11 +24,16 @@
+ PyInterpreter::PyInterpreter() : m_state(nullptr), m_syncJsAndPy(true)
+ {
+     std::lock_guard<std::mutex> l(m_mutex);
+-
++
+     if (!m_inited)
+     {
++#ifndef WIN32
++        Dl_info info;
++        if (dladdr(reinterpret_cast<void*>(&Py_InitializeEx), &info) && info.dli_fname)
++            dlopen(info.dli_fname, RTLD_LAZY | RTLD_GLOBAL);
++#endif
+         Py_InitializeEx(0);
+-
++
+ #if PY_MINOR_VERSION < 9
+         if (!PyEval_ThreadsInitialized())
+             PyEval_InitThreads();

@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="node-calls-python"
+upstream="node-calls-python"
+version="1.13.0"
+revision=1
+source="https://registry.npmjs.org/node-calls-python/-/node-calls-python-${version}.tgz"
+sha256="d403097110da9fae61057c5afe781e9b770c9fdb18d4d7f41d5ac4c277707973"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  if ! command -v patchelf >/dev/null 2>&1; then
+    brew install -y patchelf
+  fi
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+  local native_dir="$NPMBUILD_WORK_DIR/ohos-native"
+  local smoke_dir="$NPMBUILD_WORK_DIR/smoke"
+  local brew_prefix
+  brew_prefix="$(brew --prefix)"
+  cd "$package_dir"
+
+  # The npm tarball stores text files with CRLF line endings. Normalize the
+  # modified sources so the LF patches apply with normal context.
+  sed -i 's/\r$//' index.js src/pyinterpreter.cpp
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-globalize-libpython.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-pythonhome.patch"
+  grep -qF 'dladdr(reinterpret_cast<void*>(&Py_InitializeEx), &info)' src/pyinterpreter.cpp
+  grep -qF 'dlopen(info.dli_fname, RTLD_LAZY | RTLD_GLOBAL)' src/pyinterpreter.cpp
+  grep -qF 'process.platform === "openharmony"' index.js
+  grep -qF 'process.env.PYTHONHOME = prefix' index.js
+
+  # Install only the runtime dependency for loader checks and keep node-gyp as
+  # an isolated build tool, without running package lifecycle scripts.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$tools_dir"
+  npm install --ignore-scripts --prefix "$tools_dir" --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+
+  # Harmonybrew's Python configuration links libintl from the Homebrew prefix;
+  # expose that directory to the linker while compiling against OHOS headers.
+  export LDFLAGS="-L$brew_prefix/lib${LDFLAGS:+ $LDFLAGS}"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/nodecallspython.node
+
+  # Ship the addon with its libpython and libintl dependencies as regular files
+  # using an $ORIGIN run path instead of the build container's Python paths.
+  rm -rf "$native_dir"
+  mkdir -p "$native_dir"
+  cp build/Release/nodecallspython.node "$native_dir/nodecallspython.node"
+  node "$NPMBUILD_DIR/bundle-ohos-python.mjs" \
+    "$native_dir/nodecallspython.node" "$native_dir" "$brew_prefix"
+  llvm-strip --strip-unneeded "$native_dir/nodecallspython.node"
+  chmod 0644 "$native_dir"/*
+  rm -rf build
+  mkdir -p build/Release
+  cp "$native_dir"/* build/Release/
+
+  # Publish only runtime files and disable npm's implicit node-gyp rebuild on
+  # install, because the signed OpenHarmony addon is already bundled.
+  manifest_set_files package.json 'index.d.ts' 'index.js' 'index.mjs' 'build/Release'
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
+NODE
+  rm -f binding.gyp
+
+  # Load the real packaged addon and verify Python extension modules resolve
+  # libpython symbols from the bundled runtime on OpenHarmony.
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir"
+  cat > "$smoke_dir/fixture.py" <<'PY'
+import struct
+import _posixsubprocess
+
+def add(a, b):
+    return a + b
+
+def double_bytes(data):
+    values = struct.unpack('<%dd' % (len(data) // 8), data)
+    return [value * 2 for value in values]
+
+def check_extension():
+    return hasattr(_posixsubprocess, 'fork_exec')
+
+def invoke(fn):
+    return fn(20, 22)
+PY
+  node - "$package_dir" "$smoke_dir/fixture.py" <<'NODE'
+const assert = require('node:assert/strict');
+const { interpreter: py } = require(process.argv[2]);
+const fixture = process.argv[3];
+assert.equal(py.evalSync({}, '1 + 2'), 3);
+const module = py.importSync(fixture);
+assert.equal(py.callSync(module, 'add', 20, 22), 42);
+assert.equal(py.callSync(module, 'check_extension'), true);
+assert.equal(py.callSync(module, 'invoke', (a, b) => a + b), 42);
+const source = Buffer.from(new Float64Array([1.5, 2.5]).buffer);
+assert.deepEqual(py.callSync(module, 'double_bytes', source), [3, 5]);
+(async () => {
+  assert.equal(await py.call(module, 'add', 1, 2), 3);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+
+  rm -rf "$smoke_dir" node_modules "$tools_dir" "$native_dir"
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test ! -e binding.gyp
+  test ! -d node_modules
+  test -s build/Release/nodecallspython.node
+  test "$(find build/Release -maxdepth 1 -type f -name 'libpython3*.so*' | wc -l)" -ge 1
+  test "$(find build/Release -maxdepth 1 -type f -name 'libintl.so*' | wc -l)" -ge 1
+  if find build -type l | grep -q .; then
+    echo 'published native bundle must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check index.mjs
+  grep -qF 'require("./build/Release/nodecallspython")' index.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined);
+assert.ok(pkg.dependencies?.chokidar, 'chokidar runtime dependency is missing');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('build/Release'), 'build/Release must be published');
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.equal(existsSync(join(root, 'binding.gyp')), false);
+const names = readdirSync(join(root, 'build/Release'));
+assert.ok(names.includes('nodecallspython.node'));
+assert.ok(names.some((name) => /^libpython3.*\.so/.test(name)), 'missing bundled libpython');
+assert.ok(names.some((name) => /^libintl\.so/.test(name)), 'missing bundled libintl');
+for (const name of names) {
+  const file = join(root, 'build/Release', name);
+  const stat = lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `must be a regular file: ${name}`);
+  const header = Buffer.alloc(20);
+  const descriptor = openSync(file, 'r');
+  try {
+    readSync(descriptor, header, 0, header.length, 0);
+  } finally {
+    closeSync(descriptor);
+  }
+  assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', `${name} is not ELF`);
+  assert.equal(header[4], 2, `${name} must be 64-bit`);
+  assert.equal(header[5], 1, `${name} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${name} must target AArch64`);
+}
+NODE
+}

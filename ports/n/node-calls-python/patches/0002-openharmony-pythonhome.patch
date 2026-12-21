@@ -1,0 +1,19 @@
+--- a/index.js
++++ b/index.js
+@@ -1,4 +1,16 @@
+ const { execSync } = require("child_process");
++if (process.platform === "openharmony" && !process.env.PYTHONHOME)
++{
++    try
++    {
++        const prefix = execSync("python3-config --prefix").toString().trim();
++        if (prefix)
++            process.env.PYTHONHOME = prefix;
++    }
++    catch (e)
++    {
++    }
++}
+ const fs = require("fs");
+ const path = require("path");
+ const nodecallspython = require("./build/Release/nodecallspython");
