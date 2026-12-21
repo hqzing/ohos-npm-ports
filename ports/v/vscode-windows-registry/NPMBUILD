@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+pkgname="vscode-windows-registry"
+upstream="@vscode/windows-registry"
+version="1.3.0"
+revision=1
+source="https://registry.npmjs.org/@vscode/windows-registry/-/windows-registry-${version}.tgz"
+sha256="88cfbd84fe5e9d138a572ec0f903b430c233b8e866d99208591812ba316af8ec"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="winregistry.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+  local fixture_dir
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Normalize the upstream CRLF loader to LF before applying the patch.
+  node - <<'NODE'
+const fs = require('node:fs');
+const file = 'dist/index.js';
+fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+NODE
+
+  # Keep the upstream Windows branch intact and add a package-local
+  # OpenHarmony arm64 loader branch.
+  patch -p1 <"$work_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" dist/index.js
+  grep -Fq "../${native_binary}" dist/index.js
+  node --check dist/index.js
+
+  # Build the N-API addon from source for the OpenHarmony arm64 host.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$native_binary" "$work_dir/ohos-winregistry.cc"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  cp "$work_dir/README.md" README.md
+  rm -rf src binding.gyp
+
+  fixture_dir="$build_dir/registry-smoke"
+  rm -rf "$fixture_dir"
+  mkdir -p "$fixture_dir"
+  cat >"$fixture_dir/HKEY_LOCAL_MACHINE.reg" <<'REG'
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\PortSmoke]
+"Greeting"="hello from OpenHarmony"
+"Answer"=dword:0000002a
+REG
+
+  node - "$package_dir" "$fixture_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, fixtureDir, nativeBinary] = process.argv.slice(2);
+process.env.OHOS_WINDOWS_REGISTRY_DIR = fixtureDir;
+const api = require(root);
+assert.equal(api.GetStringRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\PortSmoke', 'Greeting'), 'hello from OpenHarmony');
+assert.equal(api.GetDWORDRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\PortSmoke', 'Answer'), 42);
+assert.throws(() => api.GetStringRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\Missing', 'X'), /Unable to open registry key/);
+const binaryPath = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(binaryPath)),
+  'loader must select the OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  local fixture_dir
+
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test -s dist/index.js
+  test -s dist/index.d.ts
+  test -s README.md
+  node --check dist/index.js
+  grep -Fq "process.platform === 'openharmony'" dist/index.js
+  grep -Fq "../${native_binary}" dist/index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  manifest_clear_scripts package.json
+  manifest_set_files package.json \
+    dist/index.js dist/index.d.ts dist/index.js.map \
+    README.md License.txt SECURITY.md "$native_binary"
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+NODE
+
+  fixture_dir="$build_dir/registry-package"
+  rm -rf "$fixture_dir"
+  mkdir -p "$fixture_dir"
+  cat >"$fixture_dir/HKEY_LOCAL_MACHINE.reg" <<'REG'
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\PackageCheck]
+"Name"="packaged value"
+"Count"=dword:00000007
+REG
+
+  node - "$package_dir" "$version" "$native_binary" "$fixture_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, nativeBinary, fixtureDir] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.typings, 'dist/index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of [
+  'dist/index.js',
+  'dist/index.d.ts',
+  'dist/index.js.map',
+  'README.md',
+  'License.txt',
+  'SECURITY.md',
+  nativeBinary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+  assert.ok(fs.existsSync(path.join(root, file)), `${file} must exist in the published tree`);
+}
+assert.match(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), /OpenHarmony/);
+const binaryPath = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(binaryPath);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+for (const symbol of ['OHOS_WINDOWS_REGISTRY_DIR', 'Unable to open registry key', 'HKEY_LOCAL_MACHINE']) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+process.env.OHOS_WINDOWS_REGISTRY_DIR = fixtureDir;
+const api = require(root);
+assert.equal(api.GetStringRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\PackageCheck', 'Name'), 'packaged value');
+assert.equal(api.GetDWORDRegKey('HKEY_LOCAL_MACHINE', 'SOFTWARE\\PackageCheck', 'Count'), 7);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(binaryPath)),
+  'loader must select the OpenHarmony addon',
+);
+NODE
+}
