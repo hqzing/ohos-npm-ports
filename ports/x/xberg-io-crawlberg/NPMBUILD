@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+pkgname="xberg-io-crawlberg"
+upstream="@xberg-io/crawlberg"
+version="2.1.1"
+revision=1
+source="https://registry.npmjs.org/@xberg-io/crawlberg/-/crawlberg-${version}.tgz"
+sha256="27df9ef54ae806f7e89b43dc390153f61f583fe5df67dfbc1a74ecbab3546c90"
+resource "upstream_source" \
+  "https://codeload.github.com/xberg-io/crawlberg/tar.gz/refs/tags/v${version}" \
+  "f6195de8dbf199b1fb6550ec53b2e1f76ca40e2adda35edd2eccd255c8bae06a"
+dist_tag="latest"
+
+slot_name="xberg-io-crawlberg-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="crawlberg-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q 'process.platform === "openharmony"' index.js
+  grep -q 'process.arch === "arm64"' index.js
+  grep -q "$slot_package" index.js
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+}
+
+package() {
+  cd "$package_dir"
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -q "\"$slot_package\": \"${version}\"" package.json
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+  node - "$version" "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.exports['.'].require, './index.js');
+assert.equal(pkg.exports['.'].import, './index.mjs');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('binding.cjs'));
+assert.ok(pkg.files.includes('index.mjs'));
+assert.ok(pkg.files.includes('index.d.ts'));
+assert.equal(pkg.packageManager, undefined);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith('@xberg-io/crawlberg-')) assert.equal(range, version, name);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.ok(loader.includes('require("@ohos-npm-ports/xberg-io-crawlberg-openharmony-arm64")'));
+assert.ok(loader.includes('require("@ohos-npm-ports/xberg-io-crawlberg-openharmony-arm64/package.json")'));
+assert.ok(!loader.includes('require("@xberg-io/crawlberg-openharmony-arm64")'));
+assert.ok(loader.includes('crawlberg-node.openharmony-arm64.node'));
+assert.equal(fs.existsSync('crawlberg-node.openharmony-arm64.node'), false);
+console.log('main package manifest and OpenHarmony loader wiring OK');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  # aws-lc-sys builds its bundled crypto library with CMake and its CPU
+  # jitter entropy probe is not supported on OpenHarmony.
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  extract_resource "upstream_source" "$build_dir/source"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  cd "$build_dir/source"
+  grep -q "^version = \"${version}\"" Cargo.toml
+  CARGO_TARGET_DIR="$build_dir/target" cargo build --locked --release -p crawlberg-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libcrawlberg_node.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$build_dir/target/release/libcrawlberg_node.so" "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  cp "$build_dir/source/LICENSE" "$slot_dir/LICENSE"
+  cat >"$slot_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE"],
+  "engines": { "node": ">=22" }
+}
+EOF
+  node - "$slot_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binary);
+assert.ok(pkg.files.includes(binary));
+assert.ok(pkg.files.includes('LICENSE'));
+const binaryPath = path.join(root, binary);
+assert.equal(fs.readFileSync(binaryPath).subarray(0, 4).toString('hex'), '7f454c46');
+const native = require(binaryPath);
+for (const name of [
+  'createEngine',
+  'scrape',
+  'crawl',
+  'mapUrls',
+  'batchScrape',
+  'batchCrawl',
+  'generateCitations',
+  'generateCitationsAsync',
+  'ssrfPolicyDefault',
+  'ssrfPolicyFromEnv',
+  'crawlConfigDefault',
+  'contentConfigDefault',
+  'browserConfigDefault',
+]) {
+  assert.equal(typeof native[name], 'function', name);
+}
+const citations = native.generateCitations('See [Example](https://example.com) and [Docs](https://example.com/docs).');
+assert.equal(citations.content, 'See Example[1] and Docs[2].');
+assert.deepEqual(
+  citations.references.map((reference) => [reference.index, reference.url, reference.text]),
+  [[1, 'https://example.com', 'Example'], [2, 'https://example.com/docs', 'Docs']],
+);
+const engine = native.createEngine({ maxDepth: 0, respectRobotsTxt: false });
+assert.equal(typeof engine, 'object');
+assert.equal(typeof engine.crawlStream, 'function');
+assert.equal(typeof native.crawlConfigDefault(), 'object');
+assert.equal(typeof native.ssrfPolicyDefault(), 'object');
+assert.equal(typeof native.contentConfigDefault(), 'object');
+assert.equal(typeof native.browserConfigDefault(), 'object');
+console.log('OpenHarmony native binding loads and citation conversion OK');
+JS
+}

@@ -1,0 +1,13 @@
+--- a/index.js
++++ b/index.js
+@@ -627,8 +627,8 @@
+         loadErrors.push(e);
+       }
+       try {
+-        const binding = require("@xberg-io/crawlberg-openharmony-arm64");
+-        const bindingPackageVersion = require("@xberg-io/crawlberg-openharmony-arm64/package.json").version;
++        const binding = require("@ohos-npm-ports/xberg-io-crawlberg-openharmony-arm64");
++        const bindingPackageVersion = require("@ohos-npm-ports/xberg-io-crawlberg-openharmony-arm64/package.json").version;
+         if (
+           bindingPackageVersion !== require("./package.json").version &&
+           process.env.NAPI_RS_ENFORCE_VERSION_CHECK &&
