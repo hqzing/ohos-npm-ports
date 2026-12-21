@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+pkgname="vscodium-os-proxy-resolver"
+upstream="@vscodium/os-proxy-resolver"
+version="0.4.0-265898"
+revision=1
+source="https://registry.npmjs.org/@vscodium/os-proxy-resolver/-/os-proxy-resolver-${version}.tgz"
+sha256="92c7ead4913e853b9173262d3ed9a82f252d590b32c857c6777ce41b536d20f8"
+resource "upstream_source" \
+  "https://codeload.github.com/VSCodium/os-proxy-resolver/tar.gz/refs/tags/v${version}" \
+  "29eebd8b87d3125fc5a37309d613a98590c81f024ea30149aa2ba980ddf5208f"
+wabt_version="1.0.41"
+resource "wabt_source" \
+  "https://codeload.github.com/WebAssembly/wabt/tar.gz/refs/tags/${wabt_version}" \
+  "5dcaa5d3ea23827ee62634289cc46cd9baa4847b3831050b9bdf23971c689eb7"
+dist_tag="latest"
+
+slot_name="vscodium-os-proxy-resolver-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+target_dir="$build_dir/target"
+wabt_dir="$build_dir/wabt"
+wabt_build_dir="$build_dir/wabt-build"
+native_binary="os_proxy_resolver.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$work_dir/patches/0001-openharmony-loader.patch"
+  grep -q "'openharmony-arm64': '${slot_package}'" index.js
+  node --check index.js
+  node --check platform.js
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -q "\"${slot_package}\": \"${version}\"" package.json
+}
+
+package() {
+  cd "$package_dir"
+  node --check index.js
+  node --check platform.js
+  grep -q "'openharmony-arm64': '${slot_package}'" index.js
+  node - "$package_dir" "$slot_package" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const slotPackage = process.argv[3];
+const version = process.argv[4];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('index.d.ts'));
+assert.ok(pkg.files.includes('platform.js'));
+
+const platforms = [
+  '@vscodium/os-proxy-resolver-darwin-arm64',
+  '@vscodium/os-proxy-resolver-darwin-x64',
+  '@vscodium/os-proxy-resolver-linux-arm-gnueabihf',
+  '@vscodium/os-proxy-resolver-linux-arm64-gnu',
+  '@vscodium/os-proxy-resolver-linux-arm64-musl',
+  '@vscodium/os-proxy-resolver-linux-loong64-gnu',
+  '@vscodium/os-proxy-resolver-linux-ppc64le-gnu',
+  '@vscodium/os-proxy-resolver-linux-riscv64-gnu',
+  '@vscodium/os-proxy-resolver-linux-x64-gnu',
+  '@vscodium/os-proxy-resolver-linux-x64-musl',
+  '@vscodium/os-proxy-resolver-win32-arm64-msvc',
+  '@vscodium/os-proxy-resolver-win32-x64-msvc',
+];
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, platforms.length + 1);
+for (const name of platforms) {
+  assert.equal(optional[name], version, `${name} must track the upstream version`);
+}
+assert.equal(optional[slotPackage], version, 'OpenHarmony slot dependency must track the upstream version');
+
+function walk(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    return entry.isDirectory() ? walk(file) : [file];
+  });
+}
+assert.deepEqual(
+  walk(root).filter((file) => file.endsWith('.node')),
+  [],
+  'the main package must not embed the OpenHarmony native addon',
+);
+
+const { getPlatformPackage } = require(path.join(root, 'platform.js'));
+assert.equal(getPlatformPackage('openharmony', 'arm64'), 'openharmony-arm64');
+assert.equal(getPlatformPackage('darwin', 'arm64'), 'darwin-arm64');
+assert.equal(getPlatformPackage('win32', 'x64'), 'win32-x64');
+const glibc = { report: { getReport: () => ({ header: { glibcVersionRuntime: '2.28' } }) } };
+const musl = { report: { getReport: () => ({ header: {} }) }, readFile: () => 'musl libc' };
+assert.equal(getPlatformPackage('linux', 'x64', glibc), 'linux-x64-glibc');
+assert.equal(getPlatformPackage('linux', 'arm64', musl), 'linux-arm64-musl');
+assert.equal(getPlatformPackage('linux', 'loong64', glibc), 'linux-loong64-glibc');
+assert.equal(getPlatformPackage('linux', 'ppc64le', glibc), 'linux-ppc64le-glibc');
+assert.equal(getPlatformPackage('linux', 'riscv64', glibc), 'linux-riscv64-glibc');
+console.log('main package manifest, loader wiring, and platform selection OK');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  brew install -y cmake openssl@4
+  rm -rf "$wabt_build_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "wabt_source" "$wabt_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # Upstream ships the sandboxed PAC engine as wasm2c-generated C in the
+  # pac-engine-wasm2c feature. WABT's release binaries target x86_64, so build
+  # the pinned wasm2c from source for this OpenHarmony aarch64 host.
+  openssl_prefix="$(brew --prefix openssl@4)"
+  cmake -S "$wabt_dir" -B "$wabt_build_dir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTS=OFF \
+    -DCMAKE_PREFIX_PATH="$openssl_prefix" \
+    -DOPENSSL_ROOT_DIR="$openssl_prefix"
+  cmake --build "$wabt_build_dir" --target wasm2c -j "${CARGO_BUILD_JOBS:-2}"
+  wasm2c_bin="$wabt_build_dir/wasm2c"
+  test -x "$wasm2c_bin"
+  [ "$("$wasm2c_bin" --version)" = "$wabt_version" ]
+
+  OS_PROXY_RESOLVER_WASM2C="$wasm2c_bin" cargo build \
+    --manifest-path npm/native/Cargo.toml \
+    --release --locked \
+    --target-dir "$target_dir" \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libos_proxy_resolver_node.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$target_dir/release/libos_proxy_resolver_node.so" "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$source_dir/LICENSE.txt" "$slot_package_dir/LICENSE.txt"
+  cp "$source_dir/npm/ThirdPartyNotices.txt" "$slot_package_dir/ThirdPartyNotices.txt"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE.txt", "ThirdPartyNotices.txt"],
+  "engines": { "node": ">=22.15.0" }
+}
+EOF
+
+  test -s "$slot_package_dir/$native_binary"
+  test ! -L "$slot_package_dir/$native_binary"
+  node - "$slot_package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const binaryName = 'os_proxy_resolver.node';
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, binaryName);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes(binaryName));
+
+const binary = path.join(root, binaryName);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must be AArch64');
+assert.equal(fs.statSync(binary).mode & 0o111, 0, 'binding must not be executable');
+
+const binding = require(binary);
+assert.equal(typeof binding.resolveProxy, 'function');
+assert.equal(typeof binding.readProxyConfig, 'function');
+assert.equal(typeof binding.ProxyResolver, 'function');
+const resolver = new binding.ProxyResolver();
+assert.equal(typeof resolver.configGeneration, 'number');
+resolver.close();
+console.log('OpenHarmony native binding loads and exports the resolver API');
+JS
+}
