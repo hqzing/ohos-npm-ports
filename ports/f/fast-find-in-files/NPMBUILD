@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+pkgname="fast-find-in-files"
+upstream="fast-find-in-files"
+version="2.0.1"
+revision=1
+source="https://registry.npmjs.org/fast-find-in-files/-/fast-find-in-files-${version}.tgz"
+sha256="315c59c4b13d54770e54876f37abd6e7539b39028837cdbed7fe8b7820f3b555"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/fast-find-in-files.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix resolved_path
+
+  cd "$package_dir"
+
+  # Upstream publishes prebuilds only for desktop platforms and loads the
+  # addon through node-gyp-build. Build the N-API addon with the container's
+  # OpenHarmony arm64 toolchain and place it in the standard prebuilds layout,
+  # which node-gyp-build already resolves for openharmony/arm64 without
+  # patching the loader or install hook.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/fast_find_in_files.node
+
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/fast_find_in_files.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+
+  # Remove the local node-gyp build tree so loader checks exercise the
+  # published prebuild layout instead of node-gyp-build's build/Release path.
+  rm -rf build
+
+  manifest_add_files package.json "$prebuild_path"
+  # Local registry publishing cannot generate npm provenance.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'provenance')) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+NODE
+
+  resolved_path="$(node -p "require('node-gyp-build').resolve('.')")"
+  case "$resolved_path" in
+    */"$prebuild_path") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  node --check dist/index.js
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const prebuildPath = process.argv[2];
+const stat = fs.lstatSync(prebuildPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuildPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const binding = require(`./${prebuildPath}`);
+for (const name of ['listFiles', 'listFilesAsync', 'searchText', 'searchTextAsync']) {
+  assert.equal(typeof binding[name], 'function', `missing native export: ${name}`);
+}
+
+const { fastFindInFiles, fastFindInFilesAsync } = require('./');
+assert.equal(typeof fastFindInFiles, 'function');
+assert.equal(typeof fastFindInFilesAsync, 'function');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-find-in-files-build-'));
+try {
+  fs.writeFileSync(path.join(root, 'sample.txt'), 'first line\nneedle here\n');
+  const results = fastFindInFiles({ directory: root, needle: 'needle' });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].totalHits, 1);
+  assert.equal(results[0].queryHits[0].lineNumber, 2);
+  assert.equal(results[0].queryHits[0].offset, 0);
+  assert.equal(fastFindInFiles({ directory: root, needle: /NEEDLE/i })[0].totalHits, 1);
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file).replaceAll('\\', '/');
+  } catch {
+    return file.replaceAll('\\', '/');
+  }
+});
+const expected = fs.realpathSync(prebuildPath).replaceAll('\\', '/');
+assert.ok(loaded.includes(expected), `OpenHarmony prebuild was not loaded: ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test -s dist/index.js
+  test -s dist/index.d.ts
+  node --check dist/index.js
+
+  node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, prebuildPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/**/*'), 'prebuilds glob must stay published');
+assert.ok(pkg.files.includes(prebuildPath), 'OpenHarmony prebuild must be declared in package files');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency is missing');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is missing');
+assert.notEqual(pkg.publishConfig?.provenance, true, 'npm provenance must be disabled for local publishing');
+for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64']) {
+  assert.ok(fs.readdirSync(path.join('prebuilds', platform)).length > 0, `missing upstream ${platform} prebuild`);
+}
+if (findSymbolicLinks('prebuilds')) {
+  throw new Error('prebuilds must contain regular files, not symbolic links');
+}
+function findSymbolicLinks(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).some((entry) => {
+    const file = path.join(directory, entry.name);
+    if (entry.isSymbolicLink()) return true;
+    return entry.isDirectory() && findSymbolicLinks(file);
+  });
+}
+
+const stat = fs.lstatSync(prebuildPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuildPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const resolved = path.resolve(require('node-gyp-build').resolve('.'));
+assert.equal(resolved, path.resolve(prebuildPath), 'node-gyp-build must select the OpenHarmony prebuild');
+const api = require('./');
+assert.equal(typeof api.fastFindInFiles, 'function');
+assert.equal(typeof api.fastFindInFilesAsync, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file).replaceAll('\\', '/');
+  } catch {
+    return file.replaceAll('\\', '/');
+  }
+});
+assert.ok(
+  loaded.includes(fs.realpathSync(prebuildPath).replaceAll('\\', '/')),
+  `loader did not select the packaged OpenHarmony prebuild: ${loaded.join(', ')}`,
+);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
