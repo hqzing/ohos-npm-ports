@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="clockless"
+upstream="clockless"
+version="0.2.0"
+revision=1
+source="https://registry.npmjs.org/clockless/-/clockless-${version}.tgz"
+sha256="9ceb098a928958da036e0da19c1516a7fe44a61264ef5587219ffec5872f28d7"
+upstream_commit="064fab64f78f7cedb68a69028a10e3c6e3152c11"
+# Upstream publishes no release tags; pin the release-0.2.0 commit instead.
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/NephewAI/clockless/tar.gz/${upstream_commit}" \
+  "19fa3abbe56b9932e0b0df46e9bb46d0cf017ee4759df53f3edcc65596014af5"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="clockless.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The npm tarball ships only the JavaScript wrapper and type declarations.
+  # Build the N-API addon from the matching upstream source on the OpenHarmony
+  # host instead of using a desktop prebuilt binary.
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p clockless-addon -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libclockless_addon.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q 'SUPPORTED_PLATFORMS' index.js
+  grep -q 'platform === "openharmony"' index.js
+  grep -q 'clockless.openharmony-' index.js
+  node --check index.js
+
+  cp "$target_dir/release/libclockless_addon.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, binary] = process.argv.slice(2);
+const binaryPath = path.join(packageDir, binary);
+const bytes = fs.readFileSync(binaryPath);
+assert.ok(bytes.length > 0, 'OpenHarmony binding is empty');
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding is not ELF');
+assert.equal(bytes[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(bytes[5], 1, 'binding must be little-endian');
+assert.equal(bytes.readUInt16LE(18), 183, 'binding must target AArch64');
+const binding = require(binaryPath);
+assert.equal(typeof binding.openNativeCounter, 'function');
+assert.ok(binding.reading instanceof Float64Array);
+assert.equal(binding.reading.length, 4);
+for (const pid of [0, 1.5, 2 ** 31, 2 ** 32 + process.pid]) {
+  assert.throws(
+    () => binding.openNativeCounter({ scope: 'pid', pid }).close(),
+    (error) => error.code === 'invalid-scope',
+    String(pid),
+  );
+}
+const api = require(packageDir);
+assert.equal(typeof api.openCounter, 'function');
+assert.equal(typeof api.InstructionCounter, 'function');
+for (const scope of [
+  undefined,
+  {},
+  { scope: 'everything' },
+  { scope: 'pid' },
+  { scope: 'pid', pid: 0 },
+  { scope: 'process', children: 'yes' },
+]) {
+  assert.throws(
+    () => api.openCounter(scope),
+    (error) => error instanceof api.CounterUsageError && error.code === 'invalid-scope',
+    JSON.stringify(scope),
+  );
+}
+let counter;
+try {
+  counter = api.openCounter({ scope: 'thread' });
+} catch (error) {
+  assert.ok(error instanceof api.CounterOpenError, `unexpected opening error: ${error}`);
+  assert.notEqual(error.code, 'not-linux');
+  assert.notEqual(error.code, 'addon-missing');
+}
+if (counter) counter.close();
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node --check index.js
+  grep -q 'SUPPORTED_PLATFORMS' index.js
+  grep -q 'platform === "openharmony"' index.js
+  grep -q 'clockless.openharmony-' index.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+for (const file of ['index.js', 'index.d.ts', binary]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional['clockless-linux-arm64-gnu'], version);
+assert.equal(optional['clockless-linux-x64-gnu'], version);
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const binaryPath = path.join(packageDir, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binding = require(binaryPath);
+assert.equal(typeof binding.openNativeCounter, 'function');
+assert.ok(binding.reading instanceof Float64Array && binding.reading.length === 4);
+const api = require(packageDir);
+assert.equal(typeof api.openCounter, 'function');
+assert.throws(
+  () => api.openCounter({ scope: 'pid', pid: 0 }),
+  (error) => error instanceof api.CounterUsageError && error.code === 'invalid-scope',
+);
+try {
+  const counter = api.openCounter({ scope: 'thread' });
+  counter.close();
+} catch (error) {
+  assert.ok(error instanceof api.CounterOpenError, `unexpected opening error: ${error}`);
+  assert.notEqual(error.code, 'not-linux');
+  assert.notEqual(error.code, 'addon-missing');
+}
+NODE
+}

@@ -1,0 +1,46 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,7 @@
+ const { join } = require("node:path");
+
+ const SUPPORTED_ARCHES = { x64: "x64", arm64: "arm64" };
++const SUPPORTED_PLATFORMS = new Set(["linux", "openharmony"]);
+ // Codes for a malformed scope: napi's argument conversion errors, and the addon's own check.
+ const INVALID_SCOPE_CODES = new Set([
+   "invalid-scope",
+@@ -186,15 +187,16 @@
+ }
+
+ function resolveNativeBinding() {
+-  if (process.platform !== "linux") {
+-    throw new CounterOpenError("not-linux", `platform is ${process.platform}`);
++  const platform = process.platform;
++  if (!SUPPORTED_PLATFORMS.has(platform)) {
++    throw new CounterOpenError("not-linux", `platform is ${platform}`);
+   }
+   const arch = SUPPORTED_ARCHES[process.arch];
+   if (!arch) {
+-    throw new CounterOpenError("addon-missing", `no prebuilt binary for linux-${process.arch}`);
++    throw new CounterOpenError("addon-missing", `no prebuilt binary for ${platform}-${process.arch}`);
+   }
+   const failures = [];
+-  for (const candidate of listBindingCandidates(arch)) {
++  for (const candidate of listBindingCandidates(platform, arch)) {
+     try {
+       return require(candidate);
+     } catch (error) {
+@@ -204,7 +206,13 @@
+   throw new CounterOpenError("addon-missing", failures.join("; "));
+ }
+
+-function listBindingCandidates(arch) {
++function listBindingCandidates(platform, arch) {
++  if (platform === "openharmony") {
++    return [
++      process.env.CLOCKLESS_ADDON_PATH,
++      join(__dirname, `clockless.openharmony-${arch}.node`),
++    ].filter(Boolean);
++  }
+   const fileName = `clockless.linux-${arch}-gnu.node`;
+   return [
+     process.env.CLOCKLESS_ADDON_PATH,
