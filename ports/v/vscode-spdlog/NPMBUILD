@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+pkgname="vscode-spdlog"
+upstream="@vscode/spdlog"
+version="0.15.8"
+revision=1
+source="https://registry.npmjs.org/@vscode/spdlog/-/spdlog-${version}.tgz"
+sha256="f3bcfb2f64cab4c032f94668db5573654a8074b1ee2e8e56bc52c52dc3f7c0fb"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # image's default clang 15 lacks. Use llvm@22 so the addon's libc++ ABI
+  # matches the node runtime; llvm@22 conflicts with the linked ohos-sdk clang.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+
+  cd "$package_dir"
+
+  # Upstream ships source only and relies on install-time node-gyp. Compile the
+  # N-API addon from the bundled spdlog sources for this OpenHarmony arm64 host.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+
+  test -s build/Release/spdlog.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/spdlog.node
+  chmod 0644 build/Release/spdlog.node
+
+  # Run the complete upstream mocha suite against the freshly compiled addon.
+  npm test
+  rm -rf test/logs test/abcdø
+
+  # Keep only the packaged addon at the path probed first by the upstream
+  # bindings loader, and remove local node-gyp intermediates.
+  mv build/Release/spdlog.node "$NPMBUILD_WORK_DIR/spdlog.node"
+  rm -rf build
+  mkdir -p build/Release
+  mv "$NPMBUILD_WORK_DIR/spdlog.node" build/Release/spdlog.node
+
+  # Disable npm's implicit node-gyp rebuild for consumers and publish only the
+  # runtime entry points plus the OpenHarmony addon.
+  manifest_set_files package.json index.js index.d.ts build/Release/spdlog.node
+  node - <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.gypfile = false;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -s build/Release/spdlog.node
+  test ! -e build/Release/obj.target
+  test ! -e build/Makefile
+  node --check index.js
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.gypfile, false, "implicit node-gyp rebuild must be disabled");
+assert.deepEqual(pkg.files, ["index.js", "index.d.ts", "build/Release/spdlog.node"]);
+assert.equal(pkg.main, "index.js");
+for (const hook of ["preinstall", "install", "postinstall"]) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+const addon = path.resolve("build/Release/spdlog.node");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.equal(header.subarray(0, 4).toString("hex"), "7f454c46", "addon must be ELF");
+assert.equal(header[4], 2, "addon must be 64-bit");
+assert.equal(header.readUInt16LE(18), 183, "addon must target AArch64");
+const spdlog = require("./");
+assert.equal(spdlog.version, 11200);
+for (const name of ["Logger", "setLevel", "setFlushOn", "createRotatingLogger", "createAsyncRotatingLogger"]) {
+  assert.equal(typeof spdlog[name], "function", `missing export ${name}`);
+}
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+assert.ok(shared.some((file) => file.endsWith("/build/Release/spdlog.node")), "bindings loader did not select packaged addon");
+NODE
+}
