@@ -1,0 +1,156 @@
+--- a/x-win-rs/Cargo.toml
++++ b/x-win-rs/Cargo.toml
+@@ -43,16 +43,16 @@
+   "Win32_Graphics_Imaging",
+ ] }
+
+-[target.'cfg(target_os = "linux")'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+ image = { version = "0.25.10" }
+ serde_json = { version = "1.0.157" }
+ x11 = { version = "2.21.0", features = ["xlib"], optional = true }
+ zbus = { version = "6.6.0" }
+
+-[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_env = "ohos"), target_env = "musl"))'.dependencies]
+ xcb = { version = "1.7.1", features = ["dl"] }
+
+-[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
++[target.'cfg(all(target_os = "linux", not(target_env = "ohos"), not(target_env = "musl")))'.dependencies]
+ xcb = { version = "1.7.1" }
+
+ [target.'cfg(target_os = "macos")'.dependencies]
+--- a/x-win-rs/src/lib.rs
++++ b/x-win-rs/src/lib.rs
+@@ -14,18 +14,24 @@
+ #[cfg(target_os = "windows")]
+ mod win32;
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ mod linux;
+
++#[cfg(target_env = "ohos")]
++mod ohos;
++
+ #[cfg(target_os = "macos")]
+ mod macos;
+
+ #[cfg(target_os = "windows")]
+ use win32::init_platform_api;
+
+-#[cfg(target_os = "linux")]
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ use linux::init_platform_api;
+
++#[cfg(target_env = "ohos")]
++use ohos::init_platform_api;
++
+ #[cfg(target_os = "macos")]
+ use macos::init_platform_api;
+
+@@ -90,11 +96,11 @@
+  * **Restart session will be require to install the gnome extension.**
+  */
+ pub fn install_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_install_extension()
+   }
+@@ -106,11 +112,11 @@
+  * **Restart session will be require to remove the gnome extension.**
+  */
+ pub fn uninstall_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_uninstall_extension()
+   }
+@@ -121,11 +127,11 @@
+  * This function will enable extension needed to correctly detect working windows with Wayland desktop environment.
+  */
+ pub fn enable_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_enable_extension()
+   }
+@@ -136,11 +142,11 @@
+  * This function will disable extension needed to correctly detect working windows with Wayland desktop environment.
+  */
+ pub fn disable_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_disable_extension()
+   }
+@@ -151,11 +157,11 @@
+  * This function will return true or false if the extension is set to enabled on extension info. Working only with Wayland windows manager.
+  */
+ pub fn is_enabled_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_is_enabled_extension()
+   }
+@@ -166,11 +172,11 @@
+  * This function will return true or false if the extension is correctly installed. Working only with Wayland windows manager.
+  */
+ pub fn is_installed_extension() -> Result<bool> {
+-  #[cfg(not(target_os = "linux"))]
++  #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+   {
+     Ok(false)
+   }
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     linux::gnome_is_installed_extension()
+   }
+--- a/x-win-rs/src/common/api.rs
++++ b/x-win-rs/src/common/api.rs
+@@ -33,12 +33,17 @@
+  * To know the os
+  */
+ pub fn os_name() -> String {
++  #[cfg(target_env = "ohos")]
++  {
++    r#"openharmony"#.to_owned()
++  }
++
+   #[cfg(target_os = "windows")]
+   {
+     r#"win32"#.to_owned()
+   }
+
+-  #[cfg(target_os = "linux")]
++  #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+   {
+     r#"linux"#.to_owned()
+   }
