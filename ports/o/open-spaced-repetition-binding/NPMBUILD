@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+pkgname="open-spaced-repetition-binding"
+upstream="@open-spaced-repetition/binding"
+version="0.6.3"
+revision=1
+source="https://registry.npmjs.org/@open-spaced-repetition/binding/-/binding-${version}.tgz"
+sha256="ac387e81e5363fd957f429fb062013683b18c32b50529498f24229aff36fd8d1"
+resource "upstream_source" \
+  "https://codeload.github.com/open-spaced-repetition/ts-fsrs/tar.gz/refs/tags/@open-spaced-repetition/binding@${version}" \
+  "cc4687477f93f0304f23eaf4a4c4a4c826d311de6ce08bd0062d03f2c8a306df"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="dist/fsrs-binding.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  # The napi-rs 3.x generated loader already selects a package-local
+  # fsrs-binding.openharmony-arm64.node under dist/, so build the matching
+  # native cdylib directly instead of invoking @napi-rs/cli. The binding crate
+  # uses fsrs-rs from a pinned git revision in Cargo.lock.
+  cargo build --locked --release -p fsrs-binding -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/libfsrs_binding.so
+
+  cp target/release/libfsrs_binding.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -q "require('./fsrs-binding.openharmony-arm64.node')" dist/index.js
+
+  node --input-type=module - "$package_dir" <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const root = process.argv[2];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.ok(pkg.files.includes('dist'), 'published files must include dist');
+const binary = join(root, 'dist/fsrs-binding.openharmony-arm64.node');
+assert.ok(readFileSync(binary).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'OpenHarmony binding must be an ELF file');
+const api = await import(pathToFileURL(join(root, 'dist/index.js')).href);
+assert.equal(api.__napiBindingTarget, 'native');
+assert.equal(typeof api.FSRSBinding, 'function');
+const next = new api.FSRSBinding().nextStates(null, 0.9, 0);
+assert.equal(typeof next.good.interval, 'number');
+assert.ok(next.good.interval > 0);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -q "require('./fsrs-binding.openharmony-arm64.node')" dist/index.js
+
+  node - "$package_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const binary = 'dist/fsrs-binding.openharmony-arm64.node';
+assert.equal(pkg.main, 'dist/index.js');
+assert.ok(pkg.files.includes('dist'), 'published files must include dist');
+assert.ok(existsSync(join(root, binary)), 'OpenHarmony native binding is missing from dist');
+assert.ok(readFileSync(join(root, binary)).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'OpenHarmony binding must be an ELF file');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@open-spaced-repetition/binding-'), `unexpected optional dependency: ${name}`);
+  assert.ok(range === `^${version}` || range === version, `optionalDependencies["${name}"] = ${range}, expected ^${version}`);
+}
+JS
+}
