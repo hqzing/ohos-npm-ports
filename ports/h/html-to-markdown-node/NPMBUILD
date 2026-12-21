@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+pkgname="html-to-markdown-node"
+upstream="html-to-markdown-node"
+version="2.18.0"
+revision=1
+source="https://registry.npmjs.org/html-to-markdown-node/-/html-to-markdown-node-${version}.tgz"
+sha256="7180f14d3c83fd2d644bfe28cea67a8eb5ba5bff6f9146ac87841c55ad6083c3"
+resource "upstream_source" \
+  "https://codeload.github.com/kreuzberg-dev/html-to-markdown/tar.gz/refs/tags/v${version}" \
+  "012a71da7437d8cc0fa6d486dcd890ff439a28100cc568001bc57d5b0ac9dbec"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="html-to-markdown-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  # The npm tarball contains the generated JavaScript loader and types but no
+  # OpenHarmony binary. Build the NAPI-RS cdylib from the matching tag.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --release -p html-to-markdown-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$CARGO_TARGET_DIR/release/libhtml_to_markdown_node.so"
+
+  cp "$CARGO_TARGET_DIR/release/libhtml_to_markdown_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+
+  # The upstream NAPI-RS loader already probes the local OpenHarmony binding
+  # before falling back to optional platform packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, nativeBinary] = process.argv.slice(2);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(path.join(root, nativeBinary), 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'native binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'native binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'native binding must target AArch64');
+const api = require(root);
+assert.equal(
+  api.convert('<h1>Hello World</h1><p>This is <strong>fast</strong>!</p>'),
+  '# Hello World\n\nThis is **fast**!\n',
+);
+assert.equal(
+  api.convertWithOptionsHandle('<h1>Handle</h1>', api.createConversionOptionsHandle({ headingStyle: 'AtxClosed' })),
+  '# Handle #\n',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+
+  node - "$package_dir" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const binary = path.join(root, nativeBinary);
+
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary),
+  'OpenHarmony native binding must be published');
+assert.ok(pkg.files.includes('*.node'), 'upstream native binding glob must remain published');
+assert.equal(pkg.scripts?.prepublishOnly, undefined,
+  'prepublishOnly must not require the upstream NAPI-RS CLI');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('html-to-markdown-node-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must remain pinned to upstream ${version}`);
+}
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = require(root);
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binary)),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`,
+);
+for (const name of [
+  'convert',
+  'convertBuffer',
+  'convertJson',
+  'convertWithMetadata',
+  'convertWithInlineImages',
+  'convertWithVisitor',
+  'createConversionOptionsHandle',
+  'createMetadataConfigHandle',
+]) {
+  assert.equal(typeof api[name], 'function', `missing native export ${name}`);
+}
+assert.equal(api.convert('<h1>Smoke</h1>'), '# Smoke\n');
+const metadata = api.convertWithMetadata(
+  '<html lang="en"><head><title>Doc</title></head><body><h1 id="h">Heading</h1></body></html>',
+  undefined,
+  { extract_document: true, extract_headers: true },
+);
+assert.equal(metadata.metadata.document.title, 'Doc');
+assert.equal(metadata.metadata.headers[0].text, 'Heading');
+NODE
+}
