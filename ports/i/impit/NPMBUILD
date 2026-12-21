@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+pkgname="impit"
+upstream="impit"
+version="0.14.10"
+revision=1
+source="https://registry.npmjs.org/impit/-/impit-${version}.tgz"
+sha256="87cdb9e3cbb44b9b714f2d335e5fac88a5a9369a154d1e014ac1bf388ec06cee"
+resource "upstream_source" \
+  "https://codeload.github.com/apify/impit/tar.gz/refs/tags/js-${version}" \
+  "f071b0d3d9abb73e75302484e6850c3259fd5394233547de8b6bea2c4958845b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="impit-node.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  local ohos_sdk
+  ohos_sdk="$(brew --prefix ohos-sdk-native 2>/dev/null || true)"
+  if [ ! -x "$ohos_sdk/build-tools/cmake/bin/cmake" ]; then
+    brew install -y ohos-sdk-native
+    ohos_sdk="$(brew --prefix ohos-sdk-native)"
+  fi
+  export PATH="$ohos_sdk/build-tools/cmake/bin:$PATH"
+  export OHOS_SDK_NATIVE="$ohos_sdk"
+  export LIBCLANG_PATH="$ohos_sdk/llvm/lib"
+  # aws-lc-sys builds its bundled crypto library with CMake for OpenHarmony and
+  # disables CPU jitter entropy because that probe is unreliable on OHOS.
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  command -v cmake >/dev/null
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  # The npm tarball contains the generated napi-rs loader and JS wrappers but
+  # no OpenHarmony binding. Build the N-API cdylib from the matching upstream
+  # tag with the OpenHarmony host Rust toolchain.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -p impit-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libimpit_node.so"
+
+  cd "$package_dir"
+  cp "$cargo_target_dir/release/libimpit_node.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_set_files package.json \
+    "errors.js" "index.js" "index.wrapper.js" "index.d.ts" "dts-header.d.ts" \
+    "CHANGELOG.md" "README.md" "tsconfig.docs.json" "pnpm-workspace.yaml" \
+    "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  verify_package
+}
+
+package() {
+  verify_package
+}
+
+verify_package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # The upstream loader already probes ./impit-node.openharmony-arm64.node
+  # before optional platform packages on OpenHarmony.
+  node --check index.js
+  node --check index.wrapper.js
+  node --check errors.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -qF "\"${native_binary}\"" package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.wrapper.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of ['errors.js', 'index.js', 'index.wrapper.js', 'index.d.ts', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+  assert.ok(existsSync(path.join(root, file)), `package file is missing: ${file}`);
+}
+assert.equal('scripts' in pkg, false, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'upstream desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('impit-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require(path.join(root, 'index.js'));
+for (const name of ['Impit', 'ImpitResponse']) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+for (const name of ['Browser', 'HttpMethod']) {
+  assert.equal(typeof native[name], 'object', `missing native enum ${name}`);
+}
+assert.equal(native.Browser.Chrome, 'chrome');
+assert.equal(native.HttpMethod.Get, 'GET');
+const api = require(path.join(root, 'index.wrapper.js'));
+for (const name of ['Impit', 'ImpitError', 'InvalidURL', 'TimeoutError', 'ConnectError']) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+const instance = new api.Impit();
+assert.equal(typeof instance.fetch, 'function');
+assert.match(instance.getMultipartBoundary(), /^----formdata-impit-/);
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => file.endsWith(binary)),
+  `loader did not select bundled ${binary}: ${loaded.join(', ')}`,
+);
+JS
+}
