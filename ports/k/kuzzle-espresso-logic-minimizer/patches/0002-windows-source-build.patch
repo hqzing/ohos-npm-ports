@@ -1,0 +1,79 @@
+--- a/espresso-src/cpu_time.c
++++ b/espresso-src/cpu_time.c
+@@ -29,6 +29,9 @@
+ #endif
+ #endif
+
++#ifdef _WIN32
++#include <time.h>
++#else
+ /* default */
+ #if !defined(BSD) && !defined(UNIX10) && !defined(UNIX60) && !defined(UNIX100)
+ #define BSD
+@@ -50,7 +53,7 @@
+ #ifdef UNIX100
+ #include <sys/times.h>
+ #endif
+-
++#endif
+
+ /*
+  *   util_cpu_time -- return a long which represents the elapsed processor
+@@ -58,6 +61,9 @@
+  */
+ long util_cpu_time(void)
+ {
++#ifdef _WIN32
++    return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);
++#else
+     long t = 0;
+
+ #ifdef BSD
+@@ -85,4 +91,5 @@
+ #endif
+
+     return t;
++#endif
+ }
+--- a/espresso-src/strdup.h
++++ b/espresso-src/strdup.h
+@@ -1,7 +1,12 @@
+ #ifndef __H_STRDUP
+ #define __H_STRDUP
+
++#if defined(_WIN32)
++#include <string.h>
+ #ifndef strdup
++#define strdup _strdup
++#endif
++#elif !defined(strdup)
+ char * strdup(const char *str);
+ #endif
+
+--- a/espresso-src/util_signature.c
++++ b/espresso-src/util_signature.c
+@@ -20,16 +20,24 @@
+ #include <math.h>
+ #include "espresso.h"
+ #include "signature.h"
++#ifdef _WIN32
++#include <time.h>
++#else
+ #include <sys/time.h>
+ #include <sys/resource.h>
+ #include <unistd.h>
++#endif
+
+ void
+ set_time_limit(int seconds)
+ {
++#ifdef _WIN32
++	(void) seconds;
++#else
+ 	struct rlimit rlp_st, *rlp = &rlp_st;
+ 	rlp->rlim_cur = seconds;
+ 	setrlimit(RLIMIT_CPU, rlp);
++#endif
+ }
+
+ void

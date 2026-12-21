@@ -1,0 +1,41 @@
+--- a/bridge/bridge.c
++++ b/bridge/bridge.c
+@@ -3,7 +3,13 @@
+   Replaces main.c
+  */
++#ifndef _WIN32
++#define _POSIX_C_SOURCE 200809L
++#endif
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
++#ifndef _WIN32
++#include <unistd.h>
++#endif
+ #include "bridge.h"
+ #include "espresso.h"
+@@ -55,3 +61,23 @@
+   FILE * tempPLA = tmpfile();
+-
++#ifndef _WIN32
++  /* OpenHarmony's tmpfile() fails with ENOENT; fall back to mkstemp(). */
++  if (tempPLA == NULL) {
++    char template_path[] = "/tmp/espresso-pla-XXXXXX";
++    int temp_fd = mkstemp(template_path);
++
++    if (temp_fd < 0) {
++      fprintf(stderr, "[espresso-logic-minimizer] FATAL: cannot create temporary PLA file\n");
++      return NULL;
++    }
++
++    unlink(template_path);
++    tempPLA = fdopen(temp_fd, "w+");
++
++    if (tempPLA == NULL) {
++      close(temp_fd);
++      return NULL;
++    }
++  }
++#endif
++
+   for(unsigned int i = 0; i < length; ++i) {

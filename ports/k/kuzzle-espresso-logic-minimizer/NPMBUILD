@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+pkgname="kuzzle-espresso-logic-minimizer"
+upstream="kuzzle-espresso-logic-minimizer"
+version="2.3.1"
+revision=1
+source="https://registry.npmjs.org/kuzzle-espresso-logic-minimizer/-/kuzzle-espresso-logic-minimizer-${version}.tgz"
+sha256="06b7505547606a3ed3778c8ccfb31cc5be318dda95ab0d79992d526de80ab469"
+resource "upstream_source" \
+  "https://codeload.github.com/kuzzleio/espresso-logic-minimizer/tar.gz/refs/tags/v${version}" \
+  "2b07ef6d0055e3a73246bd6d934d55f33919fb39a7a3c0c26887808062116a66"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+prebuild_file="prebuilds/openharmony-arm64/${pkgname}.glibc.node"
+
+prepare() {
+  extract_source "$package_dir"
+  # The npm tarball omits the upstream test suite; fetch the matching tag as a
+  # verified resource so build() can run it against the compiled addon.
+  extract_resource "upstream_source" "$upstream_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # OpenHarmony's tmpfile() returns NULL, which aborts minimize_from_data().
+  # Apply the fallback to an unlinked mkstemp() stream and verify the change.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-tmpfile-fallback.patch"
+  grep -q 'tempPLA = tmpfile()' bridge/bridge.c
+  grep -q 'mkstemp(template_path)' bridge/bridge.c
+  grep -q 'tempPLA = fdopen(temp_fd, "w+")' bridge/bridge.c
+
+  # Windows has no upstream prebuild and falls back to compiling from source;
+  # guard the POSIX-only timer headers and map strdup for MSVC.
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-windows-source-build.patch"
+  grep -qF 'return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);' espresso-src/cpu_time.c
+  grep -qF '#define strdup _strdup' espresso-src/strdup.h
+  grep -qF '(void) seconds;' espresso-src/util_signature.c
+  node --check index.js
+
+  # Build the N-API addon from the bundled Espresso sources with the
+  # container's OpenHarmony arm64 toolchain.
+  npm install --ignore-scripts --include=dev --no-save --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max --nodedir="$(brew --prefix)"
+  test -s build/Release/EspressoLogicMinimizer.node
+
+  # Place the Addon in node-gyp-build's OpenHarmony prebuild slot.
+  mkdir -p "$(dirname "$prebuild_file")"
+  cp build/Release/EspressoLogicMinimizer.node "$prebuild_file"
+  llvm-strip --strip-all "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # Remove local build output so tests and loader checks use the published
+  # prebuild layout instead of node-gyp's build/Release fast path.
+  rm -rf build
+
+  cp -R "$upstream_dir/test" test
+  node --test test/index.test.js
+  rm -rf test
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test ! -e build
+  test ! -e test
+  test ! -e package-lock.json
+
+  # Preserve every upstream desktop prebuild for non-OpenHarmony consumers.
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+    test -s "prebuilds/${platform}/${pkgname}.glibc.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  grep -q "require('node-gyp-build')(__dirname)" index.js
+  grep -q 'mkstemp(template_path)' bridge/bridge.c
+  grep -qF 'return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);' espresso-src/cpu_time.c
+  grep -qF '#define strdup _strdup' espresso-src/strdup.h
+  grep -qF '(void) seconds;' espresso-src/util_signature.c
+  grep -q '"target_name": "EspressoLogicMinimizer"' binding.gyp
+
+  node - "$prebuild_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency is required');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is required');
+assert.ok(Array.isArray(pkg.files) && pkg.files.some((entry) => entry === 'prebuilds' || entry === 'prebuilds/'), 'prebuilds must be published');
+assert.ok(pkg.files.includes('binding.gyp'), 'binding.gyp must remain for source-build platforms');
+assert.ok(pkg.files.includes('bridge/'), 'bridge sources must be published');
+assert.ok(pkg.files.includes('espresso-src/'), 'Espresso sources must be published');
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const resolved = require('node-gyp-build').resolve(process.cwd());
+assert.equal(path.resolve(resolved), prebuild, `loader resolved unexpected prebuild: ${resolved}`);
+const espresso = require('./');
+assert.ok(require.cache[prebuild], 'loader did not load the packaged OpenHarmony prebuild');
+assert.equal(typeof espresso.minimize, 'function');
+assert.equal(typeof espresso.Espresso, 'function');
+assert.deepEqual(
+  espresso.minimize(['.i 2', '.o 1', '00 0', '01 1', '10 0', '11 1', '.e']),
+  ['-1 1'],
+);
+NODE
+
+  # Drop build-only dependencies before staging the published directory.
+  rm -rf node_modules
+  test ! -d node_modules
+}
