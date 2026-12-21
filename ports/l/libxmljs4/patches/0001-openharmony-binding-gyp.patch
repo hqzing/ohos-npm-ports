@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -79,7 +79,7 @@
+                 # _FORTIFY_SOURCE is left to the toolchain: distro compilers
+                 # already define it, some as 3, and redefining it warns.
+                 [
+-                    'OS=="linux"',
++                    'OS=="linux" or OS=="openharmony"',
+                     {
+                         "cflags": ["-fstack-protector-strong"],
+                         "ldflags": ["-Wl,-z,relro,-z,now"],
