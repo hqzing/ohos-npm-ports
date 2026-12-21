@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+pkgname="heif2jpeg"
+upstream="heif2jpeg"
+version="0.1.7"
+revision=1
+source="https://registry.npmjs.org/heif2jpeg/-/heif2jpeg-0.1.7.tgz"
+sha256="0d8bc3badec48ebaf531f9f1dce7b29c58016773badd2dd746d43f84858b3cd2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+resource "upstream" \
+  "https://codeload.github.com/photon-hq/heif2jpeg/tar.gz/refs/tags/v${version}" \
+  "04ad7765442ce139a6383752afbd430527ce765ecdd2d842a70c70db53efb798"
+resource "libde265" \
+  "https://codeload.github.com/strukturag/libde265/tar.gz/2850f79ac7923b4a0498f2f123653f64dde628f4" \
+  "e24926e99b13deed006c1f4ba95dd4c71244003b43301c185622a2f43fbd055e"
+resource "libheif" \
+  "https://codeload.github.com/strukturag/libheif/tar.gz/f283763317d8b7fd98d0c3f8bbb6eac588e6b531" \
+  "26c557538e71ce3e0add0d83bc07a025db5485a8005986d9a2da4a864300d4f5"
+
+prepare() {
+  brew install -y cmake
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/source-${version}"
+  extract_resource "libde265" "$NPMBUILD_WORK_DIR/source-${version}/deps/libde265"
+  extract_resource "libheif" "$NPMBUILD_WORK_DIR/source-${version}/deps/libheif"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/source-${version}"
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local addon="heif2jpeg.openharmony-arm64.node"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-libcxx.patch"
+  grep -q 'target.contains("apple") || target.contains("ohos")' build.rs
+  cargo build --release --locked
+  test -f target/release/libheif2jpeg.so
+  cp target/release/libheif2jpeg.so "$addon"
+  llvm-strip --strip-all "$addon"
+  chmod 0644 "$addon"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  node --check index.js
+  cp "$source_dir/$addon" "$package_dir/$addon"
+  chmod 0644 "$package_dir/$addon"
+  manifest_add_files package.json "$addon"
+
+  # Exercise the patched package loader with the complete upstream test suite.
+  cp index.js "$source_dir/index.js"
+  cp "$package_dir/$addon" "$source_dir/$addon"
+  cd "$source_dir"
+  node --test test/test.mjs
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/source-${version}"
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local addon="heif2jpeg.openharmony-arm64.node"
+
+  cd "$package_dir"
+  test -f "$addon"
+  test ! -L "$addon"
+  node --check index.js
+  grep -q "case 'openharmony':" index.js
+
+  node - "$source_dir/test/fixtures/sample.heic" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+const addon = 'heif2jpeg.openharmony-arm64.node';
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(addon), 'native addon must be published');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, pkg.version, `${name} must match ${pkg.version}`);
+}
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const { heifToJpeg } = require('./');
+assert.equal(typeof heifToJpeg, 'function');
+const heic = fs.readFileSync(process.argv[2]);
+heifToJpeg(heic, { quality: 80 }).then((jpeg) => {
+  assert.ok(Buffer.isBuffer(jpeg) && jpeg.length > 1000);
+  assert.equal(jpeg[0], 0xff);
+  assert.equal(jpeg[1], 0xd8);
+}).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}

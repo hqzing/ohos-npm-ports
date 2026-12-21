@@ -1,0 +1,11 @@
+--- a/build.rs
++++ b/build.rs
+@@ -62,7 +62,7 @@
+     }
+
+     // C++ standard library
+-    if target.contains("apple") {
++    if target.contains("apple") || target.contains("ohos") {
+         println!("cargo:rustc-link-lib=dylib=c++");
+     } else if target.contains("linux") {
+         println!("cargo:rustc-link-lib=dylib=stdc++");

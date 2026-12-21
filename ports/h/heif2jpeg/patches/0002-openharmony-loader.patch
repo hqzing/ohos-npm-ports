@@ -1,0 +1,26 @@
+--- a/index.js
++++ b/index.js
+@@ -29,6 +29,23 @@
+ }
+
+ switch (platform) {
++  case 'openharmony':
++    if (arch !== 'arm64') {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    localFileExisted = existsSync(
++      join(__dirname, 'heif2jpeg.openharmony-arm64.node')
++    )
++    try {
++      if (localFileExisted) {
++        nativeBinding = require('./heif2jpeg.openharmony-arm64.node')
++      } else {
++        throw new Error('Missing bundled OpenHarmony native binding')
++      }
++    } catch (e) {
++      loadError = e
++    }
++    break
+   case 'android':
+     switch (arch) {
+       case 'arm64':
