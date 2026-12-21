@@ -1,0 +1,28 @@
+--- a/node/rust-client/Cargo.toml
++++ b/node/rust-client/Cargo.toml
+@@ -34,7 +34,9 @@
+ tracing = "0.1"
+ uuid = { version = "1", features = ["v4"] }
+
+-[target.'cfg(not(target_env = "msvc"))'.dependencies]
++# OpenHarmony uses the system allocator instead; bundled jemalloc segfaults
++# during client teardown with the OpenHarmony libc.
++[target.'cfg(all(not(target_env = "msvc"), not(target_env = "ohos")))'.dependencies]
+ tikv-jemallocator = { version = "0.7", features = ["disable_initial_exec_tls"] }
+
+ [build-dependencies]
+--- a/node/rust-client/src/lib.rs
++++ b/node/rust-client/src/lib.rs
+@@ -19,10 +19,10 @@
+     Arg, ClusterScanArgs, Cmd, ErrorKind, PipelineRetryStrategy, PushInfo, RedisError, ScanStateRC,
+ };
+
+-#[cfg(not(target_env = "msvc"))]
++#[cfg(all(not(target_env = "msvc"), not(target_env = "ohos")))]
+ use tikv_jemallocator::Jemalloc;
+
+-#[cfg(not(target_env = "msvc"))]
++#[cfg(all(not(target_env = "msvc"), not(target_env = "ohos")))]
+ #[global_allocator]
+ static GLOBAL: Jemalloc = Jemalloc;
+ pub const FINISHED_SCAN_CURSOR: &str = "finished";

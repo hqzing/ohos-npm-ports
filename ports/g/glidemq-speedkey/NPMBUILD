@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+pkgname="glidemq-speedkey"
+upstream="@glidemq/speedkey"
+version="0.4.2"
+revision=1
+source="https://registry.npmjs.org/@glidemq/speedkey/-/speedkey-${version}.tgz"
+sha256="da8fcc59a46c3609d7fc1ce00a4d65a64c57385eebbdeeabca1588461dcdd55b"
+resource "upstream_source" \
+  "https://codeload.github.com/avifenesh/speedkey/tar.gz/refs/tags/v${version}" \
+  "70c2a38ea4890b36ad506cc8d68d1b63b66cc94b3e56385c7531d17896da453c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="build-ts/speedkey.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  if ! command -v protoc >/dev/null 2>&1; then
+    brew install -y protobuf
+  fi
+  command -v protoc >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The upstream npm tarball ships only the generated loader, JavaScript, and
+  # declarations. Build the N-API cdylib from the matching GitHub tag for
+  # OpenHarmony arm64. Bundled jemalloc crashes during teardown on this libc,
+  # so the OpenHarmony patch disables it and uses the system allocator.
+  patch -p1 < "$NPMBUILD_DIR/patches/0001-openharmony-system-allocator.patch"
+  cd node/rust-client
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libspeedkey.so"
+
+  cd "$package_dir"
+  cp "$cargo_target_dir/release/libspeedkey.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+
+  grep -q "process.platform === 'openharmony'" build-ts/native.js
+  grep -qF "require('./speedkey.openharmony-arm64.node')" build-ts/native.js
+  grep -qF "\"$native_binary\"" package.json
+  for javascript in build-ts/*.js build-ts/server-modules/*.js; do
+    node --check "$javascript"
+  done
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, relative] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'build-ts/index.js');
+assert.equal(pkg.module, 'build-ts/index.js');
+assert.equal(pkg.types, 'build-ts/index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+assert.ok(pkg.files.includes('build-ts/**'), 'published files must keep build-ts');
+assert.ok(pkg.files.includes(relative), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.dependencies.long, '5');
+assert.equal(pkg.dependencies.protobufjs, '^7.6.3');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@glidemq/speedkey-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binary = path.join(root, relative);
+const stat = lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require(binary);
+for (const name of [
+  'CreateDirectClient',
+  'GlideClientHandle',
+  'Script',
+  'ClusterScanCursor',
+  'getStatistics',
+  'scopeExecute',
+  'poolBuildHandle',
+  'valueFromPointer',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+assert.equal(native.MAX_REQUEST_ARGS_LEN, 4096);
+assert.equal(native.DEFAULT_CONNECTION_TIMEOUT_IN_MILLISECONDS, 2000);
+const script = new native.Script('return 1');
+assert.equal(script.getHash(), createHash('sha1').update('return 1').digest('hex'));
+script.release();
+const cursor = new native.ClusterScanCursor();
+assert.equal(cursor.getCursor(), '');
+assert.equal(cursor.isFinished(), false);
+assert.equal(new native.ClusterScanCursor('finished').isFinished(), true);
+const statistics = native.getStatistics();
+assert.equal(typeof statistics, 'object');
+assert.equal(typeof statistics.total_connections, 'string');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for required in \
+    package.json \
+    README.md \
+    LICENSE \
+    build-ts/index.js \
+    build-ts/native.js \
+    build-ts/ProtobufMessage.js \
+    "$native_binary"; do
+    test -f "$required"
+  done
+  grep -q "process.platform === 'openharmony'" build-ts/native.js
+  grep -qF "require('./speedkey.openharmony-arm64.node')" build-ts/native.js
+  grep -qF "\"$native_binary\"" package.json
+  for javascript in build-ts/*.js build-ts/server-modules/*.js; do
+    node --check "$javascript"
+  done
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, relative] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'build-ts/index.js');
+assert.equal(pkg.module, 'build-ts/index.js');
+assert.equal(pkg.types, 'build-ts/index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+assert.ok(pkg.files.includes('build-ts/**'), 'published files must keep build-ts');
+assert.ok(pkg.files.includes(relative), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.dependencies.long, '5');
+assert.equal(pkg.dependencies.protobufjs, '^7.6.3');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@glidemq/speedkey-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binary = path.join(root, relative);
+const stat = lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require(binary);
+assert.equal(typeof native.CreateDirectClient, 'function');
+assert.equal(typeof native.GlideClientHandle, 'function');
+assert.equal(native.MAX_REQUEST_ARGS_LEN, 4096);
+NODE
+}
