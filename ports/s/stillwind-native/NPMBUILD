@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+pkgname="stillwind-native"
+upstream="@stillwind/native"
+version="0.17.1"
+revision=1
+source="https://github.com/SegaraRai/stillwind/archive/refs/tags/v${version}.tar.gz"
+sha256="f4e508a0dc4ce58af7cbcbfe05bdd40b6196cef0102a8ad00363e045945ca99c"
+resource "npm" \
+  "https://registry.npmjs.org/@stillwind/native/-/native-${version}.tgz" \
+  "1f5841e0ffeb6b218d6a3c44f953fe89ee2fc9490a25944f99e0eda98048f2c2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$NPMBUILD_WORK_DIR/source"
+  extract_resource "npm" "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/source"
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local native_binary="dist/stillwind_native.openharmony-arm64.node"
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/target"
+  cargo build -p stillwind-napi --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$CARGO_TARGET_DIR/release/libstillwind_napi.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libstillwind_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local native_binary="dist/stillwind_native.openharmony-arm64.node"
+
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -q "./stillwind_native.openharmony-arm64.node" dist/index.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+
+const version = process.argv[2];
+const binary = process.argv[3];
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.ok(pkg.files.includes('dist/index.js'));
+assert.ok(pkg.files.includes('dist/wasm/browser.js'));
+assert.ok(pkg.files.includes(binary));
+assert.ok(existsSync(binary));
+const header = readFileSync(binary).subarray(0, 4);
+assert.deepEqual([...header], [0x7f, 0x45, 0x4c, 0x46]);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@stillwind/native-')) assert.equal(range, version, name);
+}
+JS
+}
