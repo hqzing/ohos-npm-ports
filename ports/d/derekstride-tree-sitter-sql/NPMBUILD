@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+pkgname="derekstride-tree-sitter-sql"
+upstream="@derekstride/tree-sitter-sql"
+version="0.3.13"
+revision=1
+source="https://registry.npmjs.org/@derekstride/tree-sitter-sql/-/tree-sitter-sql-${version}.tgz"
+sha256="6e4d930bc5c80d452d3461c63b5f7f68cff9f607ab5d4bc4b78fc6517f58fe66"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_prefix
+  local resolved_path
+  cd "$package_dir"
+
+  # The npm archive already contains the generated src/parser.c and
+  # src/scanner.c. Drop install-time tree-sitter-cli generation so consumers do
+  # not need npx; node-gyp-build then loads the shipped OpenHarmony prebuild or
+  # compiles from source on desktop platforms. Also fix the misspelled optional
+  # peer metadata key so plain consumer installs do not try to fetch tree-sitter
+  # from the port scope during generic installs.
+  node - <<'NODE'
+const fs = require('node:fs');
+const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const scripts = { ...(manifest.scripts ?? {}), install: 'node-gyp-build' };
+const peerDependenciesMeta = { ...(manifest.peerDependenciesMeta ?? {}) };
+delete peerDependenciesMeta.tree_sitter;
+peerDependenciesMeta['tree-sitter'] = { ...(peerDependenciesMeta['tree-sitter'] ?? {}), optional: true };
+if (JSON.stringify(manifest.scripts) !== JSON.stringify(scripts) ||
+    JSON.stringify(manifest.peerDependenciesMeta) !== JSON.stringify(peerDependenciesMeta)) {
+  manifest.scripts = scripts;
+  manifest.peerDependenciesMeta = peerDependenciesMeta;
+  fs.writeFileSync('package.json', `${JSON.stringify(manifest, null, 2)}\n`);
+}
+NODE
+
+  test -s src/parser.c
+  test -s src/scanner.c
+  test -s src/grammar.json
+  test -s src/node-types.json
+  node -e '
+const grammar = require("./src/grammar.json");
+if (grammar.name !== "sql") throw new Error(`unexpected grammar name: ${grammar.name}`);
+'
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/tree_sitter_sql_binding.node
+
+  # node-gyp-build resolves prebuilds/<platform>-<arch>/*.node on OpenHarmony,
+  # so ship the source-built N-API addon under the OpenHarmony prebuild path.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_sql_binding.node prebuilds/openharmony-arm64/tree-sitter-sql.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/tree-sitter-sql.node
+  chmod 0644 prebuilds/openharmony-arm64/tree-sitter-sql.node
+
+  # Remove local build output so loader checks exercise the packaged prebuild.
+  rm -rf build
+
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/tree-sitter-sql.node'
+  manifest_set_dependency peerDependencies package.json tree-sitter 'npm:@ohos-npm-ports/tree-sitter@0.25.1-1'
+
+  # Upstream imports node-types.json with an absolute path; the ESM loader
+  # rejects that on Windows. Load the JSON relative to the module instead.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-windows-node-types-json.patch"
+  grep -q 'new URL("../../src/node-types.json", import.meta.url)' bindings/node/index.js
+
+  # Verify node-gyp-build resolves and loads the OpenHarmony AArch64 N-API addon.
+  resolved_path=$(node -e "console.log(require('node-gyp-build').path(process.cwd()))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/tree-sitter-sql.node) ;;
+  *)
+    echo "node-gyp-build resolved to unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+assert.equal(pkg.peerDependenciesMeta?.tree_sitter, undefined);
+const header = fs.readFileSync('prebuilds/openharmony-arm64/tree-sitter-sql.node').subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+NODE
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import binding from './bindings/node/index.js';
+assert.equal(binding.name, 'sql');
+assert.equal(typeof binding.language, 'object');
+assert.ok(Array.isArray(binding.nodeTypeInfo));
+assert.ok(binding.nodeTypeInfo.some((entry) => entry.type === 'select'));
+assert.match(binding.HIGHLIGHTS_QUERY, /@keyword/);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local resolved_path
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/tree-sitter-sql.node
+  test ! -e build
+  test -s src/parser.c
+  test -s src/scanner.c
+  test -s src/node-types.json
+  test -s queries/highlights.scm
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  grep -q 'await import("node-gyp-build")' bindings/node/index.js
+  grep -q 'prebuilds/${process.platform}-${process.arch}/tree-sitter-sql.node' bindings/node/index.js
+  grep -q 'new URL("../../src/node-types.json", import.meta.url)' bindings/node/index.js
+  ! grep -q 'await import(`${root}/src/node-types.json`' bindings/node/index.js
+  node --check bindings/node/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/openharmony-arm64/tree-sitter-sql.node'));
+assert.ok(pkg.files.includes('bindings/node/*'));
+assert.ok(pkg.files.includes('queries/*'));
+assert.ok(pkg.files.includes('src/**'));
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(!String(pkg.scripts?.install).includes('tree-sitter-cli'));
+assert.ok(!String(pkg.scripts?.install).includes('npx'));
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.equal(pkg.peerDependencies?.['tree-sitter'], 'npm:@ohos-npm-ports/tree-sitter@0.25.1-1');
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+assert.equal(pkg.peerDependenciesMeta?.tree_sitter, undefined);
+const prebuild = fs.readFileSync('prebuilds/openharmony-arm64/tree-sitter-sql.node').subarray(0, 20);
+assert.equal(prebuild.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(prebuild[4], 2);
+assert.equal(prebuild[5], 1);
+assert.equal(prebuild.readUInt16LE(18), 183);
+const grammar = require('./src/grammar.json');
+assert.equal(grammar.name, 'sql');
+const nodeTypes = require('./src/node-types.json');
+assert.ok(nodeTypes.some((entry) => entry.type === 'select'));
+NODE
+
+  resolved_path=$(node -e "console.log(require('node-gyp-build').path(process.cwd()))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/tree-sitter-sql.node) ;;
+  *)
+    echo "node-gyp-build resolved to unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import binding from './bindings/node/index.js';
+assert.equal(binding.name, 'sql');
+assert.equal(typeof binding.language, 'object');
+assert.ok(Array.isArray(binding.nodeTypeInfo));
+assert.ok(binding.nodeTypeInfo.some((entry) => entry.type === 'select'));
+assert.ok(binding.HIGHLIGHTS_QUERY.includes('@keyword'));
+NODE
+
+  rm -rf node_modules package-lock.json
+}
