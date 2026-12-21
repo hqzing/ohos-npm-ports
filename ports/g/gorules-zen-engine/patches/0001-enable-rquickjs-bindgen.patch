@@ -1,0 +1,11 @@
+--- a/bindings/nodejs/Cargo.toml
++++ b/bindings/nodejs/Cargo.toml
+@@ -15,7 +15,7 @@
+ napi-derive = "3.6"
+ tokio-util = { workspace = true, features = ["rt"] }
+ serde_json = { workspace = true }
+-zen-engine = { path = "../../core/engine", features = ["arbitrary_precision"] }
++zen-engine = { path = "../../core/engine", features = ["arbitrary_precision", "bindgen"] }
+ zen-expression = { path = "../../core/expression", features = ["arbitrary_precision"] }
+ zen-tmpl = { path = "../../core/template" }
+ serde = { workspace = true, features = ["derive"] }
