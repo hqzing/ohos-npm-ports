@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="native-is-elevated"
+upstream="native-is-elevated"
+version="0.9.0"
+revision=1
+source="https://registry.npmjs.org/native-is-elevated/-/native-is-elevated-${version}.tgz"
+sha256="66c994aa409ef7f84fe5ee1e6c8dd9553208467606f57e01a765555a4a4dbafc"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="iselevated.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream Windows and generic Unix branches intact, and route
+  # OpenHarmony through a packaged N-API addon built from the upstream source.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./${native_binary}" index.js
+  grep -Fq "process.platform === 'win32'" index.js
+  node --check index.js
+
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$native_binary" src/iselevated.cc
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  cp "$port_dir/README.md" README.md
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [nativeBinary] = process.argv.slice(2);
+
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const native = require(path.resolve(nativeBinary));
+assert.equal(typeof native.isElevated, 'function');
+const expected = process.geteuid() === 0;
+assert.equal(native.isElevated(), expected, 'native addon must report effective UID elevation');
+const isElevated = require(process.cwd());
+assert.equal(typeof isElevated, 'function');
+assert.equal(isElevated(), expected, 'OpenHarmony loader must select the native addon');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(nativeBinary)),
+  'OpenHarmony loader must require the packaged addon',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -s index.js
+  test -s index.d.ts
+  test -s README.md
+  test -s LICENSE
+  test ! -e node_modules
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./${native_binary}" index.js
+  grep -Fq "process.platform === 'win32'" index.js
+  node --check index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  rm -rf binding.gyp src .github mise.toml tst
+  manifest_clear_scripts package.json
+  manifest_set_files package.json \
+    index.js index.d.ts README.md LICENSE "$native_binary"
+  node - package.json "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', 'README.md', 'LICENSE', nativeBinary]);
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+for (const file of pkg.files) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+}
+assert.equal(fs.existsSync('binding.gyp'), false, 'binding.gyp must not be published');
+assert.equal(fs.existsSync('src'), false, 'native source must not be published');
+
+const nativePath = path.resolve(nativeBinary);
+const stat = fs.lstatSync(nativePath);
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativePath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(fs.readFileSync(nativePath).includes(Buffer.from('isElevated')), 'addon must export isElevated');
+
+const isElevated = require(process.cwd());
+assert.equal(typeof isElevated, 'function');
+const expected = process.geteuid() === 0;
+assert.equal(isElevated(), expected);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === nativePath),
+  'loader must select the packaged OpenHarmony addon',
+);
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  sharedObjects.some((file) => file.endsWith(`/${nativeBinary}`)),
+  `OpenHarmony addon is not loaded in the process: ${sharedObjects.join(', ')}`,
+);
+NODE
+  test ! -e node_modules
+}

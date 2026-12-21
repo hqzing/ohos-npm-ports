@@ -1,0 +1,32 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,7 @@
+ 'use strict';
+
+ let lib = null;
++let openharmonyLib = null;
+ let tried = false;
+ let returned = false;
+ let retValue = false;
+@@ -10,9 +11,21 @@
+     return isElevatedWindows();
+   }
+
++  if (process.platform === 'openharmony') {
++    return isElevatedOpenHarmony();
++  }
++
+   return process.getuid() === 0;
+ };
+
++function isElevatedOpenHarmony() {
++  if (!openharmonyLib) {
++    openharmonyLib = require('./iselevated.openharmony-arm64.node');
++  }
++
++  return openharmonyLib.isElevated();
++}
++
+ function isElevatedWindows() {
+   if (returned) {
+     return retValue;
