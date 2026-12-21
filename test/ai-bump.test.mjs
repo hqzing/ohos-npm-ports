@@ -58,7 +58,7 @@ test('staging keeps tracked and declared source files and removes build outputs'
     git('commit', '-qm', 'initial');
 
     write('ports/b/bufferutil/NPMBUILD', 'version="4.1.0"\n');
-    write('report/new-files/ports/b/bufferutil/patches/0002-openharmony.patch', 'new patch\n');
+    write('report/new-files/ports/b/bufferutil/patches/0002-openharmony.patch', '@@ -1 +1 @@\n \tcontext\n-\told\n+\tnew\n');
     write('report/new-files/ports/b/bufferutil/test.mjs', 'console.log("test");\n');
     write('report/new-files/ports/b/bufferutil/ohos/helper.cjs', 'module.exports = {};\n');
     write('ports/b/bufferutil/bufferutil-4.1.0/package.json', '{}\n');
@@ -202,6 +202,7 @@ test('AI failure reports use a fresh limited App token', () => {
 test('publishing applies the verified patch in a fresh clone', () => {
   assert.match(script, /'clone', '--depth', '2', '--branch', state\.headRef/);
   assert.match(script, /'apply', '--index', '--whitespace=error-all', state\.patch/);
+  assert.match(script, /core\.whitespace=blank-at-eol,blank-at-eof,-space-before-tab/);
   assert.match(script, /force-with-lease=refs\/heads\/\$\{state\.headRef\}:\$\{state\.headSha\}/);
   const publish = script.slice(script.indexOf('function publish'), script.indexOf('function finalize'));
   assert.match(publish, /user\.name=ohos-npm-ports-automation\[bot\]/);
