@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+pkgname="celox-sim-celox-napi"
+upstream="@celox-sim/celox-napi"
+version="0.16.1"
+revision=1
+source="https://registry.npmjs.org/@celox-sim/celox-napi/-/celox-napi-0.16.1.tgz"
+sha256="5505cf86d0d49c34eeb87d0330e1449c5d03296aa5c7e21d26e479d5fc72309e"
+resource "upstream_source" \
+  "https://codeload.github.com/celox-sim/celox/tar.gz/refs/tags/v${version}" \
+  "6b20f5fe3850aa40e4ac1e9dae1b1fdbcb87bed51e6967ed832e73ff22dba8cc"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="celox.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball ships the generated loads and types only; compile the
+  # OpenHarmony addon from the matching upstream release tag.
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Native napi-rs build: this container's rustc host triple is already
+  # aarch64-unknown-linux-ohos, so build the cdylib directly instead of
+  # invoking @napi-rs/cli. Use the same wasm-component feature as upstream's
+  # release build script so the binary keeps the published native feature set.
+  CARGO_TARGET_DIR="$build_dir/target" \
+    cargo build --locked --release -p celox-napi --features wasm-component -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$build_dir/target/release/libcelox_napi.so"
+
+  cd "$package_dir"
+  cp "$build_dir/target/release/libcelox_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream's napi-rs loader already recognizes process.platform ===
+  # 'openharmony' and architecture arm64, and tries the package-local
+  # ./celox.openharmony-arm64.node before optional platform packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+  grep -q "\"${native_binary}\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const api = require(process.argv[2]);
+assert.equal(api.__napiBindingTarget, 'native');
+for (const name of [
+  'NativeSimulationCheckpoint',
+  'NativeSimulationHandle',
+  'NativeSimulatorCheckpoint',
+  'NativeSimulatorHandle',
+  'clearJitCache',
+  'genTs',
+  'genTsFromSource',
+  'runTest',
+  'runTestFromProject',
+  'runTestWithFrontendArtifact',
+]) {
+  assert.ok(api[name], `missing public export ${name}`);
+}
+const generated = JSON.parse(api.genTsFromSource([{
+  path: 'src/Adder.sv',
+  content: 'module Adder(input logic [7:0] a, input logic [7:0] b, output logic [8:0] sum); always_comb sum = a + b; endmodule',
+}]));
+assert.equal(generated.modules[0].moduleName, 'Adder');
+assert.equal(generated.modules[0].ports.a.width, 8);
+assert.equal(generated.modules[0].ports.sum.width, 9);
+const result = api.runTest([{
+  path: 'counter.veryl',
+  content: `
+module Counter_tb (clk: input clock, rst: input reset, cnt: output logic<32>) {
+    always_ff {
+        if_reset { cnt = 0; } else { cnt += 1; }
+    }
+}
+#[test(t)]
+module CounterTbPass {
+    inst clk: $tb::clock_gen;
+    inst rst: $tb::reset_gen(clk);
+    var cnt: logic<32>;
+    inst dut: Counter_tb (clk, rst, cnt);
+    initial {
+        rst.assert();
+        clk.next(10);
+        $assert(cnt == 32'd10);
+        $finish();
+    }
+}`,
+}], 'CounterTbPass');
+assert.equal(result.passed, true, result.error);
+assert.equal(result.assertions.length, 1);
+assert.equal(result.assertions[0].passed, true);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -f index.js
+  test -f index.d.ts
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+
+  node - "$package_dir" "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { join } = require('node:path');
+const [root, binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+assert.equal(Object.keys(pkg.optionalDependencies ?? {}).length, 7, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binaryPath = join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const loader = fs.readFileSync(join(root, 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`require('./${binary}')`), 'loader must select the packaged OpenHarmony binding');
+
+const api = require(root);
+assert.equal(api.__napiBindingTarget, 'native');
+const handle = new api.NativeSimulationHandle([{
+  path: 'src/Adder.sv',
+  content: 'module Adder(input logic [7:0] a, input logic [7:0] b, output logic [8:0] sum); always_comb sum = a + b; endmodule',
+}], 'Adder', null);
+try {
+  const layout = JSON.parse(handle.layoutJson);
+  assert.equal(layout.sum.width, 9);
+  const memory = handle.sharedMemory();
+  const view = new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
+  view.setUint8(layout.a.offset, 40);
+  view.setUint8(layout.b.offset, 2);
+  handle.noteHostWrites();
+  handle.evalComb();
+  assert.equal(view.getUint16(layout.sum.offset, true), 42);
+} finally {
+  handle.dispose();
+}
+JS
+}
