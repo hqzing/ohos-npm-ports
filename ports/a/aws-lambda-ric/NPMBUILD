@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+pkgname="aws-lambda-ric"
+upstream="aws-lambda-ric"
+version="4.0.2"
+revision=1
+source="https://registry.npmjs.org/aws-lambda-ric/-/aws-lambda-ric-4.0.2.tgz"
+sha256="28e042f42f6da655e72eef9190e4ab566141d2eccc5408429642a730b10b4646"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 lacks. Build with llvm@22 to match the node runtime libc++.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin native_dir deps_dir cpp_dir
+  local cpp_version cpp_major cpp_minor cpp_patch node_include node_addon_api
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  native_dir="$NPMBUILD_WORK_DIR/native-deps"
+  deps_dir="$native_dir/artifacts"
+  cpp_dir="$native_dir/aws-lambda-cpp"
+
+  cd "$package_dir"
+  rm -rf "$native_dir" node_modules package-lock.json
+  mkdir -p "$native_dir/curl-src" "$cpp_dir" "$deps_dir/lib" "$deps_dir/include" "$native_dir/obj"
+
+  # Upstream compiles curl, aws-lambda-cpp and the addon during npm install.
+  # Build all three from the bundled verified archives for OpenHarmony and
+  # ship the resulting self-contained addon instead.
+  tar -xJf deps/curl.tar.xz --no-same-owner --exclude='._*' --exclude='*/._*' \
+    --warning=no-unknown-keyword -C "$native_dir/curl-src"
+  tar -xJf deps/aws-lambda-cpp.tar.xz --no-same-owner --exclude='._*' --exclude='*/._*' \
+    --warning=no-unknown-keyword -C "$cpp_dir"
+
+  (
+    cd "$native_dir/curl-src"
+    CC="$llvm_bin/clang" CXX="$llvm_bin/clang++" ./configure \
+      --prefix "$deps_dir" \
+      --disable-alt-svc \
+      --disable-ares \
+      --disable-cookies \
+      --disable-crypto-auth \
+      --disable-dateparse \
+      --disable-dict \
+      --disable-dnsshuffle \
+      --disable-doh \
+      --disable-file \
+      --disable-ftp \
+      --disable-get-easy-options \
+      --disable-gopher \
+      --disable-hsts \
+      --disable-http-auth \
+      --disable-imap \
+      --disable-ipv6 \
+      --disable-ldap \
+      --disable-ldaps \
+      --disable-libcurl-option \
+      --disable-manual \
+      --disable-mime \
+      --disable-mqtt \
+      --disable-netrc \
+      --disable-ntlm-wb \
+      --disable-pop3 \
+      --disable-progress-meter \
+      --disable-proxy \
+      --disable-pthreads \
+      --disable-rtsp \
+      --disable-shared \
+      --disable-smtp \
+      --disable-socketpair \
+      --disable-sspi \
+      --disable-telnet \
+      --disable-tftp \
+      --disable-threaded-resolver \
+      --disable-unix-sockets \
+      --disable-verbose \
+      --disable-versioned-symbols \
+      --with-pic \
+      --without-brotli \
+      --without-ca-bundle \
+      --without-gssapi \
+      --without-libidn2 \
+      --without-libpsl \
+      --without-librtmp \
+      --without-libssh2 \
+      --without-nghttp2 \
+      --without-nghttp3 \
+      --without-ngtcp2 \
+      --without-ssl \
+      --without-zlib \
+      --without-zstd >"$native_dir/curl-configure.log" 2>&1 || {
+      tail -n 100 "$native_dir/curl-configure.log" >&2
+      exit 1
+    }
+    make -j"$(nproc 2>/dev/null || echo 1)" >"$native_dir/curl-make.log" 2>&1 || {
+      tail -n 100 "$native_dir/curl-make.log" >&2
+      exit 1
+    }
+    make install >"$native_dir/curl-install.log" 2>&1 || {
+      tail -n 100 "$native_dir/curl-install.log" >&2
+      exit 1
+    }
+  )
+  test -s "$deps_dir/lib/libcurl.a"
+
+  cp -R "$cpp_dir/include/." "$deps_dir/include/"
+  cpp_version="$(sed -n 's/^[[:space:]]*VERSION \([0-9][0-9.]*\)[[:space:]]*$/\1/p' "$cpp_dir/CMakeLists.txt" | head -n 1)"
+  test -n "$cpp_version"
+  IFS=. read -r cpp_major cpp_minor cpp_patch <<<"$cpp_version"
+  sed \
+    -e "s/@PROJECT_VERSION_MAJOR@/${cpp_major}/g" \
+    -e "s/@PROJECT_VERSION_MINOR@/${cpp_minor}/g" \
+    -e "s/@PROJECT_VERSION_PATCH@/${cpp_patch}/g" \
+    -e "s/@PROJECT_VERSION@/${cpp_version}/g" \
+    "$cpp_dir/src/version.cpp.in" >"$native_dir/version.cpp"
+
+  for source_name in runtime logging backward; do
+    "$llvm_bin/clang++" -std=c++11 -O3 -fPIC \
+      -fno-exceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden \
+      -DBACKWARD_HAS_BACKTRACE=0 -DBACKWARD_HAS_BACKTRACE_SYMBOL=0 -DAWS_LAMBDA_LOG=0 \
+      -I"$cpp_dir/include" -I"$deps_dir/include" \
+      -c "$cpp_dir/src/${source_name}.cpp" -o "$native_dir/obj/${source_name}.o"
+  done
+  "$llvm_bin/clang++" -std=c++11 -O3 -fPIC \
+    -fno-exceptions -fno-rtti -fvisibility=hidden -fvisibility-inlines-hidden \
+    -DAWS_LAMBDA_LOG=0 \
+    -I"$cpp_dir/include" -I"$deps_dir/include" \
+    -c "$native_dir/version.cpp" -o "$native_dir/obj/version.o"
+  "$llvm_bin/llvm-ar" rcs "$deps_dir/lib/libaws-lambda-runtime.a" "$native_dir/obj/"*.o
+  test -s "$deps_dir/lib/libaws-lambda-runtime.a"
+
+  node_addon_api="$(node -p 'require("./package.json").dependencies["node-addon-api"]')"
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock \
+    "node-addon-api@${node_addon_api}" >"$native_dir/npm.log" 2>&1 || {
+    tail -n 100 "$native_dir/npm.log" >&2
+    exit 1
+  }
+  test -d node_modules/node-addon-api
+
+  node_include="$(node -p 'require("node:path").join(process.config.variables.node_prefix, "include", "node")')"
+  test -d "$node_include"
+  "$llvm_bin/clang++" -std=c++20 -O3 -fPIC -shared -fvisibility=hidden \
+    -I"$node_include" -I"$package_dir/node_modules/node-addon-api" -I"$deps_dir/include" \
+    "$package_dir/src/native/rapid-client.cc" \
+    "$deps_dir/lib/libaws-lambda-runtime.a" "$deps_dir/lib/libcurl.a" -lpthread \
+    -o "$package_dir/rapid-client.node"
+  test -s "$package_dir/rapid-client.node"
+  "$llvm_bin/llvm-strip" --strip-all "$package_dir/rapid-client.node"
+  chmod 0644 "$package_dir/rapid-client.node"
+
+  rm -rf node_modules package-lock.json
+
+  # The OpenHarmony package ships the prebuilt addon and needs no install-time
+  # compilation, downloads, or build-only dependencies.
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api node-gyp
+  manifest_set_files package.json \
+    index.mjs rapid-client.node LICENSE NOTICE THIRD-PARTY-LICENSES README.md
+
+  node --check index.mjs
+  grep -qF 'cjsRequire("./rapid-client.node")' index.mjs
+
+  AWS_LAMBDA_RUNTIME_API=127.0.0.1:1 node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addon = require(path.join(process.argv[2], 'rapid-client.node'));
+assert.equal(typeof addon.next, 'function');
+assert.equal(typeof addon.done, 'function');
+assert.equal(typeof addon.error, 'function');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f index.mjs
+  test -s rapid-client.node
+  test ! -L rapid-client.node
+  test ! -e node_modules
+  test ! -e src/native/build
+  node --check index.mjs
+  grep -qF 'cjsRequire("./rapid-client.node")' index.mjs
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('rapid-client.node', 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must be AArch64');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.mjs');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin['aws-lambda-ric'], './index.mjs');
+assert.equal(pkg.scripts, undefined, 'install and build scripts must be removed');
+for (const name of ['node-gyp', 'node-addon-api']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `build dependency must be removed: ${name}`);
+}
+assert.ok(pkg.dependencies?.['@aws/lambda-invoke-store'], 'runtime dependency must remain');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('index.mjs'));
+assert.ok(pkg.files.includes('rapid-client.node'));
+NODE
+
+  AWS_LAMBDA_RUNTIME_API=127.0.0.1:1 node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addon = require(path.join(process.argv[2], 'rapid-client.node'));
+assert.equal(typeof addon.next, 'function');
+assert.equal(typeof addon.done, 'function');
+assert.equal(typeof addon.error, 'function');
+NODE
+}
