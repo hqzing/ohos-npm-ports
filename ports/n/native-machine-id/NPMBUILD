@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+pkgname="native-machine-id"
+upstream="native-machine-id"
+version="0.3.11"
+revision=1
+source="https://registry.npmjs.org/native-machine-id/-/native-machine-id-0.3.11.tgz"
+sha256="34a03d35a59f85c38c5bf172044f01991a86d566034dad48f77bf0f7c1385a5a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+addon_path="build/Release/native_machine_id.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the SDK clang 15
+  # lacks. Use llvm@22 to match the libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin smoke_dir staged_addon
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  staged_addon="$NPMBUILD_WORK_DIR/native_machine_id.node"
+  smoke_dir="$NPMBUILD_WORK_DIR/smoke-id"
+
+  cd "$package_dir"
+
+  # Add a native OpenHarmony branch that resolves machine IDs from standard
+  # machine-id files, OpenHarmony hardware identity, or a persistent app ID.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-machine-id.patch"
+  grep -qF '#elif defined(__OHOS__)' binding.cc
+  grep -qF 'OHOS_MACHINE_ID_DIR' binding.cc
+  grep -qF '/data/storage/el2/base/files' binding.cc
+
+  # Install the runtime dependency and an isolated node-gyp build tool without
+  # running upstream lifecycle scripts.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$tools_dir"
+  npm install --ignore-scripts --prefix "$tools_dir" --no-audit --no-fund --no-package-lock node-gyp
+
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$tools_dir/node_modules/.bin:$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$addon_path"
+
+  "$llvm_bin/llvm-strip" --strip-all "$addon_path"
+  cp "$addon_path" "$staged_addon"
+  chmod 0644 "$staged_addon"
+
+  # Replace node-gyp's intermediate tree with the packaged addon expected by
+  # the upstream loader at build/Release/native_machine_id.node.
+  rm -rf build node_modules package-lock.json
+  mkdir -p build/Release
+  cp "$staged_addon" "$addon_path"
+  chmod 0644 "$addon_path"
+  rm -f "$staged_addon"
+
+  # Skip node-gyp on OpenHarmony installs while keeping source builds working
+  # on desktop platforms through the conditional install helper.
+  mkdir -p scripts
+  install -m 0644 "$NPMBUILD_DIR/install.js" scripts/install.js
+  install -m 0644 "$NPMBUILD_DIR/README.md" README.md
+  manifest_remove_script package.json install
+  manifest_add_files package.json "$addon_path" 'scripts/install.js'
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+pkg.scripts.install = 'node scripts/install.js';
+fs.writeFileSync(process.argv[2], `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node scripts/install.js
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir"
+  node - "$addon_path" "$smoke_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const addonPath = path.resolve(process.argv[2]);
+const smokeDir = path.resolve(process.argv[3]);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+process.env.OHOS_MACHINE_ID_DIR = smokeDir;
+const api = require('./');
+const raw = api.getMachineIdSync({ raw: true });
+assert.match(raw, /^[0-9a-f]{32}$/);
+assert.equal(api.getMachineIdSync(), crypto.createHash('sha256').update(raw).digest('hex'));
+const persisted = path.join(smokeDir, '.native-machine-id');
+assert.equal(fs.readFileSync(persisted, 'utf8'), `${raw}\n`);
+assert.equal(fs.lstatSync(persisted).mode & 0o777, 0o600);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === addonPath),
+  'loader did not select the packaged OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  local smoke_dir="$NPMBUILD_WORK_DIR/package-smoke"
+
+  cd "$package_dir"
+
+  test -f "$addon_path"
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test "$(find build -type f | wc -l | tr -d ' ')" = "1"
+  if find . -type l | grep -q .; then
+    echo "published package must contain regular files, not symbolic links" >&2
+    exit 1
+  fi
+
+  grep -qF '#elif defined(__OHOS__)' binding.cc
+  grep -qF 'OHOS_MACHINE_ID_DIR' binding.cc
+  grep -qF '/data/storage/el2/base/files' binding.cc
+  node --check dist/index.js
+  node --check dist/bin/machine-id.js
+  node --check scripts/install.js
+  node scripts/install.js
+
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir"
+  node - "$addon_path" "$smoke_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const addonPath = path.resolve(process.argv[2]);
+const smokeDir = path.resolve(process.argv[3]);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.scripts?.install, 'node scripts/install.js');
+assert.equal(pkg.gypfile, true);
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api must remain for desktop source builds');
+for (const entry of [
+  'binding.cc',
+  'binding.gyp',
+  'dist',
+  'LICENSE',
+  'build/Release/native_machine_id.node',
+  'scripts/install.js',
+]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('build'), 'local node-gyp build tree must not be published');
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+process.env.OHOS_MACHINE_ID_DIR = smokeDir;
+const api = require('./');
+assert.equal(typeof api.getMachineId, 'function');
+assert.equal(typeof api.getMachineIdSync, 'function');
+const raw = api.getMachineIdSync({ raw: true });
+assert.match(raw, /^[0-9a-f]{32}$/);
+assert.equal(api.getMachineIdSync(), crypto.createHash('sha256').update(raw).digest('hex'));
+assert.ok(Object.keys(require.cache).some((file) => path.resolve(file) === addonPath),
+  'loader did not select the packaged OpenHarmony addon');
+NODE
+}

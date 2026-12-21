@@ -1,0 +1,312 @@
+--- a/binding.cc
++++ b/binding.cc
+@@ -7,6 +7,14 @@
+ // kIOMainPortDefault and kIOMasterPortDefault are both set to 0
+ // and we define them here to avoid conflicts across OS versions
+ #define IO_PORT 0
++#elif defined(__OHOS__)
++#include <cctype>
++#include <cerrno>
++#include <cstdlib>
++#include <fcntl.h>
++#include <fstream>
++#include <sys/stat.h>
++#include <unistd.h>
+ #elif defined(__linux__)
+ #include <fstream>
+ #include <algorithm>
+@@ -51,6 +59,275 @@
+     IOObjectRelease(ioRegistryRoot);
+     return uuid;
+   }
++#elif defined(__OHOS__)
++  // OpenHarmony machine ID lookup. Prefer standard machine-id files, then
++  // hardware/device-tree identity, then a persistent app-scoped 128-bit ID.
++  std::string trim(const std::string &str)
++  {
++    if (str.empty())
++    {
++      return str;
++    }
++    std::string result = str;
++    size_t from_right = result.find_last_not_of(" \n\r\t");
++    if (from_right == std::string::npos)
++    {
++      return "";
++    }
++    result.erase(from_right + 1);
++    result.erase(0, result.find_first_not_of(" \n\r\t"));
++    return result;
++  }
++
++  std::string readFile(const char *path)
++  {
++    try
++    {
++      std::ifstream file(path);
++      std::string content;
++      if (file.is_open())
++      {
++        std::string line;
++        if (!file.fail() && std::getline(file, line))
++        {
++          content = line;
++        }
++        file.close();
++      }
++      return content;
++    }
++    catch (...)
++    {
++      return "";
++    }
++  }
++
++  std::string readFirstNonEmpty(const char *const *paths, size_t count)
++  {
++    for (size_t index = 0; index < count; ++index)
++    {
++      std::string value = trim(readFile(paths[index]));
++      if (!value.empty())
++      {
++        return value;
++      }
++    }
++    return "";
++  }
++
++  bool isHexId(const std::string &value)
++  {
++    if (value.size() != 32)
++    {
++      return false;
++    }
++    for (char ch : value)
++    {
++      if (!std::isxdigit(static_cast<unsigned char>(ch)))
++      {
++        return false;
++      }
++    }
++    return true;
++  }
++
++  std::string lowerHexId(std::string value)
++  {
++    for (char &ch : value)
++    {
++      if (ch >= 'A' && ch <= 'F')
++      {
++        ch = static_cast<char>(ch - 'A' + 'a');
++      }
++    }
++    return value;
++  }
++
++  bool isWritableDirectory(const std::string &path)
++  {
++    struct stat info;
++    return !path.empty() && path[0] == '/' &&
++           stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode) &&
++           access(path.c_str(), W_OK | X_OK) == 0;
++  }
++
++  std::string readPersistedId(const std::string &file)
++  {
++    std::string value = trim(readFile(file.c_str()));
++    if (!isHexId(value))
++    {
++      return "";
++    }
++    return lowerHexId(value);
++  }
++
++  bool readRandomBytes(unsigned char *buffer, size_t length)
++  {
++    int descriptor = open("/dev/urandom", O_RDONLY);
++    if (descriptor < 0)
++    {
++      return false;
++    }
++    size_t offset = 0;
++    while (offset < length)
++    {
++      ssize_t count = read(descriptor, buffer + offset, length - offset);
++      if (count > 0)
++      {
++        offset += static_cast<size_t>(count);
++      }
++      else if (count < 0 && errno == EINTR)
++      {
++        continue;
++      }
++      else
++      {
++        close(descriptor);
++        return false;
++      }
++    }
++    close(descriptor);
++    return true;
++  }
++
++  std::string randomHex(size_t byte_count)
++  {
++    static const char hex[] = "0123456789abcdef";
++    unsigned char bytes[32];
++    if (byte_count > sizeof(bytes) || !readRandomBytes(bytes, byte_count))
++    {
++      return "";
++    }
++    std::string value;
++    value.reserve(byte_count * 2);
++    for (size_t index = 0; index < byte_count; ++index)
++    {
++      value.push_back(hex[bytes[index] >> 4]);
++      value.push_back(hex[bytes[index] & 0x0f]);
++    }
++    return value;
++  }
++
++  bool writeAll(int descriptor, const std::string &content)
++  {
++    size_t offset = 0;
++    while (offset < content.size())
++    {
++      ssize_t count = write(descriptor, content.data() + offset, content.size() - offset);
++      if (count > 0)
++      {
++        offset += static_cast<size_t>(count);
++      }
++      else if (count < 0 && errno == EINTR)
++      {
++        continue;
++      }
++      else
++      {
++        return false;
++      }
++    }
++    return true;
++  }
++
++  std::string persistentMachineId(const std::string &directory)
++  {
++    if (!isWritableDirectory(directory))
++    {
++      return "";
++    }
++    const std::string file = directory + "/.native-machine-id";
++    std::string existing = readPersistedId(file);
++    if (!existing.empty())
++    {
++      return existing;
++    }
++    if (access(file.c_str(), F_OK) == 0)
++    {
++      return "";
++    }
++
++    const std::string id = randomHex(16);
++    const std::string suffix = randomHex(4);
++    if (id.empty() || suffix.empty())
++    {
++      return "";
++    }
++    const std::string temporary = file + ".tmp." +
++                                  std::to_string(static_cast<long long>(getpid())) +
++                                  "." + suffix;
++    int descriptor = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
++    if (descriptor < 0)
++    {
++      return "";
++    }
++    bool written = writeAll(descriptor, id + "\n");
++    if (written)
++    {
++      fsync(descriptor);
++    }
++    close(descriptor);
++    if (!written)
++    {
++      unlink(temporary.c_str());
++      return "";
++    }
++
++    if (link(temporary.c_str(), file.c_str()) != 0)
++    {
++      const int link_error = errno;
++      unlink(temporary.c_str());
++      if (link_error != EEXIST)
++      {
++        return "";
++      }
++      return readPersistedId(file);
++    }
++    unlink(temporary.c_str());
++    return readPersistedId(file);
++  }
++
++  std::string getMachineId() noexcept
++  {
++    try
++    {
++      const char *explicit_dir = std::getenv("OHOS_MACHINE_ID_DIR");
++      if (explicit_dir != nullptr && explicit_dir[0] != '\0')
++      {
++        return persistentMachineId(explicit_dir);
++      }
++
++      static const char *const system_paths[] = {
++          "/var/lib/dbus/machine-id",
++          "/etc/machine-id",
++          "/sys/class/dmi/id/product_uuid",
++          "/proc/device-tree/serial-number",
++          "/sys/firmware/devicetree/base/serial-number",
++      };
++      std::string system_id = readFirstNonEmpty(
++          system_paths, sizeof(system_paths) / sizeof(system_paths[0]));
++      if (!system_id.empty())
++      {
++        return system_id;
++      }
++
++      std::string id = persistentMachineId("/data/storage/el2/base/files");
++      if (!id.empty())
++      {
++        return id;
++      }
++      const char *home = std::getenv("HOME");
++      if (home != nullptr && home[0] != '\0')
++      {
++        return persistentMachineId(home);
++      }
++      return "";
++    }
++    catch (...)
++    {
++      return "";
++    }
++  }
+ #elif defined(__linux__)
+   // Linux machine ID paths
+   const char *DBUS_PATH = "/var/lib/dbus/machine-id";
+@@ -163,8 +440,7 @@
+   Value GetMachineIdSync(const CallbackInfo &args)
+   {
+     Env env = args.Env();
+-
+-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
++#if defined(__APPLE__) || defined(__OHOS__) || defined(__linux__) || defined(_WIN32)
+     std::string id = getMachineId();
+     if (!id.empty())
+     {
+@@ -189,7 +465,7 @@
+     // This runs on a worker thread
+     void Execute() override
+     {
+-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
++#if defined(__APPLE__) || defined(__OHOS__) || defined(__linux__) || defined(_WIN32)
+       id = getMachineId();
+ #endif
+     }
