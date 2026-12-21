@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+pkgname="fsrs-rs-nodejs"
+upstream="fsrs-rs-nodejs"
+version="0.10.0"
+revision=1
+dist_tag="latest"
+
+source="https://registry.npmjs.org/fsrs-rs-nodejs/-/fsrs-rs-nodejs-${version}.tgz"
+sha256="b86e10b76fc8156a35408cd1fd3898c2536234e4c8ffe52eceba5f2681953762"
+resource "upstream_source" \
+  "https://codeload.github.com/open-spaced-repetition/fsrs-rs-nodejs/tar.gz/refs/tags/v${version}" \
+  "f09b3a400c1163bd3dea966227a677d0b5f439903b118d9eb6cab8f120c8f107"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="fsrs-rs-nodejs.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  # The published npm tarball contains only the generated JavaScript loader.
+  # Build the napi-rs cdylib from the matching source tag with the container's
+  # OpenHarmony Rust host.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-add-cargo-lock.patch"
+  test -f Cargo.lock
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libfsrs_rs_nodejs.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libfsrs_rs_nodejs.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Upstream's napi-rs 2 loader has no OpenHarmony branch. Bundle the
+  # package-local addon and select it for OpenHarmony arm64.
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # Yarn is build tooling with no OpenHarmony release; remove its manifest pin
+  # and upstream npmjs publish settings so local registry publishing works.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  delete pkg.publishConfig.registry;
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check index.cjs
+  node --check index.js
+  grep -q "case 'openharmony':" index.cjs
+  grep -q "./$native_binary" index.cjs
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const binary = path.join(root, 'fsrs-rs-nodejs.openharmony-arm64.node');
+assert.ok(pkg.files.includes('fsrs-rs-nodejs.openharmony-arm64.node'));
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const api = require(root);
+assert.equal(typeof api.FSRS, 'function');
+assert.equal(api.DEFAULT_PARAMETERS.length, 34);
+const states = new api.FSRS().nextStates(null, 0.9, 0);
+for (const rating of ['again', 'hard', 'good', 'easy']) {
+  assert.ok(Number.isFinite(states[rating].interval));
+  assert.ok(states[rating].interval > 0);
+  assert.ok(states[rating].memory.stability > 0);
+  assert.ok(states[rating].memory.difficulty > 0);
+}
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node --check index.cjs
+  node --check index.js
+  grep -q "case 'openharmony':" index.cjs
+  grep -q "./$native_binary" index.cjs
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, 'fsrs-rs-nodejs');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.cjs');
+assert.equal(pkg.module, 'index.js');
+assert.equal(pkg.exports['.'].type, './index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('fsrs-rs-nodejs.openharmony-arm64.node'));
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.equal(pkg.publishConfig?.registry, undefined);
+assert.equal(pkg.publishConfig?.provenance, undefined);
+assert.equal(pkg.publishConfig?.access, 'public');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 13, 'upstream desktop platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('fsrs-rs-nodejs-'), `unexpected optional dependency: ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binaryPath = path.join(root, 'fsrs-rs-nodejs.openharmony-arm64.node');
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binaryPath).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+JS
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const root = process.argv[2];
+const api = require(root);
+const next = new api.FSRS().nextStates(null, 0.9, 0);
+assert.ok(Number.isFinite(next.good.interval) && next.good.interval > 0);
+assert.equal(api.FSRS6_DEFAULT_PARAMETERS.length, 21);
+JS
+}

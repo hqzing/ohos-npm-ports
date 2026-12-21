@@ -1,0 +1,27 @@
+--- a/index.cjs
++++ b/index.cjs
+@@ -163,6 +163,24 @@
+       loadError = e
+     }
+     break
++  case 'openharmony':
++    // OpenHarmony: the native addon is bundled directly in this package.
++    if (arch !== 'arm64') {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    localFileExisted = existsSync(
++      join(__dirname, 'fsrs-rs-nodejs.openharmony-arm64.node')
++    )
++    try {
++      if (localFileExisted) {
++        nativeBinding = require('./fsrs-rs-nodejs.openharmony-arm64.node')
++      } else {
++        throw new Error('OpenHarmony native binding is missing from this package')
++      }
++    } catch (e) {
++      loadError = e
++    }
++    break
+   case 'linux':
+     switch (arch) {
+       case 'x64':
