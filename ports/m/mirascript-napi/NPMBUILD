@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+pkgname="mirascript-napi"
+upstream="@mirascript/napi"
+version="0.1.107"
+revision=1
+source="https://registry.npmjs.org/@mirascript/napi/-/napi-${version}.tgz"
+sha256="57e6413614b003bdf961df9999005baaae676769a8af4b074f17c08ec7a20504"
+resource "upstream_source" \
+  "https://codeload.github.com/CloudPSS/MiraScript/tar.gz/refs/tags/v${version}" \
+  "dbae4bf8f61dd16cc00f85426983ff0d5598536cdc2ac0780d57bb326ae33151"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/upstream-source"
+package_dir="$work_dir/${pkgname}-${version}"
+target_dir="$work_dir/cargo-target"
+native_binary="mirascript.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  # Upstream publishes desktop platform packages only. Build the matching
+  # napi-rs cdylib from the tagged workspace against the OpenHarmony host.
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p mirascript-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libmirascript_napi.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libmirascript_napi.so" "dist/${native_binary}"
+  chmod 0644 "dist/${native_binary}"
+  llvm-strip --strip-all "dist/${native_binary}"
+  test -s "dist/${native_binary}"
+  test ! -L "dist/${native_binary}"
+
+  # The generated napi-rs loader already probes the packaged OpenHarmony
+  # binding and exposes the dependency-free compiler API.
+  manifest_set_files package.json 'dist/index.js' 'dist/index.d.ts' "dist/${native_binary}"
+  manifest_pin_dependencies optionalDependencies package.json "$version"
+
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -qF "require('./${native_binary}')" dist/index.js
+  grep -qF "'${version}'" dist/index.js
+
+  node - "$package_dir/dist/$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const binary = process.argv[2];
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -f "dist/${native_binary}"
+  test -s "dist/${native_binary}"
+  test ! -L "dist/${native_binary}"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" dist/index.js
+  grep -qF "require('./${native_binary}')" dist/index.js
+  grep -qF "'${version}'" dist/index.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@mirascript/napi');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.exports, './dist/index.js');
+assert.ok(Array.isArray(pkg.files), 'published files must be declared');
+for (const file of ['dist/index.js', 'dist/index.d.ts', `dist/${binary}`]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const binaryPath = path.join(root, 'dist', binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.ok(optional.length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.equal(range, version, `optionalDependencies["${name}"] = ${range}, expected ${version}`);
+}
+const loader = fs.readFileSync(path.join(root, 'dist', 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`require('./${binary}')`), 'loader must probe the packaged OpenHarmony binding');
+const api = require('./dist/index.js');
+assert.equal(typeof api.compile, 'function');
+assert.equal(typeof api.compileSync, 'function');
+assert.equal(typeof api.JsCompileResult, 'function');
+const result = api.compileSync('1 + 2', {});
+assert.ok(result.chunk instanceof Uint8Array && result.chunk.length > 0, 'compiler must emit bytecode');
+assert.ok(result.diagnostics instanceof Uint32Array && result.diagnostics.length === 0, 'valid script must not report diagnostics');
+JS
+}
