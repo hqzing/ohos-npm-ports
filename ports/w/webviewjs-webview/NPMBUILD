@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+pkgname="webviewjs-webview"
+upstream="@webviewjs/webview"
+version="0.6.0"
+revision=1
+source="https://registry.npmjs.org/@webviewjs/webview/-/webview-${version}.tgz"
+sha256="456bfbfbbc6fbf973fe4869eede926eab73d1d2896d018203ae73731f8ce399d"
+resource "upstream_source" \
+  "https://codeload.github.com/webviewjs/webview/tar.gz/refs/tags/v${version}" \
+  "5b14fc405b18962c10d7ee4afa48f10551084fb2de3dd689fb9eb9c80294b589"
+dist_tag="latest"
+
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="webview.openharmony-arm64.node"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  patch -p1 <"$work_dir/patches/0001-openharmony-backend.patch"
+  cp "$work_dir/openharmony.rs" src/openharmony.rs
+  cp "$work_dir/Cargo.lock" Cargo.lock
+  grep -q 'target_env = "ohos"' Cargo.toml
+  grep -q 'mod openharmony;' src/lib.rs
+  grep -q 'OH_NativeDisplayManager_GetDefaultDisplayWidth' src/openharmony.rs
+  grep -q 'OH_NativeArkWeb_GetActiveWebEngineVersion' src/openharmony.rs
+
+  # The container Rust host is already aarch64-unknown-linux-ohos. Build the
+  # N-API cdylib natively without the desktop Tao/Wry stack and stage it in the
+  # main package where the generated napi-rs loader probes it first.
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+  CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libwebview.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libwebview.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  grep -a -q 'OH_NativeDisplayManager_GetDefaultDisplayWidth' "$native_binary"
+  grep -a -q 'OH_NativeArkWeb_GetActiveWebEngineVersion' "$native_binary"
+  grep -q "process.platform === 'openharmony'" js-bindings.js
+  grep -qF "require('./${native_binary}')" js-bindings.js
+  node --check index.js
+  node --check js-bindings.js
+  node --check cli/index.mjs
+  node --check cli/build.mjs
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@webviewjs/webview');
+assert.equal(pkg.version, version);
+const api = require(root);
+assert.equal(typeof api.Application, 'function');
+assert.equal(typeof api.BrowserWindow, 'function');
+assert.equal(typeof api.Webview, 'function');
+assert.equal(typeof api.Notification, 'function');
+assert.equal(api.VERSION, version);
+assert.match(api.getWebviewVersion(), /OpenHarmony/);
+const app = new api.Application();
+assert.equal(app.isReady(), false);
+assert.equal(app.pumpEvents(), true);
+assert.equal(app.isReady(), true);
+const win = app.createBrowserWindow({ title: 'Smoke', width: 320, height: 240 });
+assert.equal(win.title, 'Smoke');
+const webview = win.createWebview({ url: 'https://example.invalid/' });
+assert.equal(webview.url(), 'https://example.invalid/');
+webview.setCookie({ name: 'smoke', value: '1' });
+assert.equal(webview.getCookies().length, 1);
+webview.setBounds({ x: 1, y: 2, width: 300, height: 200 });
+assert.deepEqual(webview.getBounds(), { x: 1, y: 2, width: 300, height: 200 });
+const loaded = process.report.getReport().sharedObjects.map((file) => path.basename(file));
+assert.ok(loaded.includes(binary), `loader did not load ${binary}: ${loaded.join(', ')}`);
+app.exit();
+assert.equal(app.pumpEvents(), false);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  # Remove package-manager and central-registry metadata that does not apply to
+  # this OpenHarmony repackaging. Normalization injects name, version, repository.
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.packageManager;
+delete pkg.publishConfig;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  grep -q "process.platform === 'openharmony'" js-bindings.js
+  grep -qF "require('./${native_binary}')" js-bindings.js
+  node --check index.js
+  node --check js-bindings.js
+  node --check cli/index.mjs
+  node --check cli/build.mjs
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of [
+  'cli',
+  'index.d.ts',
+  'index.js',
+  'js-bindings.js',
+  'js-bindings.d.ts',
+  'docs',
+  nativeBinary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@webviewjs/webview-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must track upstream ${version}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(nativeBinary);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+for (const symbol of [
+  'OH_NativeDisplayManager_GetDefaultDisplayWidth',
+  'OH_NativeArkWeb_GetActiveWebEngineVersion',
+]) {
+  assert.ok(bytes.includes(Buffer.from(symbol)), `binding must contain ${symbol}`);
+}
+const api = require('.');
+assert.equal(api.VERSION, version);
+assert.match(api.getWebviewVersion(), /OpenHarmony/);
+const app = new api.Application();
+assert.equal(app.pumpEvents(), true);
+const win = app.createBrowserWindow({ title: 'Packaged' });
+const webview = win.createWebview({ html: '<h1>OpenHarmony</h1>' });
+assert.equal(webview.url(), 'about:blank');
+app.exit();
+NODE
+}

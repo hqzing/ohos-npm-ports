@@ -1,0 +1,72 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -15,7 +15,7 @@
+ serde_json = "1"
+
+ # Full GUI stack — not available / not needed on the FreeBSD stub build.
+-[target.'cfg(not(target_os = "freebsd"))'.dependencies]
++[target.'cfg(not(any(target_os = "freebsd", target_env = "ohos")))'.dependencies]
+ tao = { version = "0.37.2", features = ["rwh_06"] }
+ wry = { version = "0.55.1", features = [
+   "devtools",
+@@ -27,16 +27,16 @@
+ dpi = "0.1"
+ image = "0.25.10"
+
+-[target.'cfg(not(any(target_os = "android", target_os = "freebsd")))'.dependencies]
++[target.'cfg(not(any(target_os = "android", target_os = "freebsd", target_env = "ohos")))'.dependencies]
+ rfd = "0.15.4"
+ muda = { version = "0.19.3", features = ["libxdo"] }
+ tray-icon = "0.24.1"
+
+-[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "freebsd")))'.dependencies]
++[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "freebsd", target_env = "ohos")))'.dependencies]
+ notify-rust = { version = "4.18.0", features = ["images_no_default_features"] }
+ tempfile = "3"
+
+-[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios", target_os = "freebsd"))))'.dependencies]
++[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "ios", target_os = "freebsd", target_env = "ohos"))))'.dependencies]
+ futures-lite = "2.6.1"
+
+ [target.'cfg(target_os = "windows")'.dependencies]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,23 +10,28 @@
+ #[cfg(target_os = "freebsd")]
+ mod freebsd_stub;
+
+-// ── Real implementation (all other platforms) ─────────────────────────────────
+-#[cfg(not(target_os = "freebsd"))]
++// OpenHarmony does not provide the desktop Tao/Wry stack to Node.js processes.
++// Its native addon is a stateful headless backend with OpenHarmony runtime probes.
++#[cfg(target_env = "ohos")]
++mod openharmony;
++
++// ── Real implementation (desktop, Android, and iOS platforms) ─────────────────
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod app;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod browser_window;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod deferred_release;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod menu;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod notifications;
+-#[cfg(not(any(target_os = "android", target_os = "freebsd")))]
++#[cfg(not(any(target_os = "android", target_os = "freebsd", target_env = "ohos")))]
+ pub mod tray;
+-#[cfg(target_os = "android")]
++#[cfg(all(target_os = "android", not(target_env = "ohos")))]
+ #[path = "tray_stub.rs"]
+ pub mod tray;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod web_context;
+-#[cfg(not(target_os = "freebsd"))]
++#[cfg(not(any(target_os = "freebsd", target_env = "ohos")))]
+ pub mod webview;
