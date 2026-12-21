@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+pkgname="gitsheets-core-napi"
+upstream="@gitsheets/core-napi"
+version="0.15.0"
+revision=1
+source="https://registry.npmjs.org/@gitsheets/core-napi/-/core-napi-${version}.tgz"
+sha256="978f4f9d70e383b8c052d02bac52c5174d65862b1d729a52a1ed31935e4edbda"
+resource "upstream_source" \
+  "https://codeload.github.com/JarvusInnovations/gitsheets/tar.gz/refs/tags/core-napi-v${version}" \
+  "ccae7d0c68f12e10ac3b59a2770bbd84153688d3dcd1fbadc623481b15104ee6"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/upstream-source"
+package_dir="$work_dir/${pkgname}-${version}"
+test_runtime_dir="$work_dir/upstream-test-runtime"
+native_binary="gitsheets-core.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir/rust"
+  export CARGO_TARGET_DIR="$work_dir/cargo-target"
+  cargo build --locked --release -p gitsheets-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libgitsheets_napi.so"
+
+  cd "$package_dir"
+  # The upstream npm tarball carries only the JS loader, types, and wrapper.
+  # Build the napi-rs cdylib from the matching GitHub tag against the
+  # OpenHarmony aarch64 musl host and ship it in the main package.
+  cp "$CARGO_TARGET_DIR/release/libgitsheets_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  # Teach the generated napi-rs loader to select the packaged OpenHarmony
+  # binding before any optional desktop platform package.
+  patch -p1 < "$port_dir/patches/0001-openharmony-loader.patch"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly version artifacts
+
+  grep -q "case 'openharmony':" index.js
+  grep -qF "./gitsheets-core.openharmony-arm64.node" index.js
+  grep -q "\"$native_binary\"" package.json
+  node --check index.js
+  node --check binding.cjs
+
+  # Run the upstream Node boundary suites that need no extra devDependencies
+  # against the patched packaged runtime.
+  rm -rf "$test_runtime_dir"
+  mkdir -p "$test_runtime_dir/test"
+  cp index.js binding.cjs "$native_binary" "$test_runtime_dir/"
+  cp "$source_dir/rust/gitsheets-napi/test/"*.mjs "$test_runtime_dir/test/"
+  cd "$test_runtime_dir"
+  node --test \
+    test/roundtrip.mjs \
+    test/errors.mjs \
+    test/canonical.mjs \
+    test/collator-parity.mjs \
+    test/path-template.mjs \
+    test/engine-parity.mjs \
+    test/record-query.mjs \
+    test/record-aggregate.mjs \
+    test/record-index.mjs \
+    test/sheet-store.mjs \
+    test/sheet-markdown.mjs \
+    test/sheet-attachments.mjs \
+    test/contracts.mjs \
+    test/sheet-config-check.mjs \
+    test/orphan-and-files.mjs \
+    test/rollups.mjs \
+    test/geometry.mjs
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  node --check binding.cjs
+  grep -q "case 'openharmony':" index.js
+  grep -qF "./gitsheets-core.openharmony-arm64.node" index.js
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const binary = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'binding.cjs');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(fs.existsSync(binary), 'OpenHarmony binding is missing');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'version'), 'version script must be removed');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'artifacts'), 'artifacts script must be removed');
+assert.equal(pkg.packageManager, undefined, 'packageManager must not require an unsupported package manager');
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 6, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  if (name.startsWith('@gitsheets/core-napi-') && range !== pkg.version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+  }
+}
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.equal(header[0], 0x7f, 'binding is not ELF');
+assert.equal(header[1], 0x45, 'binding is not ELF');
+assert.equal(header[2], 0x4c, 'binding is not ELF');
+assert.equal(header[3], 0x46, 'binding is not ELF');
+assert.equal(header[4], 2, 'binding is not 64-bit ELF');
+assert.equal(header[5], 1, 'binding is not little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding is not AArch64 ELF');
+const binding = require('./binding.cjs');
+assert.equal(typeof binding.roundtrip, 'function');
+assert.equal(typeof binding.parseRecords, 'function');
+assert.equal(typeof binding.serializeRecords, 'function');
+const [record] = binding.roundtrip([{ slug: 'smoke', count: 2, at: new Date('2024-05-16T10:00:00Z') }]);
+assert.equal(record.slug, 'smoke');
+assert.equal(record.count, 2);
+assert.ok(record.at instanceof Date);
+assert.equal(record.at.toISOString(), '2024-05-16T10:00:00.000Z');
+const [toml] = binding.serializeRecords([{ slug: 'jane', legacyId: 31618, email: 'jane@x.org' }]);
+assert.equal(toml, 'email = "jane@x.org"\nlegacyId = 31618\nslug = "jane"\n');
+assert.deepEqual(binding.parseRecords([toml]), [{ email: 'jane@x.org', legacyId: 31618, slug: 'jane' }]);
+assert.equal(binding.renderPathsBatch('${{ slug }}', [{ slug: 'jane' }])[0], 'jane');
+assert.equal(binding.markdownExtractH1('# Title\n\nBody'), 'Title');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.basename(file) === binary),
+  `OpenHarmony loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}

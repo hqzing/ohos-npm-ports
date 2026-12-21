@@ -1,0 +1,31 @@
+--- a/index.js
++++ b/index.js
+@@ -148,6 +148,28 @@
+         throw new Error(`Unsupported architecture on macOS: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'gitsheets-core.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./gitsheets-core.openharmony-arm64.node')
++          } else {
++            throw new Error(
++              'OpenHarmony arm64 native binding is missing from @ohos-npm-ports/gitsheets-core-napi'
++            )
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'freebsd':
+     if (arch !== 'x64') {
+       throw new Error(`Unsupported architecture on FreeBSD: ${arch}`)
