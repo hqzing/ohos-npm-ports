@@ -1,0 +1,11 @@
+--- a/package.json
++++ b/package.json
+@@ -26,7 +26,7 @@
+   },
+   "binary": {
+     "module_name": "trident-sdk",
+-    "module_path": "./lib/binding/napi-v{napi_build_version}",
++    "module_path": "./lib/binding/napi-v{napi_build_version}/{platform}-{arch}",
+     "remote_path": "./{module_name}/v{version}/{platform}-{arch}/{configuration}/",
+     "package_name": "napi-v{napi_build_version}.tar.gz",
+     "host": "https://trident-sdk.s3-us-west-1.amazonaws.com",

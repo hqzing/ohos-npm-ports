@@ -1,0 +1,30 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -3,7 +3,7 @@
+     {
+       "target_name": "trident-sdk",
+       "cflags": [
+-        "-std=c++17", "-fno-exceptions", "-Wall", "-Wno-missing-field-initializers"
++        "-fno-exceptions", "-Wall", "-Wno-missing-field-initializers"
+       ],
+       "cflags_cc": [
+         "-std=c++17", "-fno-exceptions", "-Wall", "-Wno-missing-field-initializers"
+@@ -62,6 +62,18 @@
+           {
+             "defines": [
+               "OS_LINUX",
++              "OS_UNIX"
++            ],
++            "sources": [
++              "util/drive_eject_linux.cpp"
++            ]
++          }
++        ],
++        [
++          "OS=='openharmony'",
++          {
++            "defines": [
++              "OS_LINUX",
+               "OS_UNIX"
+             ],
+             "sources": [
