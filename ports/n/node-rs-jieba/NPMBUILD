@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+pkgname="node-rs-jieba"
+upstream="@node-rs/jieba"
+version="2.0.4"
+revision=1
+source="https://registry.npmjs.org/@node-rs/jieba/-/jieba-${version}.tgz"
+sha256="2ddee4de7bb1eec1a5345253366ce18da36f58fc75c8cbbe986822f0c99cce1e"
+resource "upstream_source" \
+  "https://codeload.github.com/napi-rs/node-rs/tar.gz/refs/tags/@node-rs/jieba@${version}" \
+  "1f2c3d96023033efb84e200f95bdde3564a89e8ed7a3bf2fb3e324e851558941"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="jieba.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball contains the generated JS loader and dictionaries only;
+  # build the OpenHarmony native addon from the matching upstream release tag.
+  # The workspace allocator crate builds mimalloc from bundled C sources with cmake.
+  brew install -y cmake
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the pinned rustup
+  # toolchain file would otherwise select an unavailable toolchain.
+  rm -f rust-toolchain.toml
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # Native Rust build through cargo: napi-rs 3 generates the OpenHarmony loader
+  # branch upstream, so compile the cdylib directly instead of invoking
+  # @napi-rs/cli.
+  cargo build --locked --release -p node-rs-jieba -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/libnode_rs_jieba.so
+
+  cp target/release/libnode_rs_jieba.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream index.js already handles process.platform === 'openharmony' and
+  # requires ./jieba.openharmony-arm64.node before any optional platform
+  # package, so ship the binding directly in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./jieba.openharmony-arm64.node')" index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = process.argv[2];
+const { Jieba, TfIdf } = require(root);
+const { dict, idf } = require(path.join(root, 'dict.js'));
+assert.equal(typeof Jieba, 'function');
+assert.equal(typeof TfIdf, 'function');
+const jieba = Jieba.withDict(dict);
+assert.deepEqual(jieba.cut('我是拖拉机学院手扶拖拉机专业的。'), [
+  '我', '是', '拖拉机', '学院', '手扶拖拉机', '专业', '的', '。',
+]);
+const tfIdf = TfIdf.withDict(idf);
+const keywords = tfIdf.extractKeywords(
+  jieba,
+  '今天纽约的天气真好啊，京华大酒店的张尧经理吃了一只北京烤鸭。后天纽约的天气不好，昨天纽约的天气也不好，北京烤鸭真好吃',
+  3,
+);
+assert.deepEqual(keywords.map((entry) => entry.keyword), ['北京烤鸭', '纽约', '天气']);
+assert.ok(keywords.every((entry) => typeof entry.weight === 'number' && Number.isFinite(entry.weight)));
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check index.js
+  node --check dict.js
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = 'jieba.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const loader = readFileSync(join(root, 'index.js'), 'utf8');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(existsSync(join(root, binary)), 'OpenHarmony binding is missing');
+assert.ok(
+  readFileSync(join(root, binary)).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])),
+  'binding must be an ELF file',
+);
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.ok(loader.includes("require('./jieba.openharmony-arm64.node')"));
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@node-rs/jieba-') && range !== pkg.version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+  }
+}
+JS
+}
