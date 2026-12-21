@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+pkgname="nemo-relay-node"
+upstream="nemo-relay-node"
+version="1.0.0"
+revision=1
+source="https://registry.npmjs.org/nemo-relay-node/-/nemo-relay-node-${version}.tgz"
+sha256="63a7ef0fc207cd72280b167c7814fcedaa54d21cc107ebf367c6dd0ab634074d"
+resource "upstream_source" \
+  "https://codeload.github.com/NVIDIA/NeMo-Relay/tar.gz/refs/tags/${version}" \
+  "77ab184bdf6e5521923d59ff65e2b59f33d4369703c17338399c9e348a365bc0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="nemo-relay.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "$ohos_cmake_bin/cmake" ]; then
+      export PATH="$ohos_cmake_bin:$PATH"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  if ! command -v protoc >/dev/null 2>&1; then
+    brew install -y protobuf
+  fi
+  command -v protoc >/dev/null
+  if ! command -v buf >/dev/null 2>&1; then
+    brew install -y buf
+  fi
+  command -v buf >/dev/null
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$source_dir"
+  # The source tree pins a Rust toolchain that is not present in the
+  # OpenHarmony builder; use the host aarch64-unknown-linux-ohos toolchain.
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p nemo-relay-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libnemo_relay_node.so"
+
+  # The npm tarball contains only the generated napi-rs JS loader, types, and
+  # desktop optional packages. Ship the cdylib under the local OpenHarmony name
+  # probed first by the upstream loader.
+  cp "$target_dir/release/libnemo_relay_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+  test ! -L "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check binding.js
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "./$native_binary" binding.js
+  grep -qF "\"$native_binary\"" package.json
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check binding.js
+  node --check dist/index.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -qF "./$native_binary" binding.js
+
+  node - "$package_dir" "$native_binary" "${version}" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('binding.js'), 'published files must include the napi-rs loader');
+assert.ok(pkg.files.includes('dist/index.js'), 'published files must include the main entry');
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected lifecycle script ${script}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith(`${pkg.name}-`), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must track ${version}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const api = require(root);
+assert.equal(api.__napiBindingTarget, 'native');
+for (const name of ['toolCallExecute', 'toolCallExecuteAsync', 'withScope', 'event', 'flushSubscribers']) {
+  assert.equal(typeof api[name], 'function', `missing native export ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binaryPath)),
+  `loader did not select ${binaryPath}: ${loaded.join(', ')}`,
+);
+JS
+}
