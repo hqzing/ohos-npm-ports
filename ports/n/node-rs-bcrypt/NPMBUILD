@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+pkgname="node-rs-bcrypt"
+upstream="@node-rs/bcrypt"
+version="2.0.0"
+revision=1
+source="https://registry.npmjs.org/@node-rs/bcrypt/-/bcrypt-2.0.0.tgz"
+sha256="91a2c38b87a10e73f4662387dfeb6fb51eb8f7fe1fcdc3debda7973b2309c550"
+resource "upstream_source" \
+  "https://codeload.github.com/napi-rs/node-rs/tar.gz/refs/tags/@node-rs/bcrypt@${version}" \
+  "fec909820b5124b61ed0c868cd52f843d1bf77cd5830af8a3406e4e2b0a11c9b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="bcrypt.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball only contains the generated JS loader. Build the
+  # OpenHarmony binding from the matching upstream release tag; the global
+  # allocator crate builds bundled mimalloc C sources through cmake.
+  brew install -y cmake
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the pinned rustup
+  # toolchain file would otherwise select an unavailable toolchain.
+  rm -f rust-toolchain.toml
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # Build the napi-rs 3 cdylib directly. The npm package's generated binding.js
+  # already contains an OpenHarmony arm64 branch that requires the local
+  # bcrypt.openharmony-arm64.node before any optional platform package.
+  cargo build --locked --release -p node-rs-bcrypt -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/libnode_rs_bcrypt.so
+
+  cp target/release/libnode_rs_bcrypt.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  node --check binding.js
+  grep -qF "process.platform === 'openharmony'" binding.js
+  grep -qF "require('./$native_binary')" binding.js
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const bcrypt = require(process.argv[2]);
+const rawSalt = Buffer.from('0123456789abcdef');
+const password = 'synthetic-password';
+const expected = '$2b$04$KBCwKxOzLha2MUDgW0PjXeXFrSeJ6fhvcoWu3XdffwQs4TbDlPt/S';
+assert.equal(bcrypt.DEFAULT_COST, 12);
+assert.equal(bcrypt.hashSync(password, { cost: 4, salt: rawSalt }), expected);
+assert.equal(bcrypt.verifySync(password, expected), true);
+assert.equal(bcrypt.verifySync('wrong-password', expected), false);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check index.js
+  node --check binding.js
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = 'bcrypt.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const binding = readFileSync(join(root, 'binding.js'), 'utf8');
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly script must be removed');
+assert.ok(existsSync(join(root, binary)), 'OpenHarmony binding is missing');
+assert.ok(readFileSync(join(root, binary)).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.ok(binding.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(binding.includes(`require('./${binary}')`), 'loader must require the packaged OpenHarmony binding');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@node-rs/bcrypt-') && range !== pkg.version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+  }
+}
+const bcrypt = require(root);
+const hash = bcrypt.hashSync('package-smoke', { cost: 4 });
+assert.equal(bcrypt.verifySync('package-smoke', hash), true);
+assert.equal(bcrypt.verifySync('wrong', hash), false);
+JS
+}
