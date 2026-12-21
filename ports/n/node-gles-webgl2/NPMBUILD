@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+pkgname="node-gles-webgl2"
+upstream="node-gles-webgl2"
+version="0.5.2"
+revision=1
+source="https://registry.npmjs.org/node-gles-webgl2/-/node-gles-webgl2-${version}.tgz"
+sha256="6d9b4f1cd283060edb3d9ff4636e076588a1121786458349369b3217fb1379eb"
+mesa_version="26.3.2"
+resource "mesa_source" \
+  "https://archive.mesa3d.org/mesa-${mesa_version}.tar.xz" \
+  "a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+mesa_dir="$NPMBUILD_WORK_DIR/mesa-${mesa_version}"
+mesa_build_dir="$NPMBUILD_WORK_DIR/mesa-build"
+python_tools_dir="$NPMBUILD_WORK_DIR/python-tools"
+
+prepare() {
+  # Mesa's build needs flex, bison, libdrm headers/library, and patchelf, while
+  # the Python build frontend and code generators are installed into the work
+  # directory so no user site packages are modified.
+  brew install -y bison flex libdrm patchelf
+  python3 -m pip install --quiet --disable-pip-version-check --upgrade \
+    --target "$python_tools_dir" meson mako packaging pyyaml
+
+  extract_source "$package_dir"
+  extract_resource "mesa_source" "$mesa_dir"
+}
+
+build() {
+  local sdk_cmake_dir python_bin jobs libdrm_prefix node_include
+  local -a mesa_libraries
+
+  sdk_cmake_dir="$(brew --prefix ohos-sdk-native)/build-tools/cmake/bin"
+  export PATH="$sdk_cmake_dir:$PATH"
+  command -v ninja >/dev/null
+
+  python_bin="$(command -v python3)"
+  export PYTHONPATH="$python_tools_dir${PYTHONPATH:+:$PYTHONPATH}"
+
+  # Build a self-contained EGL/GLES3 software stack for OpenHarmony. OpenHarmony
+  # systems may not expose headless ANGLE libraries to Node, so the package
+  # ships Mesa's surfaceless softpipe backend next to the native binding.
+  cd "$mesa_dir"
+  rm -rf "${mesa_build_dir:?}"
+  "$python_bin" "$python_tools_dir/bin/meson" setup "$mesa_build_dir" \
+    --buildtype=release \
+    --prefix=/usr \
+    -Dplatforms= \
+    -Dglx=disabled \
+    -Dopengl=false \
+    -Dgles1=enabled \
+    -Dgles2=enabled \
+    -Degl=enabled \
+    -Dgallium-drivers=softpipe \
+    -Dvulkan-drivers= \
+    -Dllvm=disabled \
+    -Dzlib=disabled \
+    -Dzstd=disabled \
+    -Ddisplay-info=disabled \
+    -Dxmlconfig=disabled \
+    -Dlibunwind=disabled \
+    -Dshader-cache=disabled \
+    -Dbuild-tests=false \
+    -Dtools= \
+    -Dgbm=disabled \
+    -Dc_args=-fno-emulated-tls \
+    -Dcpp_args=-fno-emulated-tls
+  jobs="$(nproc)"
+  "$python_bin" "$python_tools_dir/bin/meson" compile -C "$mesa_build_dir" -j "$jobs"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-platform.patch"
+  grep -q "openharmony" scripts/install.js
+  grep -q "glRequestExtensionANGLE != nullptr" binding/egl_context_wrapper.cc
+  grep -q "RequestExtensionIfAvailable" binding/webgl_extensions.cc
+  node --check scripts/install.js
+  node --check scripts/resolve-angle-path.js
+
+  mkdir -p build/Release
+  cp "$mesa_build_dir/src/egl/libEGL.so.1.0.0" build/Release/libEGL.so
+  cp "$mesa_build_dir/src/mesa/glapi/es2api/libGLESv2.so.2.0.0" build/Release/libGLESv2.so
+  cp "$mesa_build_dir/src/gallium/targets/dri/libgallium-${mesa_version}.so" build/Release/
+  libdrm_prefix="$(brew --prefix libdrm)"
+  cp -L "$libdrm_prefix/lib/libdrm.so.2" build/Release/libdrm.so.2
+  cp "$mesa_dir/licenses/MIT" "$package_dir/MESA_LICENSE.txt"
+
+  mesa_libraries=(
+    build/Release/libEGL.so
+    build/Release/libGLESv2.so
+    "build/Release/libgallium-${mesa_version}.so"
+    build/Release/libdrm.so.2
+  )
+  for library in "${mesa_libraries[@]}"; do
+    test -s "$library"
+    test ! -L "$library"
+    llvm-strip --strip-all "$library"
+    chmod 0644 "$library"
+  done
+  patchelf --set-soname libEGL.so --set-rpath '$ORIGIN' build/Release/libEGL.so
+  patchelf --set-soname libGLESv2.so --set-rpath '$ORIGIN' build/Release/libGLESv2.so
+  patchelf --set-soname "libgallium-${mesa_version}.so" \
+    --set-rpath '$ORIGIN' "build/Release/libgallium-${mesa_version}.so"
+  patchelf --set-rpath '$ORIGIN' build/Release/libdrm.so.2
+
+  node_include="$(brew --prefix)/include/node"
+  test -f "$node_include/node_api.h"
+  clang++ -std=c++20 -O2 -fPIC -shared \
+    -I"$node_include" \
+    -I"$package_dir/deps" \
+    -I"$package_dir/deps/angle/include" \
+    binding/binding.cc \
+    binding/egl_context_wrapper.cc \
+    binding/webgl_extensions.cc \
+    binding/webgl_rendering_context.cc \
+    binding/webgl_sync.cc \
+    -L"$package_dir/build/Release" -lEGL -lGLESv2 \
+    -Wl,--disable-new-dtags -Wl,-rpath,'$ORIGIN' \
+    -o build/Release/nodejs_gl_binding.node
+  llvm-strip --strip-all build/Release/nodejs_gl_binding.node
+  patchelf --set-rpath '$ORIGIN' build/Release/nodejs_gl_binding.node
+  chmod 0644 build/Release/nodejs_gl_binding.node
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const nodeGles = require('./');
+const gl = nodeGles.createWebGLRenderingContext({
+  width: 16,
+  height: 16,
+  majorVersion: 3,
+  minorVersion: 0,
+});
+try {
+  assert.match(gl.getParameter(gl.VERSION), /^OpenGL ES 3\./);
+  gl.clearColor(0.25, 0.5, 0.75, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const pixel = new Uint8Array(4);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  assert.deepEqual(Array.from(pixel), [64, 128, 191, 255]);
+  assert.equal(gl.getError(), gl.NO_ERROR);
+} finally {
+  gl.destroy();
+}
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local file
+
+  cd "$package_dir"
+
+  manifest_add_files package.json build/Release MESA_LICENSE.txt
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check dist/index.js
+  node --check dist/version.js
+  node --check scripts/install.js
+  node --check scripts/resolve-angle-path.js
+  grep -qF "bindings('nodejs_gl_binding')" dist/index.js
+  grep -q "openharmony" scripts/resolve-angle-path.js
+
+  for file in \
+    build/Release/nodejs_gl_binding.node \
+    build/Release/libEGL.so \
+    build/Release/libGLESv2.so \
+    "build/Release/libgallium-${mesa_version}.so" \
+    build/Release/libdrm.so.2; do
+    test -s "$file"
+    test ! -L "$file"
+  done
+  if find build/Release -type l | grep -q .; then
+    echo "OpenHarmony native bundle must not contain symbolic links" >&2
+    exit 1
+  fi
+
+  node scripts/install.js
+
+  node - package.json "$version" "$mesa_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [manifestPath, version, mesaVersion] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.gypfile, false, 'gypfile must be disabled for the prebuilt bundle');
+assert.equal(pkg.scripts?.install, 'node scripts/install.js');
+assert.ok(pkg.dependencies?.bindings, 'bindings loader dependency must be preserved');
+for (const entry of ['build/Release', 'MESA_LICENSE.txt', 'binding.gyp', 'scripts/install.js', 'dist/index.js']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@dsafdsaf132/node-gles-webgl2-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const bundle = [
+  'build/Release/nodejs_gl_binding.node',
+  'build/Release/libEGL.so',
+  'build/Release/libGLESv2.so',
+  `build/Release/libgallium-${mesaVersion}.so`,
+  'build/Release/libdrm.so.2'
+];
+assert.deepEqual(
+  fs.readdirSync('build/Release').sort(),
+  bundle.map(file => file.split('/').at(-1)).sort()
+);
+for (const file of bundle) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${file} must be a regular file`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), `${file} must be ELF`);
+  assert.equal(header[4], 2, `${file} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+NODE
+}
