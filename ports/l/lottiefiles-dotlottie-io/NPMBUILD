@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+pkgname="lottiefiles-dotlottie-io"
+upstream="@lottiefiles/dotlottie-io"
+version="0.0.4"
+revision=1
+source="https://registry.npmjs.org/@lottiefiles/dotlottie-io/-/dotlottie-io-0.0.4.tgz"
+sha256="3bf7ee7cd79beb579b9d7f4383e23ec3f1a43468984bbeedd303e73b766e9fb5"
+resource "upstream_source" \
+  "https://codeload.github.com/lottiefiles/dotlottie-io/tar.gz/refs/tags/v${version}" \
+  "cb172e301bff6a01ef1a507071ef6da6bf77763991c0ce18f5c7f03b9d8745d0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/target"
+native_binary="release/node/dotlottie-io.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  extract_source "$package_dir"
+  # The npm tarball ships only the generated loaders and the portable browser
+  # WASM build; compile the Node N-API addon from the matching upstream tag.
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --release --lib -p dotlottie_io -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libdotlottie_io.so"
+
+  cd "$package_dir"
+  install -m 0644 "$cargo_target_dir/release/libdotlottie_io.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Upstream's generated napi-rs loader already resolves
+  # ./dotlottie-io.openharmony-arm64.node on OpenHarmony arm64. Publish that
+  # binding in the main package and remove desktop-only release scripts and
+  # the Yarn 4 packageManager pin, which OpenHarmony cannot install.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly prepare preversion version
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check release/node/index.js
+  node --check release/browser/dotlottie-io.browser.mjs
+  grep -q "process.platform === 'openharmony'" release/node/index.js
+  grep -q "require('./dotlottie-io.openharmony-arm64.node')" release/node/index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = process.argv[2];
+const api = require(root);
+assert.equal(typeof api.DotLottie, 'function');
+assert.equal(typeof api.DotLottieBuilder, 'function');
+assert.equal(typeof api.DotLottieReader, 'function');
+assert.equal(typeof api.DotLottieMerger, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/release/node/dotlottie-io.openharmony-arm64.node')),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`,
+);
+const lottie = Buffer.from(JSON.stringify({ v: '5.9.0', fr: 60, ip: 0, op: 60, w: 100, h: 100, layers: [] }));
+const builder = new api.DotLottieBuilder();
+builder.generator('openharmony-build-smoke');
+builder.addAnimation('intro', lottie, { name: 'Intro' });
+const built = builder.build();
+assert.deepEqual(built.animationIds(), ['intro']);
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dotlottie-build-'));
+try {
+  const bytes = built.toBytes();
+  const file = path.join(temporary, 'smoke.lottie');
+  fs.writeFileSync(file, bytes);
+  const reloaded = api.DotLottie.fromFile(file);
+  assert.deepEqual(reloaded.animationIds(), ['intro']);
+  const reader = api.DotLottieReader.open(file);
+  assert.deepEqual(reader.animationIds(), ['intro']);
+  assert.equal(JSON.parse(reader.getAnimationJson('intro')).v, '5.9.0');
+} finally {
+  fs.rmSync(temporary, { recursive: true, force: true });
+}
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find release -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node --check release/node/index.js
+  node --check release/browser/dotlottie-io.browser.mjs
+  grep -q "process.platform === 'openharmony'" release/node/index.js
+  grep -q "require('./dotlottie-io.openharmony-arm64.node')" release/node/index.js
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const binary = 'release/node/dotlottie-io.openharmony-arm64.node';
+assert.equal(pkg.main, 'release/node/index.js');
+assert.equal(pkg.exports['.'].require, './release/node/index.js');
+assert.equal(pkg.exports['.'].import, './release/node/index.js');
+assert.equal(pkg.exports['./web'].import, './release/browser/dotlottie-io.browser.mjs');
+assert.equal(pkg.exports['./dotlottie-io.wasm'], './release/browser/dotlottie-io.wasm');
+assert.ok(Array.isArray(pkg.files), 'files must remain an array');
+assert.ok(pkg.files.includes('release/node/'), 'release/node directory must stay published');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('release/browser/dotlottie-io.*'), 'browser WASM bundle must stay published');
+assert.ok(pkg.files.includes('release/browser/web.d.ts'), 'web type declarations must stay published');
+assert.equal(pkg.packageManager, undefined, 'packageManager must not require Yarn 4');
+for (const script of ['prepublishOnly', 'prepare', 'preversion', 'version']) {
+  assert.equal(Object.hasOwn(pkg.scripts ?? {}, script), false, `${script} must be removed`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 9, 'desktop optional dependencies must remain intact');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@lottiefiles/dotlottie-io-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, pkg.version, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+const stat = fs.lstatSync(path.join(root, binary));
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(path.join(root, binary)).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const wasm = fs.readFileSync(path.join(root, 'release/browser/dotlottie-io.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'browser bundle must contain valid WASM');
+const loaderSource = fs.readFileSync(path.join(root, 'release/node/index.js'), 'utf8');
+assert.ok(loaderSource.includes("require('./dotlottie-io.openharmony-arm64.node')"));
+const api = require(root);
+assert.equal(typeof api.DotLottie.fromBytes, 'function');
+assert.equal(typeof api.DotLottieReader.fromBytes, 'function');
+JS
+}
