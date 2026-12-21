@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+pkgname="node-libcurl"
+upstream="node-libcurl"
+version="5.2.0"
+revision=1
+source="https://registry.npmjs.org/node-libcurl/-/node-libcurl-${version}.tgz"
+sha256="85508f3ee9ea395aceb6f4bd5103410a2b53b06bca8bde626dce45e5a6923104"
+dist_tag="latest"
+
+node_addon_api_version="8.5.0"
+tslib_version="2.6.2"
+curl_version="8.24.0"
+prebuild_node_abi="137"
+
+resource "curl_source" \
+  "https://curl.se/download/curl-${curl_version}.tar.gz" \
+  "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4"
+resource "darwin_arm64" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-darwin-arm64-unknown.tar.gz" \
+  "24b2bc0525af822a6e9b4dceb8c19f45d69bd35ee9e71b0b0929fc50b8ca7478"
+resource "darwin_x64" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-darwin-x64-unknown.tar.gz" \
+  "6db234a7734f1591d46dbab9d76670547572a1645242a00a6864310854608dc6"
+resource "linux_arm64_glibc" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-linux-arm64-glibc.tar.gz" \
+  "50731ddf2192fd6d0e205c2f559e3e305dfd017fcb824def9c370eec69dd441e"
+resource "linux_x64_glibc" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-linux-x64-glibc.tar.gz" \
+  "f823085ba121169581df25c962915f2f3cb5d7ec18f2efcd060992a32b5ace1b"
+resource "linux_x64_musl" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-linux-x64-musl.tar.gz" \
+  "b995bdea2d943fab1f63dac77ac757b247ee55b2dd0169a63f507974c46cf7fa"
+resource "win32_x64" \
+  "https://github.com/JCMais/node-libcurl/releases/download/v${version}/node_libcurl-v${version}-node-v${prebuild_node_abi}-win32-x64-unknown.tar.gz" \
+  "f6fc8166e1659c578c8057fa3033159eebd228b5d80948edf70ded48362adbef"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+curl_source_dir="$work_dir/curl-${curl_version}"
+curl_build_dir="$work_dir/curl-build"
+objects_dir="$work_dir/objects"
+tools_dir="$work_dir/tools"
+addon_output="$work_dir/node_libcurl.node"
+
+prepare() {
+  local brew_prefix platform
+  # Node 26 headers require C++20 <source_location>, which the container's
+  # ohos-sdk clang 15 lacks. llvm@22 matches the libc++ ABI of the OHOS node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake ninja llvm@22 lld@22
+  brew_prefix="$(brew --prefix)"
+  test -x "$brew_prefix/opt/llvm@22/bin/clang++"
+  extract_source "$package_dir"
+  extract_resource "curl_source" "$curl_source_dir"
+  extract_resource "darwin_arm64" "$package_dir/lib/binding/darwin-arm64" --strip-components=1
+  extract_resource "darwin_x64" "$package_dir/lib/binding/darwin-x64" --strip-components=1
+  extract_resource "linux_arm64_glibc" "$package_dir/lib/binding/linux-arm64-glibc" --strip-components=1
+  extract_resource "linux_x64_glibc" "$package_dir/lib/binding/linux-x64-glibc" --strip-components=1
+  extract_resource "linux_x64_musl" "$package_dir/lib/binding/linux-x64-musl" --strip-components=1
+  extract_resource "win32_x64" "$package_dir/lib/binding/win32-x64" --strip-components=1
+  for platform in darwin-arm64 darwin-x64 linux-arm64-glibc linux-x64-glibc linux-x64-musl win32-x64; do
+    chmod 0644 "$package_dir/lib/binding/$platform/node_libcurl.node"
+    test -s "$package_dir/lib/binding/$platform/node_libcurl.node"
+  done
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    "node-addon-api@${node_addon_api_version}" "tslib@${tslib_version}"
+  test -f "$tools_dir/node_modules/node-addon-api/napi.h"
+}
+
+build() {
+  local brew_prefix llvm_bin jobs source_file object_name file
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  jobs="${JOBS:-$(nproc)}"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+  [ "$("$llvm_bin/clang" -dumpmachine)" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$package_dir"
+
+  # Route every dist entry point through a platform-aware loader so the
+  # bundled OpenHarmony addon is selected without an install-time build.
+  patch -p1 --batch <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  mkdir -p lib/binding/openharmony-arm64
+  cp "$NPMBUILD_DIR/loader.js" lib/loader.js
+  for file in dist/Curl.js dist/CurlMime.js dist/CurlMimePart.js dist/Easy.js dist/Multi.js dist/Share.js dist/moduleSetup.js; do
+    grep -q "require('../lib/loader')" "$file"
+  done
+  node --check lib/loader.js
+  node --check dist/index.js
+  node --check dist/moduleSetup.js
+
+  # Build a self-contained static libcurl for OpenHarmony arm64. The pinned
+  # source avoids host shared-library dependencies and keeps HTTP/2, HTTP/3,
+  # TLS, Brotli, Zstd and WebSocket support available without libpsl/GSSAPI.
+  rm -rf "$curl_build_dir"
+  cmake -S "$curl_source_dir" -B "$curl_build_dir" -G Ninja \
+    -DCMAKE_SYSTEM_NAME=Linux \
+    -DCMAKE_C_COMPILER="$llvm_bin/clang" \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DBUILD_STATIC_LIBS=ON \
+    -DBUILD_CURL_EXE=OFF \
+    -DBUILD_TESTING=OFF \
+    -DBUILD_EXAMPLES=OFF \
+    -DBUILD_LIBCURL_DOCS=OFF \
+    -DBUILD_MISC_DOCS=OFF \
+    -DCURL_USE_PKGCONFIG=OFF \
+    -DCURL_USE_CMAKECONFIG=OFF \
+    -DCURL_USE_OPENSSL=ON \
+    -DOPENSSL_ROOT_DIR="$brew_prefix/opt/openssl@4" \
+    -DOPENSSL_INCLUDE_DIR="$brew_prefix/opt/openssl@4/include" \
+    -DOPENSSL_SSL_LIBRARY="$brew_prefix/opt/openssl@4/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$brew_prefix/opt/openssl@4/lib/libcrypto.a" \
+    -DCURL_ZLIB=ON \
+    -DZLIB_INCLUDE_DIR="$brew_prefix/opt/zlib-ng-compat/include" \
+    -DZLIB_LIBRARY="$brew_prefix/opt/zlib-ng-compat/lib/libz.a" \
+    -DCURL_BROTLI=ON \
+    -DBROTLI_INCLUDE_DIR="$brew_prefix/opt/brotli/include" \
+    -DBROTLIDEC_LIBRARY="$brew_prefix/opt/brotli/lib/libbrotlidec.a" \
+    -DBROTLICOMMON_LIBRARY="$brew_prefix/opt/brotli/lib/libbrotlicommon.a" \
+    -DCURL_ZSTD=ON \
+    -DZSTD_INCLUDE_DIR="$brew_prefix/opt/zstd/include" \
+    -DZSTD_LIBRARY="$brew_prefix/opt/zstd/lib/libzstd.a" \
+    -DUSE_NGHTTP2=ON \
+    -DNGHTTP2_INCLUDE_DIR="$brew_prefix/opt/libnghttp2/include" \
+    -DNGHTTP2_LIBRARY="$brew_prefix/opt/libnghttp2/lib/libnghttp2.a" \
+    -DUSE_NGTCP2=ON \
+    -DNGTCP2_INCLUDE_DIR="$brew_prefix/opt/libngtcp2/include" \
+    -DNGTCP2_LIBRARY="$brew_prefix/opt/libngtcp2/lib/libngtcp2.a" \
+    -DNGTCP2_CRYPTO_OSSL_LIBRARY="$brew_prefix/opt/libngtcp2/lib/libngtcp2_crypto_ossl.a" \
+    -DNGHTTP3_INCLUDE_DIR="$brew_prefix/opt/libnghttp3/include" \
+    -DNGHTTP3_LIBRARY="$brew_prefix/opt/libnghttp3/lib/libnghttp3.a" \
+    -DUSE_LIBIDN2=OFF \
+    -DCURL_USE_LIBPSL=OFF \
+    -DCURL_USE_LIBSSH2=OFF \
+    -DCURL_USE_LIBSSH=OFF \
+    -DCURL_USE_GSSAPI=OFF \
+    -DCURL_DISABLE_LDAP=ON \
+    -DCURL_DISABLE_LDAPS=ON \
+    -DCURL_DISABLE_KERBEROS_AUTH=ON \
+    -DCURL_DISABLE_NEGOTIATE_AUTH=ON \
+    -DCURL_CA_NATIVE=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$curl_build_dir" --target libcurl_static --parallel "$jobs"
+  test -s "$curl_build_dir/lib/libcurl.a"
+  grep -q '^#define USE_OPENSSL 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_NGHTTP2 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_NGTCP2 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define USE_NGHTTP3 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define HAVE_BROTLI 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^#define HAVE_ZSTD 1$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^/\* #undef CURL_DISABLE_WEBSOCKETS \*/$' "$curl_build_dir/lib/curl_config.h"
+  grep -q '^/\* #undef USE_LIBPSL \*/$' "$curl_build_dir/lib/curl_config.h"
+
+  rm -rf "$objects_dir"
+  mkdir -p "$objects_dir"
+  for source_file in src/*.cc; do
+    object_name="$(basename "$source_file" .cc).o"
+    "$llvm_bin/clang++" -std=gnu++20 -O2 -fPIC -fexceptions -frtti \
+      -Wno-deprecated-declarations \
+      -DNAPI_VERSION=10 \
+      -DNAPI_EXPERIMENTAL=1 \
+      -DNAPI_CPP_EXCEPTIONS \
+      -DBUILDING_NODE_EXTENSION \
+      -DNODE_GYP_MODULE_NAME=node_libcurl \
+      -DUSING_UV_SHARED=1 \
+      -DUSING_V8_SHARED=1 \
+      "-I$brew_prefix/include/node" \
+      "-I$tools_dir/node_modules/node-addon-api" \
+      "-I$curl_source_dir/include" \
+      -c "$source_file" -o "$objects_dir/$object_name"
+  done
+  test -s "$objects_dir/node_libcurl.o"
+
+  "$llvm_bin/clang++" -shared -fPIC -O2 -pthread -Wl,--exclude-libs,ALL \
+    -o "$addon_output" "$objects_dir"/*.o \
+    "$curl_build_dir/lib/libcurl.a" \
+    "$brew_prefix/opt/zlib-ng-compat/lib/libz.a" \
+    "$brew_prefix/opt/brotli/lib/libbrotlidec.a" \
+    "$brew_prefix/opt/brotli/lib/libbrotlicommon.a" \
+    "$brew_prefix/opt/zstd/lib/libzstd.a" \
+    "$brew_prefix/opt/libnghttp2/lib/libnghttp2.a" \
+    "$brew_prefix/opt/libngtcp2/lib/libngtcp2.a" \
+    "$brew_prefix/opt/libngtcp2/lib/libngtcp2_crypto_ossl.a" \
+    "$brew_prefix/opt/libnghttp3/lib/libnghttp3.a" \
+    "$brew_prefix/opt/openssl@4/lib/libssl.a" \
+    "$brew_prefix/opt/openssl@4/lib/libcrypto.a" \
+    -lm -ldl
+  test -s "$addon_output"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_output"
+  chmod 0644 "$addon_output"
+  install -m 0644 "$addon_output" lib/binding/openharmony-arm64/node_libcurl.node
+
+  node - lib/binding/openharmony-arm64/node_libcurl.node <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(file, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'addon must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+NODE
+
+  # Publish only the compiled JavaScript, loader and bundled native addons;
+  # install scripts and build-only dependencies must not run on consumers.
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json \
+    @mapbox/node-pre-gyp env-paths node-addon-api node-gyp npmlog rimraf
+  manifest_set_files package.json dist lib
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+delete pkg.binary;
+delete pkg.publishConfig;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"gypfile": false' package.json
+  rm -rf node_modules package-lock.json src scripts overlays
+  rm -f binding.gyp vcpkg.template.json vcpkg-configuration.json
+
+  NODE_PATH="$tools_dir/node_modules" node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const lib = require(packageDir);
+for (const name of ['Curl', 'Easy', 'Multi', 'Share', 'CurlMime', 'CurlMimePart', 'curly']) {
+  assert.equal(typeof lib[name], 'function', `missing export ${name}`);
+}
+assert.match(lib.Curl.getVersion(), /^libcurl\/\d+\.\d+/);
+const addon = path.resolve(packageDir, 'lib/binding/openharmony-arm64/node_libcurl.node');
+const loaded = Object.keys(require.cache).map((file) => fs.realpathSync(file));
+assert.ok(loaded.includes(fs.realpathSync(addon)), 'loader did not load the bundled OpenHarmony addon');
+const server = http.createServer((request, response) => {
+  const chunks = [];
+  request.on('data', (chunk) => chunks.push(chunk));
+  request.on('end', () => {
+    response.setHeader('x-test', 'ok');
+    if (request.url === '/text') {
+      response.setHeader('content-type', 'text/plain');
+      response.end('openharmony-libcurl');
+      return;
+    }
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({
+      method: request.method,
+      contentType: request.headers['content-type'] || '',
+      body: Buffer.concat(chunks).toString('utf8'),
+    }));
+  });
+});
+server.listen(0, '127.0.0.1', async () => {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const curl = new lib.Curl();
+    curl.setOpt('URL', `${base}/text`);
+    const response = await new Promise((resolve, reject) => {
+      curl.once('end', (status, data, headers) => resolve({ status, data, headers }));
+      curl.once('error', reject);
+      curl.perform();
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.data, 'openharmony-libcurl');
+    assert.equal(response.headers[0]['x-test'], 'ok');
+    curl.close();
+    const posted = await lib.curly.post(`${base}/echo`, {
+      postFields: JSON.stringify({ built: true }),
+      httpHeader: ['Content-Type: application/json'],
+    });
+    assert.equal(posted.statusCode, 200);
+    assert.equal(posted.data.method, 'POST');
+    assert.equal(posted.data.body, '{"built":true}');
+    assert.match(posted.data.contentType, /application\/json/);
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    server.close();
+  }
+});
+NODE
+}
+
+package() {
+  local platform file
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e src
+  test ! -e scripts
+  test ! -e overlays
+  test ! -e binding.gyp
+  test -f lib/loader.js
+  test -f dist/index.js
+  test -f dist/moduleSetup.js
+  test -s lib/binding/openharmony-arm64/node_libcurl.node
+  test ! -L lib/binding/openharmony-arm64/node_libcurl.node
+  for platform in darwin-arm64 darwin-x64 linux-arm64-glibc linux-x64-glibc linux-x64-musl win32-x64; do
+    test -s "lib/binding/$platform/node_libcurl.node"
+    test ! -L "lib/binding/$platform/node_libcurl.node"
+  done
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for file in dist/*.js dist/enum/*.js dist/generated/*.js dist/types/*.js lib/loader.js; do
+    node --check "$file"
+  done
+  for file in dist/Curl.js dist/CurlMime.js dist/CurlMimePart.js dist/Easy.js dist/Multi.js dist/Share.js dist/moduleSetup.js; do
+    grep -q "require('../lib/loader')" "$file"
+  done
+  grep -q "openharmony-" lib/loader.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+assert.equal(pkg.publishConfig, undefined);
+assert.deepEqual(pkg.files, ['dist', 'lib']);
+assert.equal(pkg.scripts, undefined, 'lifecycle scripts must be removed');
+for (const name of ['@mapbox/node-pre-gyp', 'env-paths', 'node-addon-api', 'node-gyp', 'npmlog', 'rimraf']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `build dependency must be removed: ${name}`);
+}
+assert.equal(typeof pkg.dependencies?.tslib, 'string', 'tslib runtime dependency is missing');
+
+function header(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 1000000, `${file} must be a non-empty regular addon`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const bytes = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, bytes, 0, bytes.length, 0); } finally { fs.closeSync(fd); }
+  return bytes;
+}
+const ohos = header('lib/binding/openharmony-arm64/node_libcurl.node');
+assert.deepEqual([...ohos.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(ohos[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(ohos[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(ohos.readUInt16LE(16), 3, 'OpenHarmony addon must be a shared object');
+assert.equal(ohos.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+for (const [directory, machine] of [['linux-arm64-glibc', 183], ['linux-x64-glibc', 62], ['linux-x64-musl', 62]]) {
+  const bytes = header(`lib/binding/${directory}/node_libcurl.node`);
+  assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${directory} must be ELF`);
+  assert.equal(bytes.readUInt16LE(18), machine, `${directory} must target the expected architecture`);
+}
+for (const directory of ['darwin-arm64', 'darwin-x64']) {
+  const bytes = header(`lib/binding/${directory}/node_libcurl.node`);
+  assert.ok(['cffaedfe', 'cafebabe', 'feedfacf'].includes(bytes.subarray(0, 4).toString('hex')), `${directory} must be Mach-O`);
+}
+const win = header('lib/binding/win32-x64/node_libcurl.node');
+assert.equal(win.subarray(0, 2).toString('ascii'), 'MZ', 'win32-x64 addon must be PE');
+NODE
+
+  NODE_PATH="$tools_dir/node_modules" node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const lib = require(packageDir);
+for (const name of ['Curl', 'Easy', 'Multi', 'Share', 'CurlMime', 'CurlMimePart', 'curly', 'CurlCode', 'CurlFeature', 'CurlHttpVersion']) {
+  assert.ok(lib[name], `missing export ${name}`);
+}
+assert.equal(lib.CurlCode.CURLE_OK, 0);
+assert.match(lib.Curl.getVersion(), /^libcurl\/\d+\.\d+/);
+const addon = path.resolve(packageDir, 'lib/binding/openharmony-arm64/node_libcurl.node');
+const loaded = Object.keys(require.cache).map((file) => fs.realpathSync(file));
+assert.ok(loaded.includes(fs.realpathSync(addon)), 'loader did not select the bundled OpenHarmony addon');
+const server = http.createServer((request, response) => {
+  const chunks = [];
+  request.on('data', (chunk) => chunks.push(chunk));
+  request.on('end', () => {
+    response.setHeader('x-test', 'ok');
+    if (request.url === '/text') {
+      response.setHeader('content-type', 'text/plain');
+      response.end('openharmony-libcurl');
+      return;
+    }
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({
+      method: request.method,
+      contentType: request.headers['content-type'] || '',
+      body: Buffer.concat(chunks).toString('utf8'),
+    }));
+  });
+});
+server.listen(0, '127.0.0.1', async () => {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const curl = new lib.Curl();
+    curl.setOpt('URL', `${base}/text`);
+    const response = await new Promise((resolve, reject) => {
+      curl.once('end', (status, data, headers) => resolve({ status, data, headers }));
+      curl.once('error', reject);
+      curl.perform();
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.data, 'openharmony-libcurl');
+    assert.equal(response.headers[0]['x-test'], 'ok');
+    curl.close();
+    const posted = await lib.curly.post(`${base}/echo`, {
+      postFields: JSON.stringify({ packaged: true }),
+      httpHeader: ['Content-Type: application/json'],
+    });
+    assert.equal(posted.statusCode, 200);
+    assert.equal(posted.data.method, 'POST');
+    assert.equal(posted.data.body, '{"packaged":true}');
+    assert.match(posted.data.contentType, /application\/json/);
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  } finally {
+    server.close();
+  }
+});
+NODE
+}

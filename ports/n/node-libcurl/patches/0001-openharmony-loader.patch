@@ -1,0 +1,84 @@
+diff --git a/dist/Curl.js b/dist/Curl.js
+--- a/dist/Curl.js
++++ b/dist/Curl.js
+@@ -21,7 +21,7 @@
+ const CurlPause_1 = require("./enum/CurlPause");
+ const CurlWriteFunc_1 = require("./enum/CurlWriteFunc");
+ const CurlReadFunc_1 = require("./enum/CurlReadFunc");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ const { Curl: _Curl, CurlVersionInfo } = bindings;
+ // Handle used by curl instances created by the Curl wrapper.
+ const multiHandle = new Multi_1.Multi();
+diff --git a/dist/CurlMime.js b/dist/CurlMime.js
+--- a/dist/CurlMime.js
++++ b/dist/CurlMime.js
+@@ -8,7 +8,7 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ require("./moduleSetup");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ // @ts-expect-error - we are abusing TS merging here to have sane types for the addon classes
+ const CurlMime = bindings.CurlMime;
+ exports.CurlMime = CurlMime;
+diff --git a/dist/CurlMimePart.js b/dist/CurlMimePart.js
+--- a/dist/CurlMimePart.js
++++ b/dist/CurlMimePart.js
+@@ -9,7 +9,7 @@
+  */
+ require("./moduleSetup");
+ const CurlReadFunc_1 = require("./enum/CurlReadFunc");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ // @ts-expect-error - we are abusing TS merging here to have sane types for the addon classes
+ const CurlMimePart = bindings.CurlMimePart;
+ exports.CurlMimePart = CurlMimePart;
+diff --git a/dist/Easy.js b/dist/Easy.js
+--- a/dist/Easy.js
++++ b/dist/Easy.js
+@@ -10,7 +10,7 @@
+ require("./moduleSetup");
+ const CurlMime_1 = require("./CurlMime");
+ const CurlPause_1 = require("./enum/CurlPause");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ // @ts-expect-error - we are abusing TS merging here to have sane types for the addon classes
+ const Easy = bindings.Easy;
+ exports.Easy = Easy;
+diff --git a/dist/Multi.js b/dist/Multi.js
+--- a/dist/Multi.js
++++ b/dist/Multi.js
+@@ -8,7 +8,7 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ require("./moduleSetup");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ // @ts-expect-error - we are abusing TS merging here to have sane types for the addon classes
+ const Multi = bindings.Multi;
+ exports.Multi = Multi;
+diff --git a/dist/Share.js b/dist/Share.js
+--- a/dist/Share.js
++++ b/dist/Share.js
+@@ -8,7 +8,7 @@
+  * LICENSE file in the root directory of this source tree.
+  */
+ require("./moduleSetup");
+-const bindings = require('../lib/binding/node_libcurl.node');
++const bindings = require('../lib/loader');
+ // @ts-expect-error - we are abusing TS merging here to have sane types for the addon classes
+ const Share = bindings.Share;
+ exports.Share = Share;
+diff --git a/dist/moduleSetup.js b/dist/moduleSetup.js
+--- a/dist/moduleSetup.js
++++ b/dist/moduleSetup.js
+@@ -9,7 +9,7 @@
+ globalThis.__libcurlCurlEasyError = CurlEasyError_1.CurlEasyError;
+ globalThis.__libcurlCurlMultiError = CurlMultiError_1.CurlMultiError;
+ globalThis.__libcurlCurlSharedError = CurlSharedError_1.CurlSharedError;
+-require('../lib/binding/node_libcurl.node');
++require('../lib/loader');
+ delete globalThis.__libcurlTls;
+ delete globalThis.__libcurlCurlEasyError;
+ delete globalThis.__libcurlCurlMultiError;
