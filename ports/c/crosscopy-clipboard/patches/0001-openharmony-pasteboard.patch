@@ -1,0 +1,22 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 667152c..6f446ff 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,12 @@
+ #![deny(clippy::all)]
++
++#[cfg(target_env = "ohos")]
++mod ohos;
++#[cfg(target_env = "ohos")]
++pub use ohos::*;
++
++#[cfg(not(target_env = "ohos"))]
++mod upstream {
+ use base64::{engine::general_purpose, Engine as _};
+ use clipboard_rs::{
+   common::RustImage, Clipboard, ClipboardContext, ClipboardHandler, ClipboardWatcher,
+@@ -221,3 +229,4 @@ pub fn start_watch(
+     shutdown: Arc::new(Mutex::new(Some(shutdown))),
+   })
+ }
++}
