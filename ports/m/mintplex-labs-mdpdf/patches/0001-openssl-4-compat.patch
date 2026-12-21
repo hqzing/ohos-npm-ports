@@ -1,0 +1,291 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -346,7 +346,7 @@
+  "heck",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -402,7 +402,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -568,7 +568,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -651,7 +651,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1269,7 +1269,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1644,7 +1644,7 @@
+  "napi-derive-backend",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1657,7 +1657,7 @@
+  "proc-macro2",
+  "quote",
+  "semver",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1755,28 +1755,27 @@
+
+ [[package]]
+ name = "openssl"
+-version = "0.10.73"
++version = "0.10.83"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8505734d46c8ab1e19a1dce3aef597ad87dcb4c37e7188231769bd6bd51cebf8"
++checksum = "5afbb421262f92493420c49d81f59a59357241666f42859ed77403785685df51"
+ dependencies = [
+  "bitflags 2.9.1",
+  "cfg-if",
+  "foreign-types",
+  "libc",
+- "once_cell",
+  "openssl-macros",
+  "openssl-sys",
+ ]
+
+ [[package]]
+ name = "openssl-macros"
+-version = "0.1.1"
++version = "0.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
++checksum = "69b95b14a57dba1226deefbd9a1199f14bd1e8fbe47f87166ce2af627c8f7842"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 3.0.10",
+ ]
+
+ [[package]]
+@@ -1787,9 +1786,9 @@
+
+ [[package]]
+ name = "openssl-sys"
+-version = "0.9.109"
++version = "0.9.119"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "90096e2e47630d78b7d1c20952dc621f957103f8bc2c8359ec81290d75238571"
++checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
+ dependencies = [
+  "cc",
+  "libc",
+@@ -1818,7 +1817,7 @@
+  "by_address",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1899,7 +1898,7 @@
+  "pest_meta",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -1942,7 +1941,7 @@
+  "phf_shared",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2437,7 +2436,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2624,7 +2623,7 @@
+  "proc-macro2",
+  "quote",
+  "rustversion",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2678,6 +2677,17 @@
+ ]
+
+ [[package]]
++name = "syn"
++version = "3.0.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "unicode-ident",
++]
++
++[[package]]
+ name = "sync_wrapper"
+ version = "0.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -2691,7 +2701,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2782,7 +2792,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2793,7 +2803,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -2926,7 +2936,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -3219,7 +3229,7 @@
+  "heck",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -3568,7 +3578,7 @@
+  "log",
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+  "wasm-bindgen-shared",
+ ]
+
+@@ -3603,7 +3613,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+  "wasm-bindgen-backend",
+  "wasm-bindgen-shared",
+ ]
+@@ -4007,7 +4017,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+  "synstructure",
+ ]
+
+@@ -4019,7 +4029,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+  "synstructure",
+ ]
+
+@@ -4040,7 +4050,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -4060,7 +4070,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+  "synstructure",
+ ]
+
+@@ -4118,7 +4128,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
+@@ -4129,7 +4139,7 @@
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn",
++ "syn 2.0.104",
+ ]
+
+ [[package]]
