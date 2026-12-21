@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+pkgname="ledgerhq-zcash-utils"
+upstream="@ledgerhq/zcash-utils"
+version="2.14.0"
+revision=1
+source="https://registry.npmjs.org/@ledgerhq/zcash-utils/-/zcash-utils-${version}.tgz"
+sha256="2378b4292e8e885ad5bdca4c3e50012a019bde9e43d372c4cdb17288b46b3cc8"
+resource "upstream_source" \
+  "https://codeload.github.com/LedgerHQ/ledger-zcash-utils/tar.gz/refs/tags/v${version}" \
+  "417f799c8042cb6931cacfe8e11f4d20bfbc267177c673a7c733bcc1e87dbc38"
+dist_tag="latest"
+
+slot_name="ledgerhq-zcash-utils-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+native_binary="index.openharmony-arm64.node"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+source_dir="${build_dir}/source"
+slot_package_dir="${build_dir}/${slot_name}-${version}"
+cargo_target_dir="${build_dir}/cargo-target"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream only knows desktop platforms and loads prebuilt @ledgerhq platform
+  # packages. Teach the loader to select the OpenHarmony slot package and pin
+  # all optional platform dependencies to the upstream version.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -q "$native_binary" index.js
+  grep -q "require('${slot_package}')" index.js
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e "$native_binary"
+  test ! -L index.js
+  node --check index.js
+  grep -q "case 'openharmony':" index.js
+  grep -q "require('${slot_package}')" index.js
+
+  node - "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const slotPackage = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+for (const file of ['index.js', 'index.d.ts', 'CHANGELOG.md']) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotPackage], version, 'OpenHarmony slot dependency must track the upstream version');
+const platforms = Object.keys(optional).filter((name) => name !== slotPackage);
+assert.ok(platforms.length >= 6, 'upstream platform optionalDependencies must be preserved');
+for (const name of platforms) {
+  assert.ok(name.startsWith('@ledgerhq/zcash-utils-'), `unexpected optionalDependency ${name}`);
+  assert.equal(optional[name], version, `${name} must track the upstream version`);
+}
+assert.equal(pkg.scripts?.install, undefined, 'install scripts must not be added');
+assert.equal(pkg.napi?.name, 'index');
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+
+  # Upstream builds this addon with napi-rs on desktop targets. Build the same
+  # cdylib directly with cargo for the OpenHarmony aarch64 host, then run the
+  # upstream offline Rust test suite against the source.
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -p zcash-ffi-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libzcash_ffi_node.so"
+  cargo test --locked --release -p zcash-crypto -p zcash-ffi-node -j "${CARGO_BUILD_JOBS:-2}"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$cargo_target_dir/release/libzcash_ffi_node.so" "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$source_dir/LICENSE.md" "$slot_package_dir/LICENSE.md"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "LICENSE.md"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}
+EOF
+
+  test -s "$slot_package_dir/$native_binary"
+  test ! -L "$slot_package_dir/$native_binary"
+
+  node - "$slot_package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [slotDir, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(slotDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, binaryName);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes(binaryName));
+assert.ok(pkg.files.includes('LICENSE.md'));
+
+const binary = path.join(slotDir, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const addon = require(binary);
+for (const name of [
+  'TransactionStream',
+  'startSync',
+  'getChainTip',
+  'findBlockHeight',
+  'buildTransaction',
+  'buildIronwoodTransaction',
+  'finalizeTransaction',
+  'broadcastTransaction',
+  'transactionDetails',
+  'parsePczt',
+  'orchardAddressFromUfvk',
+  'testDeriveKeys',
+  'testSignPczt',
+]) {
+  assert.ok(name in addon, `missing native export ${name}`);
+}
+assert.equal(
+  addon.orchardAddressFromUfvk('uview1zkk7f8hp2m5v09kq7h29vkgngwhhvgy2ey32cy5j0kp69g7ju2vqjvnue03u99z382rtkgvj3f8vtqdtxfxvgjytezgt39dqc0lyt2sj084jdq4md69snc3wxdcl8uah8sxw3rrt9pnxnfl3r4xnczapts7gr4l0cuell7dcjv36gkdcsl4axps827xt6fgmfl78zlhddec72tn2p0eqnpkuy7a08puhj97v0ahxuqlyzmyqtldqnc0p3696d9ww8x6mpd56mz6w32twryevru2rx34lf8dtqsp50gar'),
+  'u1u2h4ce7e2cn3z4nzur95muq2dl4da9x8h8kdp2l80gm9nl9raj8zzpx79ycjnfvar4v5exea5pqr5y9qsnlp0cdunwf9yjjx5c4q7ar9',
+);
+NODE
+}

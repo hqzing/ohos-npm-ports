@@ -1,0 +1,26 @@
+--- a/index.js
++++ b/index.js
+@@ -148,6 +148,23 @@
+         throw new Error(`Unsupported architecture on macOS: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    if (arch !== 'arm64') {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    localFileExisted = existsSync(
++      join(__dirname, 'index.openharmony-arm64.node')
++    )
++    try {
++      if (localFileExisted) {
++        nativeBinding = require('./index.openharmony-arm64.node')
++      } else {
++        nativeBinding = require('@ohos-npm-ports/ledgerhq-zcash-utils-openharmony-arm64')
++      }
++    } catch (e) {
++      loadError = e
++    }
++    break
+   case 'freebsd':
+     if (arch !== 'x64') {
+       throw new Error(`Unsupported architecture on FreeBSD: ${arch}`)
