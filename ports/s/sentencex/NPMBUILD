@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+pkgname="sentencex"
+upstream="sentencex"
+version="1.0.41"
+revision=1
+source="https://registry.npmjs.org/sentencex/-/sentencex-${version}.tgz"
+sha256="a3b7391d418edc6101ac9260df27f6e1d3fa69752a50ca5c8dee104a06b25bc4"
+resource "upstream_source" \
+  "https://codeload.github.com/wikimedia/sentencex/tar.gz/refs/tags/v${version}" \
+  "1ab51c0447b73fb8dc8fd50353cdc71e62ea8c8d1ed50c2e1f41d7a4390d80a1"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+root_dir="$NPMBUILD_WORK_DIR"
+package_dir="$root_dir/${pkgname}-${version}"
+source_dir="$root_dir/source"
+slot_package_dir="$root_dir/${slot_name}-${version}"
+target_dir="$root_dir/target"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream resolves a runtime platform package and ships prebuilds only for
+  # desktop platforms. Route OpenHarmony arm64 to the slot package built below
+  # while keeping the upstream desktop package names unchanged.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+
+  grep -q 'platform === "openharmony" && arch === "arm64"' index.cjs
+  grep -q 'platform === "openharmony" && arch === "arm64"' index.mjs
+  grep -qF "$slot_package" index.cjs
+  grep -qF "$slot_package" index.mjs
+  grep -qF 'sentencex-${platform}-${arch}' index.cjs
+  grep -qF 'sentencex-${platform}-${arch}' index.mjs
+  node --check index.cjs
+  node --check index.mjs
+
+  node - "$package_dir/index.cjs" "$slot_package" <<'NODE'
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { runInNewContext } = require("node:vm");
+const [loaderPath, slotPackage] = process.argv.slice(2);
+const source = readFileSync(loaderPath, "utf8");
+
+function selected(platform, arch) {
+  let packageName;
+  const module = { exports: {} };
+  runInNewContext(source, {
+    process: { platform, arch },
+    module,
+    exports: module.exports,
+    require(name) {
+      packageName = name;
+      return { segment() {}, get_sentence_boundaries() {} };
+    },
+  });
+  return packageName;
+}
+
+assert.equal(selected("openharmony", "arm64"), slotPackage);
+assert.equal(selected("linux", "x64"), "sentencex-linux-x64");
+assert.equal(selected("linux", "arm64"), "sentencex-linux-arm64");
+assert.equal(selected("darwin", "x64"), "sentencex-darwin-x64");
+assert.equal(selected("darwin", "arm64"), "sentencex-darwin-arm64");
+assert.equal(selected("win32", "x64"), "sentencex-win32-x64");
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  # Upstream scripts invoke cargo and publish staging paths that are not part
+  # of the installed JavaScript package.
+  manifest_clear_scripts package.json
+
+  grep -q 'platform === "openharmony" && arch === "arm64"' index.cjs
+  grep -q 'platform === "openharmony" && arch === "arm64"' index.mjs
+  node --check index.cjs
+  node --check index.mjs
+
+  if find . -name '*.node' -print | grep -q .; then
+    echo "main package must not bundle native addons" >&2
+    exit 1
+  fi
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, "index.cjs");
+assert.equal(pkg.types, "./index.d.ts");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.exports["."].require.default, "./index.cjs");
+assert.equal(pkg.exports["."].import.default, "./index.mjs");
+assert.ok(Array.isArray(pkg.files));
+for (const pattern of ["*.cjs", "*.mjs", "*.js", "*.d.ts", "*.md", "LICENSE", "*.node"]) {
+  assert.ok(pkg.files.includes(pattern), `missing published file pattern: ${pattern}`);
+}
+const upstreamPlatforms = [
+  "sentencex-linux-x64",
+  "sentencex-linux-arm64",
+  "sentencex-darwin-x64",
+  "sentencex-darwin-arm64",
+  "sentencex-win32-x64",
+];
+for (const name of upstreamPlatforms) {
+  assert.equal(pkg.optionalDependencies[name], version, `${name} must track upstream version ${version}`);
+}
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+assert.deepEqual(
+  Object.keys(pkg.optionalDependencies).sort(),
+  [...upstreamPlatforms, slotPackage].sort(),
+);
+assert.equal("scripts" in pkg, false, "development scripts must be removed");
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  # The container rustc host target is already aarch64-unknown-linux-ohos, so
+  # cargo builds the Neon N-API module natively for OpenHarmony. The npm tarball
+  # carries only the JavaScript facade, not the Rust or Neon sources.
+  cargo build --locked --release --manifest-path bindings/nodejs/Cargo.toml -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$source_dir/bindings/nodejs/index.node"
+
+  node - "$source_dir/bindings/nodejs/index.node" <<'NODE'
+const assert = require("node:assert/strict");
+const binding = require(process.argv[2]);
+assert.equal(typeof binding.segment, "function");
+assert.equal(typeof binding.get_sentence_boundaries, "function");
+assert.deepEqual(
+  binding.segment("en", "Hello world. This is a test."),
+  ["Hello world. ", "This is a test."],
+);
+const boundaries = binding.get_sentence_boundaries("en", "First paragraph.\n\nSecond paragraph.");
+assert.equal(boundaries.length, 3);
+assert.equal(boundaries[1].is_paragraph_break, true);
+assert.equal(boundaries[1].text, "\n\n");
+NODE
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$source_dir/bindings/nodejs/index.node" "$slot_package_dir/index.node"
+  chmod 0644 "$slot_package_dir/index.node"
+  llvm-strip --strip-all "$slot_package_dir/index.node"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "index.node",
+  "files": [
+    "index.node",
+    "LICENSE"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}
+JSON
+
+  test -s "$slot_package_dir/index.node"
+  test ! -L "$slot_package_dir/index.node"
+  test -s "$slot_package_dir/LICENSE"
+  test -s "$slot_package_dir/package.json"
+
+  node - "$slot_package_dir/package.json" "$slot_package_dir/index.node" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [manifestPath, bindingPath, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, "index.node");
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.ok(pkg.files.includes("index.node"));
+assert.ok(pkg.files.includes("LICENSE"));
+
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony addon must be a regular file");
+assert.ok(stat.size > 0, "OpenHarmony addon must not be empty");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony addon must not be executable");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, "r");
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "addon must be ELF");
+assert.equal(header[4], 2, "addon must be 64-bit ELF");
+assert.equal(header[5], 1, "addon must be little-endian ELF");
+assert.equal(header.readUInt16LE(18), 183, "addon must target AArch64");
+
+const binding = require(bindingPath);
+assert.equal(typeof binding.segment, "function");
+assert.equal(typeof binding.get_sentence_boundaries, "function");
+assert.deepEqual(
+  binding.segment("en", "Hello world. This is a test. How are you?"),
+  ["Hello world. ", "This is a test. ", "How are you?"],
+);
+assert.deepEqual(
+  binding.segment("hi", "नमस्ते दुनिया। यह परीक्षण है।"),
+  ["नमस्ते दुनिया। ", "यह परीक्षण है।"],
+);
+const boundaries = binding.get_sentence_boundaries("en", "First paragraph.\n\nSecond paragraph.");
+assert.equal(boundaries.length, 3);
+assert.deepEqual(boundaries[1], {
+  start_index: 16,
+  end_index: 18,
+  text: "\n\n",
+  boundary_symbol: null,
+  is_paragraph_break: true,
+});
+NODE
+}

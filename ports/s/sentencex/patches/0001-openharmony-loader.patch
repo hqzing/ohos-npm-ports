@@ -1,0 +1,23 @@
+--- a/index.cjs
++++ b/index.cjs
+@@ -1,4 +1,7 @@
+ const { platform, arch } = process;
+-const packageName = `sentencex-${platform}-${arch}`;
++const packageName =
++  platform === "openharmony" && arch === "arm64"
++    ? "@ohos-npm-ports/sentencex-openharmony-arm64"
++    : `sentencex-${platform}-${arch}`;
+
+ try {
+--- a/index.mjs
++++ b/index.mjs
+@@ -3,5 +3,8 @@
+
+ const { platform, arch } = process;
+-const packageName = `sentencex-${platform}-${arch}`;
++const packageName =
++  platform === "openharmony" && arch === "arm64"
++    ? "@ohos-npm-ports/sentencex-openharmony-arm64"
++    : `sentencex-${platform}-${arch}`;
+
+ const require = createRequire(import.meta.url);
