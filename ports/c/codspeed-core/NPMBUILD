@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+pkgname="codspeed-core"
+upstream="@codspeed/core"
+version="6.1.1"
+revision=1
+source="https://registry.npmjs.org/@codspeed/core/-/core-${version}.tgz"
+sha256="359f54fa2631beea1bcceaf7b3c01ba5a8b0d891464777c8377052a6664db0c4"
+# Matches packages/core's instrument-hooks git submodule commit at v6.1.1.
+# Update the pinned commit manually when upstream moves the submodule.
+resource "source_archive" \
+  "https://codeload.github.com/CodSpeedHQ/codspeed-node/tar.gz/refs/tags/v${version}" \
+  "b3fa6eaa64bb4c26bd1afc9256d36da867d05f64e267f464c056861c0f0a8321"
+resource "instrument_hooks" \
+  "https://codeload.github.com/CodSpeedHQ/instrument-hooks/tar.gz/b9ddb5bc654b2e6fa13eb18efcd3a45e7ecda0bb" \
+  "067121dedae659099d282d40f32ad851f48c88e8bf207058e87b1a9ad89ef2fb"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers need C++20 <source_location>, which the image's default
+  # clang 15 libc++ lacks. Use llvm@22 to match the libc++ ABI of Node itself.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "source_archive" "$NPMBUILD_WORK_DIR/source-${version}"
+  extract_resource "instrument_hooks" "$NPMBUILD_WORK_DIR/instrument-hooks"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/source-${version}"
+  local core_dir="$source_dir/packages/core"
+  local hooks_dir="$core_dir/src/native_core/instruments/hooks"
+  local prebuild brew_prefix llvm_bin resolved_path
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  # The npm tarball ships desktop prebuilds but no native sources. Build the
+  # N-API addon from the tagged monorepo and its pinned instrument-hooks
+  # submodule. The patch fixes DT_STRTAB relocation in the musl ELF loader
+  # metadata scan, which is unrelocated on OpenHarmony.
+  test -f "$core_dir/binding.gyp"
+  mkdir -p "$hooks_dir"
+  cp -R "$NPMBUILD_WORK_DIR/instrument-hooks/." "$hooks_dir/"
+  patch -p1 -d "$hooks_dir" <"$NPMBUILD_DIR/patches/0001-openharmony-unrelocated-strtab.patch"
+  grep -q 'a1.base_addr + (uintptr_t)t19' "$hooks_dir/dist/core.c"
+
+  cd "$core_dir"
+  npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
+    node-addon-api@^5.1.0 node-gyp@^12.2.0
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --release --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/native_core.node
+
+  # node-gyp-build resolves prebuilds/<process.platform>-<arch>/<name> on
+  # OpenHarmony, so ship the N-API addon in the openharmony-arm64 slot while
+  # keeping the verified upstream desktop prebuilds untouched.
+  prebuild="$package_dir/prebuilds/openharmony-arm64/node.napi.node"
+  mkdir -p "$(dirname "$prebuild")"
+  cp build/Release/native_core.node "$prebuild"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  cd "$package_dir"
+  test ! -e build
+  # Install the runtime loader and dependencies so loader and binding checks
+  # exercise the published package layout rather than the source tree.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+
+  node --check dist/index.cjs.js
+  node --check dist/index.es5.js
+  grep -q 'require("node-gyp-build")' dist/index.cjs.js
+  grep -q 'require("node-gyp-build")' dist/index.es5.js
+
+  resolved_path="$(node -p "require('./node_modules/node-gyp-build').resolve('.')")"
+  case "$resolved_path" in
+  "$package_dir/prebuilds/openharmony-arm64/node.napi.node") ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const header = Buffer.alloc(20);
+const fd = fs.openSync("prebuilds/openharmony-arm64/node.napi.node", "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[5], 1, "OpenHarmony addon must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "OpenHarmony addon must target AArch64");
+const core = require("./");
+assert.equal(core.isBound, true, "the OpenHarmony addon must load through node-gyp-build");
+assert.equal(typeof core.InstrumentHooks.isInstrumented, "function");
+assert.equal(typeof core.setupCore, "function");
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+
+  cd "$package_dir"
+  test -s prebuilds/openharmony-arm64/node.napi.node
+  test ! -e build
+  # Upstream desktop prebuilds must remain available for non-OHOS consumers.
+  for platform in darwin-arm64 linux-arm64 linux-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/node.napi.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/index.cjs.js
+  node --check dist/index.es5.js
+  grep -q 'require("node-gyp-build")' dist/index.cjs.js
+  grep -q 'require("node-gyp-build")' dist/index.es5.js
+  test ! -e binding.gyp
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const pkg = require("./package.json");
+assert.equal(pkg.main, "dist/index.cjs.js");
+assert.equal(pkg.module, "dist/index.es5.js");
+assert.equal(pkg.types, "dist/index.d.ts");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes("dist") && pkg.files.includes("prebuilds"),
+  "dist and prebuilds must be published");
+assert.ok(pkg.dependencies?.["node-gyp-build"], "node-gyp-build dependency missing");
+assert.ok(!pkg.scripts?.install && !pkg.scripts?.postinstall, "install scripts must remain absent");
+const expected = path.join(process.cwd(), "prebuilds", "openharmony-arm64", "node.napi.node");
+const resolved = require("./node_modules/node-gyp-build").resolve(".");
+assert.equal(path.resolve(resolved), expected);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const core = require("./");
+assert.equal(core.isBound, true, "the published OpenHarmony binding must load through node-gyp-build");
+assert.equal(typeof core.InstrumentHooks.isInstrumented, "function");
+assert.equal(typeof core.setupCore, "function");
+NODE
+
+  rm -rf node_modules package-lock.json
+}

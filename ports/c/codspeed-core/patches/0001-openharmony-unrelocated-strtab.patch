@@ -1,0 +1,12 @@
+--- a/dist/core.c
++++ b/dist/core.c
+@@ -53109,4 +53109,9 @@
+  zig_block_1:;
+  t19 = environment_linked_libraries_elf_view_strtab__6981(t9);
++ // OpenHarmony musl does not relocate DT_STRTAB in memory; add the load bias
++ // when the dynamic entry still holds a link-time virtual address.
++ if (t19 != NULL && (uintptr_t)t19 < a1.base_addr) {
++  t19 = (uint8_t const *)(a1.base_addr + (uintptr_t)t19);
++ }
+  t7 = t19 != NULL;
+  if (t7) {
