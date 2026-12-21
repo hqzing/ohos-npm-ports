@@ -1,0 +1,11 @@
+--- a/main.js
++++ b/main.js
+@@ -2,7 +2,7 @@
+ // Copyright (c) 2019 Joseph Huckaby
+ // Based on DeepHash, (c) 2003 Joseph Huckaby
+
+-var MegaHash = require('bindings')('megahash').MegaHash;
++var MegaHash = require('node-gyp-build')(__dirname).MegaHash;
+
+ const MH_TYPE_BUFFER = 0;
+ const MH_TYPE_STRING = 1;

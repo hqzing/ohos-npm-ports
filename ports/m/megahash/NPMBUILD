@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+pkgname="megahash"
+upstream="megahash"
+version="1.0.6"
+revision=1
+source="https://registry.npmjs.org/megahash/-/megahash-1.0.6.tgz"
+sha256="3277f94845021d3bd370be94d333a5b079599f88c60354c8cfa0d76c511de747"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild_path="prebuilds/openharmony-arm64/megahash.node"
+  local node_prefix
+
+  cd "$package_dir"
+
+  # Teach the package to use node-gyp-build as its runtime loader and install
+  # hook: OpenHarmony loads the packaged N-API prebuild, while platforms
+  # without a prebuild keep compiling the addon from source during install.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-node-gyp-build-loader.patch"
+  grep -q "require('node-gyp-build')(__dirname)" main.js
+  node --check main.js
+
+  manifest_remove_dependency dependencies package.json bindings
+  manifest_set_dependency dependencies package.json node-gyp-build '^4.8.4'
+  node - <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...pkg.scripts, install: 'node-gyp-build' };
+writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # Install build dependencies and node-gyp without lifecycle scripts, then
+  # compile the N-API addon with the container's OpenHarmony toolchain.
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node_prefix=$(node -p 'process.config.variables.node_prefix')
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/megahash.node
+
+  # Ship the OpenHarmony binary in node-gyp-build's standard prebuild layout.
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/megahash.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build output so loader checks and upstream tests exercise the
+  # packaged prebuild rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */"$prebuild_path") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  # Run the complete upstream unit suite against the packaged prebuild layout.
+  npm test
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild_path="prebuilds/openharmony-arm64/megahash.node"
+
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e node_modules
+
+  node --check main.js
+  grep -q "require('node-gyp-build')(__dirname)" main.js
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const { closeSync, lstatSync, openSync, readSync } = require('node:fs');
+const pkg = require('./package.json');
+
+assert.equal(pkg.main, 'main.js');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(pkg.dependencies?.['node-gyp-build'], '^4.8.4');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api must remain for desktop source builds');
+assert.equal(pkg.dependencies?.bindings, undefined, 'bindings loader dependency must be removed');
+
+const prebuild = process.argv[2];
+const stat = lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(prebuild, 'r');
+try { readSync(fd, header, 0, header.length, 0); } finally { closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const addon = require(`./${prebuild}`);
+assert.equal(typeof addon.MegaHash, 'function');
+const hash = new addon.MegaHash();
+const key = Buffer.from('openharmony');
+const value = Buffer.from('native');
+assert.equal(hash._set(key, value, 0), 1);
+assert.ok(hash._get(key).equals(value));
+NODE
+}
