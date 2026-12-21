@@ -1,0 +1,22 @@
+--- a/librdkafka.js
++++ b/librdkafka.js
+@@ -7,6 +7,18 @@
+  * of the MIT license.  See the LICENSE.txt file for details.
+  */
+
+-var kafka = require('bindings')('node-librdkafka');
++var fs = require('fs');
++var path = require('path');
++
++// Prefer the prebuild packaged for this platform and architecture.
++var prebuilt = path.join(
++  __dirname,
++  'prebuilds',
++  `${process.platform}-${process.arch}`,
++  'node-librdkafka.node'
++);
++var kafka = fs.existsSync(prebuilt)
++  ? require(prebuilt)
++  : require('bindings')('node-librdkafka');
+
+ module.exports = kafka;
