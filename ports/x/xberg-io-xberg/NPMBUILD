@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+pkgname="xberg-io-xberg"
+upstream="@xberg-io/xberg"
+version="1.5.5"
+revision=1
+source="https://registry.npmjs.org/@xberg-io/xberg/-/xberg-${version}.tgz"
+sha256="3d9a6fe0608f70491eaa145b7132e9e43646d25a4089d0362f2cc71f62d76d9e"
+resource "upstream_source" \
+  "https://codeload.github.com/xberg-io/xberg/tar.gz/refs/tags/v${version}" \
+  "ae4d17a79a6de9c4dbb0a4ecd50ddf10e08d93909e1be6bc7763d224cdee8204"
+dist_tag="latest"
+
+slot_name="xberg-io-xberg-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="xberg-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  node <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const source = fs.readFileSync('index.js', 'utf8');
+const upstreamSpecifier = '@xberg-io/xberg-openharmony-arm64';
+const slotSpecifier = '@ohos-npm-ports/xberg-io-xberg-openharmony-arm64';
+assert.ok(source.includes(upstreamSpecifier), 'missing upstream OpenHarmony arm64 loader reference');
+const updated = source.replaceAll(upstreamSpecifier, slotSpecifier);
+assert.equal(updated.split(slotSpecifier).length - 1, 2, 'expected two OpenHarmony arm64 loader references');
+fs.writeFileSync('index.js', updated);
+JS
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+  grep -q "$slot_package" index.js
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+}
+
+package() {
+  cd "$package_dir"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -q "\"$slot_package\": \"${version}\"" package.json
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+  node - "$version" "$slot_package" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.exports['.'].require, './index.js');
+assert.equal(pkg.exports['.'].import, './index.mjs');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('binding.cjs'));
+assert.ok(pkg.files.includes('index.mjs'));
+assert.ok(pkg.files.includes('index.d.ts'));
+assert.ok(pkg.files.includes('*.node'));
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith('@xberg-io/xberg-')) assert.equal(range, version, name);
+}
+assert.equal(fs.existsSync(nativeBinary), false, 'OpenHarmony binding belongs in the platform slot package');
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.ok(loader.includes("} else if (process.platform === 'openharmony') {"));
+assert.ok(loader.includes(`require('${slotPackage}')`));
+assert.ok(loader.includes(`require('${slotPackage}/package.json')`));
+assert.ok(loader.includes(`./${nativeBinary}`));
+console.log('main package manifest and OpenHarmony loader wiring OK');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  if ! command -v cmake >/dev/null || ! command -v ninja >/dev/null; then
+    brew install -y cmake ninja
+  fi
+  extract_resource "upstream_source" "$source_dir"
+  test -f "$source_dir/crates/xberg-node/Cargo.toml"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  cd "$source_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-build.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-libwpd-zlib.patch"
+  patch -p1 <"$port_dir/patches/0003-openharmony-tesseract-cxx.patch"
+  grep -q 'target_env = "ohos"' crates/xberg-node/Cargo.toml
+  grep -q '"ort-dynamic"' crates/xberg-node/Cargo.toml
+  grep -q 'rustc-link-lib=z' crates/xberg-libwpd/build.rs
+  grep -q 'target.contains("ohos")' crates/xberg-tesseract/build.rs
+  touch -r "$source_dir/Cargo.lock" \
+    crates/xberg-node/Cargo.toml \
+    crates/xberg-libwpd/build.rs \
+    crates/xberg-tesseract/build.rs
+  # OHOS provides libc++; clipper-sys still requests libstdc++ for target_os=linux.
+  local link_compat_dir cxx_runtime
+  link_compat_dir="$build_dir/cxx-link-compat"
+  rm -rf "$link_compat_dir"
+  mkdir -p "$link_compat_dir"
+  cxx_runtime="$(clang++ -print-file-name=libc++.so)"
+  test -s "$cxx_runtime"
+  cp "$cxx_runtime" "$link_compat_dir/libstdc++.so"
+  export LIBRARY_PATH="$link_compat_dir${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+  export CARGO_PROFILE_RELEASE_LTO=thin
+  cargo build --locked --release -p xberg-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libxberg_node.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$build_dir/target/release/libxberg_node.so" "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  cp "$source_dir/crates/xberg-node/LICENSE" "$slot_dir/LICENSE"
+  cat >"$slot_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE"],
+  "engines": { "node": ">=22" }
+}
+EOF
+  node - "$slot_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binary);
+assert.ok(pkg.files.includes(binary));
+assert.ok(pkg.files.includes('LICENSE'));
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink());
+assert.ok(stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const native = require(binaryPath);
+assert.equal(typeof native.extract, 'function');
+assert.equal(typeof native.extractBatch, 'function');
+assert.equal(typeof native.listSupportedFormats, 'function');
+assert.equal(typeof native.extractionConfigDefault, 'function');
+console.log('OpenHarmony native binding loads OK');
+JS
+}
