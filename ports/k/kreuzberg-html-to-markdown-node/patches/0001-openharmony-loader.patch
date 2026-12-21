@@ -1,0 +1,24 @@
+--- a/index.js
++++ b/index.js
+@@ -48,6 +48,10 @@
+   // Optional-dep packages are named after `napi.packageName` (npm subpackage names),
+   // which inherits any scope prefix from the parent package.
+   const targets = [
++    // OpenHarmony runs Node with process.platform === "openharmony"; the
++    // OpenHarmony binding is bundled in the main package because there is no
++    // upstream OpenHarmony optional dependency.
++    ["openharmony", "arm64", null, "./html-to-markdown-node.openharmony-arm64.node", null],
+     ["linux", "x64", "gnu", "./html-to-markdown-node.linux-x64-gnu.node", "@kreuzberg/html-to-markdown-node-linux-x64-gnu"],
+     ["linux", "arm64", "gnu", "./html-to-markdown-node.linux-arm64-gnu.node", "@kreuzberg/html-to-markdown-node-linux-arm64-gnu"],
+     ["linux", "x64", "musl", "./html-to-markdown-node.linux-x64-musl.node", "@kreuzberg/html-to-markdown-node-linux-x64-musl"],
+@@ -79,6 +83,9 @@
+       loadErrors.push(e.message);
+     }
+-
++    if (!optionalDep) {
++      continue;
++    }
++
+     try {
+       const optBinding = requireOptionalDependency(optionalDep);
+       if (optBinding) {

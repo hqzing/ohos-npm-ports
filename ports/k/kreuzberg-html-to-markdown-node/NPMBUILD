@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+pkgname="kreuzberg-html-to-markdown-node"
+upstream="@kreuzberg/html-to-markdown-node"
+version="3.7.2"
+revision=1
+source="https://registry.npmjs.org/@kreuzberg/html-to-markdown-node/-/html-to-markdown-node-${version}.tgz"
+sha256="48376e7db7d9493b35cd2aea32986e829371c5ae849cb90a1216e849437e947e"
+resource "source_tag" \
+  "https://codeload.github.com/kreuzberg-dev/html-to-markdown/tar.gz/refs/tags/v${version}" \
+  "87c5fb732b5cbc0af73d6707b430fca27cf372b4b1a69c4f744f92a8c6d18d9d"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p html-to-markdown-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$build_dir/target/release/libhtml_to_markdown_node.so"
+}
+
+package() {
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+
+  cp "$build_dir/target/release/libhtml_to_markdown_node.so" html-to-markdown-node.openharmony-arm64.node
+  llvm-strip --strip-all html-to-markdown-node.openharmony-arm64.node
+
+  manifest_add_files package.json 'html-to-markdown-node.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  # Upstream 3.7.2 declares linux-arm64-musl and linux-x64-musl optional
+  # dependencies that were never published at this version; leaving them in
+  # package.json makes `npm ci` reject the lock file on OpenHarmony.
+  manifest_remove_dependency optionalDependencies package.json \
+    '@kreuzberg/html-to-markdown-node-linux-arm64-musl' \
+    '@kreuzberg/html-to-markdown-node-linux-x64-musl'
+
+  node --check index.js
+  grep -q 'openharmony' index.js
+  grep -q './html-to-markdown-node.openharmony-arm64.node' index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.files.includes('html-to-markdown-node.openharmony-arm64.node'));
+assert.ok(fs.statSync('html-to-markdown-node.openharmony-arm64.node').size > 0);
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+assert.ok(!Object.hasOwn(pkg.optionalDependencies ?? {}, '@kreuzberg/html-to-markdown-node-linux-arm64-musl'));
+assert.ok(!Object.hasOwn(pkg.optionalDependencies ?? {}, '@kreuzberg/html-to-markdown-node-linux-x64-musl'));
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@kreuzberg/html-to-markdown-node-')) assert.equal(range, version, name);
+}
+JS
+}
