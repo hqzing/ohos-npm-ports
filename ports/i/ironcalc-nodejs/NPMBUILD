@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+pkgname="ironcalc-nodejs"
+upstream="@ironcalc/nodejs"
+version="0.9.1"
+revision=1
+source="https://registry.npmjs.org/@ironcalc/nodejs/-/nodejs-0.9.1.tgz"
+sha256="9ac3263c72ea8db5ead62a2a0ecd78d0fb18d9587924fa8df1403040f8e01487"
+resource "source_archive" \
+  "https://codeload.github.com/ironcalc/IronCalc/tar.gz/refs/tags/v${version}" \
+  "9bba6a7361e576a034812cfd7c536aa17749656fcc2bab213a9ebcac860719ec"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/source"
+native_binary="nodejs.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball carries only the generated loader and type definitions.
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Build the pinned napi-rs binding from its upstream source tag with the
+  # OpenHarmony Rust host and ship the resulting AArch64 cdylib in the main
+  # package at the path the generated loader probes on OpenHarmony.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$work_dir/target"
+  cargo build --locked --release -p ironcalc_nodejs -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libironcalc_nodejs.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libironcalc_nodejs.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  # Upstream 0.9.1 declares three musl optional packages that were never
+  # published at this version; keeping them makes npm ci reject the lock file.
+  manifest_remove_dependency optionalDependencies package.json \
+    "@ironcalc/nodejs-linux-arm64-musl" \
+    "@ironcalc/nodejs-linux-x64-musl" \
+    "@ironcalc/nodejs-linux-arm-musleabihf"
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 11, 'published optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+for (const name of [
+  '@ironcalc/nodejs-linux-arm64-musl',
+  '@ironcalc/nodejs-linux-x64-musl',
+  '@ironcalc/nodejs-linux-arm-musleabihf',
+]) {
+  assert.equal(Object.hasOwn(optional, name), false, `unpublished optional dependency ${name} must be removed`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binaryPath).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(root);
+assert.equal(typeof addon.Model, 'function');
+assert.equal(typeof addon.UserModel, 'function');
+assert.equal(typeof addon.columnNameFromNumber, 'function');
+const model = new addon.UserModel('Workbook1', 'en', 'UTC', 'en');
+model.setUserInput(0, 1, 1, '=1+1');
+assert.equal(model.getFormattedCellValue(0, 1, 1), '2');
+const raw = new addon.Model('Workbook1', 'en', 'UTC', 'en');
+raw.setUserInput(0, 1, 1, '=2*3');
+raw.evaluate();
+assert.equal(raw.getFormattedCellValue(0, 1, 1), '6');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test -s index.js
+  test -s index.d.ts
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+  grep -qF "\"$native_binary\"" package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@ironcalc/nodejs');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('index.js'), 'published files must include the loader');
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 11, 'published optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+for (const name of [
+  '@ironcalc/nodejs-linux-arm64-musl',
+  '@ironcalc/nodejs-linux-x64-musl',
+  '@ironcalc/nodejs-linux-arm-musleabihf',
+]) {
+  assert.equal(Object.hasOwn(optional, name), false, `unpublished optional dependency ${name} must be removed`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binaryPath).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(root);
+assert.equal(typeof addon.Model, 'function');
+assert.equal(typeof addon.UserModel, 'function');
+assert.equal(typeof addon.quoteName, 'function');
+const model = new addon.UserModel('Workbook1', 'en', 'UTC', 'en');
+model.setUserInput(0, 1, 1, '=6*7');
+assert.equal(model.getFormattedCellValue(0, 1, 1), '42');
+NODE
+}
