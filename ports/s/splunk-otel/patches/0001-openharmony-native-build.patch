@@ -1,0 +1,22 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -19,7 +19,7 @@
+       "<!(node -e \"require('nan')\")"
+     ],
+     "conditions": [
+-      ["OS == 'linux'", {
++      ["OS == 'linux' or OS == 'openharmony'", {
+         "cflags": [
+           "-std=c++<(cppstd_ver)",
+           "-Wall",
+--- a/src/native_ext/ext.h
++++ b/src/native_ext/ext.h
+@@ -14,7 +14,7 @@
+ #define SPLK_BEGIN_IGNORE_CAST_FUNCTION_TYPE_WARNING                                               \
+   _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wcast-function-type\"")
+ #define SPLK_END_IGNORE_CAST_FUNCTION_TYPE_WARNING _Pragma("GCC diagnostic pop")
+-#elif defined(__apple_build_version__) && __apple_build_version__ >= 17000000
++#elif defined(__clang__) && __clang_major__ >= 17
+ #define SPLK_BEGIN_IGNORE_CAST_FUNCTION_TYPE_WARNING \
+   _Pragma("clang diagnostic push") \
+   _Pragma("clang diagnostic ignored \"-Wcast-function-type-mismatch\"")

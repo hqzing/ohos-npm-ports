@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="splunk-otel"
+upstream="@splunk/otel"
+version="4.14.0"
+revision=1
+source="https://registry.npmjs.org/@splunk/otel/-/otel-${version}.tgz"
+sha256="7b2e18c363779e9920e87a2a014818ae34f21e6b29f8717c754d6c31bab79740"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+port_dir="$NPMBUILD_DIR"
+
+prepare() {
+  # Node 26 headers include C++20 <source_location>, which the default OHOS
+  # clang 15 libc++ lacks. Build with llvm@22, matching the Node runtime ABI.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin prebuild_name resolved_path
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-native-build.patch"
+  grep -q "OS == 'linux' or OS == 'openharmony'" binding.gyp
+  grep -q 'defined(__clang__) && __clang_major__ >= 17' src/native_ext/ext.h
+
+  # Upstream ships desktop prebuilds only. Compile the native extension from
+  # the bundled C++ sources for OpenHarmony arm64.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$NPMBUILD_WORK_DIR/tools"
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
+    --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$(pwd)/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/metrics.node
+
+  prebuild_name="$(node -e '
+    const pkg = require("./package.json");
+    process.stdout.write(`${pkg.name.replace("/", "+")}.abi${process.versions.modules}.node`);
+  ')"
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/metrics.node "prebuilds/openharmony-arm64/${prebuild_name}"
+  "$llvm_bin/llvm-strip" --strip-all "prebuilds/openharmony-arm64/${prebuild_name}"
+  chmod 0644 "prebuilds/openharmony-arm64/${prebuild_name}"
+
+  # Remove the local build tree so loader checks exercise the packaged prebuild.
+  rm -rf build
+
+  resolved_path="$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")"
+  [ "$resolved_path" = "$package_dir/prebuilds/openharmony-arm64/${prebuild_name}" ]
+
+  node - "$package_dir/prebuilds/openharmony-arm64/${prebuild_name}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addonFile = process.argv[2];
+const header = fs.readFileSync(addonFile).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = require(addonFile);
+assert.deepEqual(Object.keys(addon).sort(), ['metrics', 'profiling']);
+for (const name of ['start', 'collect', 'reset']) {
+  assert.equal(typeof addon.metrics[name], 'function');
+}
+for (const name of [
+  'getOrCreateCpuProfiler',
+  'startCpuProfiler',
+  'addTraceIdFilter',
+  'removeTraceIdFilter',
+  'start',
+  'stop',
+  'collect',
+  'enterContext',
+  'exitContext',
+  'startMemoryProfiling',
+  'collectHeapProfile',
+  'stopMemoryProfiling',
+]) {
+  assert.equal(typeof addon.profiling[name], 'function');
+}
+addon.metrics.reset();
+addon.metrics.start();
+setTimeout(() => {
+  const stats = addon.metrics.collect();
+  assert.ok(stats.eventLoopLag.count > 0, 'native event loop counter did not advance');
+  assert.ok(stats.gc.all.collected && stats.gc.all.duration, 'native GC counters missing');
+  addon.metrics.reset();
+  const handle = addon.profiling.start({
+    name: 'build-smoke',
+    samplingIntervalMicroseconds: 1000,
+    recordDebugInfo: false,
+  });
+  assert.ok(handle >= 0);
+  const until = Date.now() + 80;
+  let spin = 0;
+  while (Date.now() < until) spin = (spin + 1) % 1000003;
+  const profile = addon.profiling.stop(handle);
+  assert.ok(profile && profile.stacktraces.length > 0, 'native CPU profile missing');
+  assert.equal(typeof profile.startTimeNanos, 'string');
+  console.log('OpenHarmony native extension smoke OK');
+}, 50);
+NODE
+}
+
+package() {
+  local prebuild_name resolved_path
+  cd "$package_dir"
+
+  prebuild_name="$(node -e '
+    const pkg = require("./package.json");
+    process.stdout.write(`${pkg.name.replace("/", "+")}.abi${process.versions.modules}.node`);
+  ')"
+  test -s "prebuilds/openharmony-arm64/${prebuild_name}"
+  test ! -L "prebuilds/openharmony-arm64/${prebuild_name}"
+  test ! -e build
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Preserve every upstream desktop prebuild for non-OpenHarmony consumers.
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-x64; do
+    test -d "prebuilds/${platform}"
+    [ -n "$(find "prebuilds/${platform}" -maxdepth 1 -type f -name '*.node' -print -quit)" ]
+  done
+  [ -n "$(find prebuilds/linux-arm64 -maxdepth 1 -type f -name '*.musl.node' -print -quit)" ]
+  [ -n "$(find prebuilds/linux-x64 -maxdepth 1 -type f -name '*.musl.node' -print -quit)" ]
+
+  resolved_path="$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")"
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/"${prebuild_name}") ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node --check index.js
+  node --check instrument.js
+  node --check lib/index.js
+  node --check lib/native_ext/index.js
+  node --check lib/metrics/index.js
+  node --check lib/profiling/index.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build-optional');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency missing');
+assert.ok(pkg.dependencies?.nan, 'nan dependency missing');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'));
+assert.ok(pkg.files.includes('lib/**/*.js'));
+const addon = require('./lib/native_ext');
+assert.deepEqual(Object.keys(addon).sort(), ['metrics', 'profiling']);
+console.log('main package manifest and loader wiring OK');
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
