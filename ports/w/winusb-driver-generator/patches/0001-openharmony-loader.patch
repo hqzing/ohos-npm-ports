@@ -1,0 +1,24 @@
+--- a/index.js
++++ b/index.js
+@@ -18,12 +18,15 @@
+  * @module winusb-driver-generator
+  */
+
+-module.exports = require('bindings')({
+-  bindings: 'Generator',
+-  /* eslint-disable camelcase */
+-  module_root: __dirname
+-  /* eslint-enable camelcase */
+-});
++module.exports =
++  process.platform === 'openharmony'
++    ? require('./build/Release/Generator.node')
++    : require('bindings')({
++        bindings: 'Generator',
++        /* eslint-disable camelcase */
++        module_root: __dirname
++        /* eslint-enable camelcase */
++      });
+
+ module.exports.hasDriver = (vendorId, productId) => {
+   for (const device of module.exports.listDriverlessDevices()) {

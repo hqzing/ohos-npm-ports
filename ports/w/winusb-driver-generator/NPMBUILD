@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+pkgname="winusb-driver-generator"
+upstream="winusb-driver-generator"
+version="2.1.10"
+revision=1
+source="https://registry.npmjs.org/winusb-driver-generator/-/winusb-driver-generator-2.1.10.tgz"
+sha256="1c8089cceb4e064f56804493c4d33a85c1f70d91f0b1829b2734eaf285f562e7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+native_binary="build/Release/Generator.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream Windows loader branch and add a package-local
+  # OpenHarmony branch for the source-built N-API addon.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./build/Release/Generator.node" index.js
+  grep -Fq "require('bindings')" index.js
+  node --check index.js
+
+  # Upstream builds libwdi and a Windows-only node-gyp target. Build the
+  # dedicated sysfs/association-backed N-API addon for OpenHarmony instead.
+  rm -rf build
+  mkdir -p "${native_binary%/*}"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$native_binary" "$port_dir/ohos-generator.cc"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  cp "$port_dir/README.md" README.md
+  rm -rf deps src binding.gyp test.js eslint.config.mjs CHANGELOG.md \
+    .github .versionbot .editorconfig .gitmodules
+
+  # Publish only the JavaScript entry point, OpenHarmony addon, and license
+  # files. Remove Windows build tooling and install-time compilation scripts.
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api prebuild-install
+  manifest_remove_dependency devDependencies package.json chai eslint mocha prebuild
+  manifest_set_files package.json index.js "$native_binary" LICENSE README.md
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.gypfile = false;
+if (pkg.dependencies && Object.keys(pkg.dependencies).length === 0) delete pkg.dependencies;
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) delete pkg.devDependencies;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(pkg.dependencies?.['prebuild-install'], undefined);
+assert.equal(pkg.devDependencies, undefined);
+NODE
+
+  test ! -e deps
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e test.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e deps
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e test.js
+  test -s index.js
+  test -s README.md
+  test -s LICENSE
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "./build/Release/Generator.node" index.js
+  grep -Fq "require('bindings')" index.js
+  grep -q 'OpenHarmony' README.md
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeRelative] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(pkg.dependencies?.['prebuild-install'], undefined);
+assert.equal(pkg.devDependencies, undefined);
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+assert.deepEqual(pkg.files, ['index.js', nativeRelative, 'LICENSE', 'README.md']);
+for (const file of ['index.js', nativeRelative, 'LICENSE', 'README.md']) {
+  assert.ok(fs.existsSync(file), `missing packaged file ${file}`);
+}
+assert.equal(pkg.version, version);
+
+const nativePath = path.resolve(nativeRelative);
+const stat = fs.lstatSync(nativePath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativePath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'addon must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+const binary = fs.readFileSync(nativePath);
+for (const symbol of [
+  'OHOS_USB_DEVICES_DIR',
+  'OHOS_USB_DRIVER_DIR',
+  'ohos-usb-driver-association/1',
+  'This function expects 3 arguments',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+
+const api = require(process.cwd());
+assert.equal(typeof api.listDriverlessDevices, 'function');
+assert.equal(typeof api.associate, 'function');
+assert.equal(typeof api.hasDriver, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === nativePath),
+  'loader must select the packaged OpenHarmony addon',
+);
+const sharedObjects = process.report.getReport().sharedObjects
+  .map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  sharedObjects.some((file) => file.endsWith('/build/Release/Generator.node')),
+  `OpenHarmony addon is not loaded in the process: ${sharedObjects.join(', ')}`,
+);
+NODE
+}
