@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+pkgname="mongodb-js-atlas-local"
+upstream="@mongodb-js/atlas-local"
+version="1.3.2"
+revision=1
+source="https://registry.npmjs.org/@mongodb-js/atlas-local/-/atlas-local-${version}.tgz"
+sha256="ece631388defa7d7047e8482bbb7d2627cc46f4e8809a7b93220e74f246e0385"
+resource "upstream_source" \
+  "https://codeload.github.com/mongodb-js/atlas-local-lib-js/tar.gz/refs/tags/v${version}" \
+  "4ca67775afd1a0d770980ed59d3abf14511a82e03bb04afd60e882984f82f5ed"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="atlas-local.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # The npm tarball ships the generated napi-rs loader, declarations, and
+  # documentation. The Rust binding sources are published only in the tag.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libatlas_local.so"
+
+  cd "$package_dir"
+  # The upstream loader already probes this package-local file in its
+  # OpenHarmony arm64 branch before consulting optional platform packages.
+  cp "$target_dir/release/libatlas_local.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # Yarn is build tooling with no OpenHarmony release; drop its manifest pin.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -qF "@mongodb-js/atlas-local-openharmony-arm64" index.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, version);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), `package.json files must include ${binary}`);
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+assert.equal('packageManager' in pkg, false, 'packageManager pin must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const contents = fs.readFileSync(binary);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+const binding = require(path.resolve('.'));
+assert.equal(typeof binding.Client, 'function');
+assert.equal(typeof binding.Client.connect, 'function');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith(binary));
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file) === fs.realpathSync(path.resolve(binary));
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -qF "@mongodb-js/atlas-local-openharmony-arm64" index.js
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.version, version);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('index.d.ts'), 'published files must include index.d.ts');
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+assert.equal('packageManager' in pkg, false, 'packageManager pin must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binding = require(path.resolve('.'));
+assert.equal(typeof binding.Client, 'function');
+assert.equal(typeof binding.Client.connect, 'function');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith(binary));
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file) === fs.realpathSync(path.resolve(binary));
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}
