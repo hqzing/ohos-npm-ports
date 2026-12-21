@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+pkgname="versatiles-versatiles-rs"
+upstream="@versatiles/versatiles-rs"
+version="5.19.0"
+revision=1
+dist_tag="latest"
+
+source="https://codeload.github.com/versatiles-org/versatiles-rs/tar.gz/refs/tags/v${version}"
+sha256="6ab38cff8af2f87e1501c3906411759f094885f29dfe818e4fe8ed224a23ade8"
+resource "npm" \
+  "https://registry.npmjs.org/@versatiles/versatiles-rs/-/versatiles-rs-${version}.tgz" \
+  "f014a63bb227ddda40e98d7e89ab24e5094eb424d6a3d0b68930180c00d0c19a"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+npm_dir="$build_dir/npm-package"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="versatiles.openharmony-arm64.node"
+
+prepare() {
+  local ohos_sdk ohos_cmake_bin
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  ohos_sdk="$(brew --prefix ohos-sdk-native 2>/dev/null || true)"
+  if [ -n "$ohos_sdk" ]; then
+    test -d "$ohos_sdk/build-tools/cmake/bin"
+    export PATH="$ohos_sdk/build-tools/cmake/bin:$PATH"
+    export OHOS_SDK_NATIVE="$ohos_sdk"
+    export LIBCLANG_PATH="$ohos_sdk/llvm/lib"
+  fi
+  if ! command -v cmake >/dev/null 2>&1; then
+    ohos_cmake_bin="$ohos_sdk/build-tools/cmake/bin"
+    if [ -x "$ohos_cmake_bin/cmake" ]; then
+      export PATH="$ohos_cmake_bin:$PATH"
+    else
+      brew install -y cmake
+    fi
+  fi
+  # aws-lc-sys builds its bundled crypto library through CMake; the OpenHarmony
+  # kernel has no CPU jitter entropy source probed by the default build.
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  command -v cmake >/dev/null
+  extract_source "$source_dir"
+  extract_resource "npm" "$npm_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p versatiles_node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libversatiles_node.so"
+  cp "$CARGO_TARGET_DIR/release/libversatiles_node.so" "$build_dir/$native_binary"
+  llvm-strip --strip-all "$build_dir/$native_binary"
+  chmod 0644 "$build_dir/$native_binary"
+  test -s "$build_dir/$native_binary"
+  node - "$build_dir/$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const binary = process.argv[2];
+const header = readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'native binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'native binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'native binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'native binding must target AArch64');
+const api = require(binary);
+assert.equal(typeof api.TileSource, 'function');
+assert.equal(typeof api.TileCoord, 'function');
+assert.equal(typeof api.TileServer, 'function');
+assert.equal(typeof api.convert, 'function');
+const coord = new api.TileCoord(5, 17, 10);
+assert.deepEqual([coord.z, coord.x, coord.y], [5, 17, 10]);
+const parsed = api.parseVpl('from_color color=FF0000 | filter level_max=3');
+const result = JSON.parse(parsed);
+assert.equal(result.ok, true);
+assert.equal(result.pipeline[1].name, 'filter');
+JS
+}
+
+package() {
+  rm -rf "$package_dir"
+  cp -R "$npm_dir" "$package_dir"
+  cd "$package_dir"
+  cp "$build_dir/$native_binary" "$native_binary"
+  chmod 0644 "$native_binary"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node --check index.js
+  node --check index.cjs
+  node --check vpl.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "process.platform === 'openharmony'" index.cjs
+  grep -qF "require('./${native_binary}')" index.js
+  grep -qF "require('./${native_binary}')" index.cjs
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].import, './index.js');
+assert.equal(pkg.exports['.'].require, './index.cjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@versatiles/versatiles-rs-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'native binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'native binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'native binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'native binding must be little-endian');
+assert.equal(header.readUInt16LE(16), 3, 'native binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'native binding must target AArch64');
+const api = require(path.join(root, 'index.cjs'));
+assert.equal(api.__napiBindingTarget, 'native');
+assert.equal(typeof api.TileSource, 'function');
+assert.equal(typeof api.TileCoord, 'function');
+assert.equal(typeof api.TileServer, 'function');
+assert.equal(typeof api.convert, 'function');
+assert.equal(new api.TileCoord(1, 1, 0).z, 1);
+const loaded = Object.keys(require.cache).filter((entry) => entry.endsWith('.node'));
+assert.ok(loaded.some((entry) => path.basename(entry) === binary), `loader did not select ${binary}: ${loaded.join(', ')}`);
+JS
+}
