@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+pkgname="fallow-cli-fallow-node"
+upstream="@fallow-cli/fallow-node"
+version="3.59.1"
+revision=1
+source="https://registry.npmjs.org/@fallow-cli/fallow-node/-/fallow-node-${version}.tgz"
+sha256="d7cf1565d77fff60fec1c44b76aca8bbfccfabaea8e7902211dbeeb8b47503af"
+resource "upstream_source" \
+  "https://codeload.github.com/fallow-rs/fallow/tar.gz/refs/tags/v${version}" \
+  "858a28c4c336ea085891d8f3a5d61cc850f4bd2ff00a865b608a674bb6fbb753"
+dist_tag="latest"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-${version}"
+native_binary="fallow-node.openharmony-arm64.node"
+
+prepare() {
+  # aws-lc-sys, pulled in through fallow-api's remote-extends support, builds
+  # its bundled crypto library with cmake.
+  brew install -y cmake
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p fallow-node -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -f "$build_dir/target/release/libfallow_node.so"
+  cp "$build_dir/target/release/libfallow_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" index.js
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync, statSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = 'fallow-node.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'loader.js');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, pkg.version, `optionalDependencies["${name}"] must match the upstream version`);
+}
+const bindingPath = join(root, binary);
+const stat = statSync(bindingPath);
+assert.ok(stat.isFile() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(bindingPath).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+}
