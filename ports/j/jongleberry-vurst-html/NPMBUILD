@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+pkgname="jongleberry-vurst-html"
+upstream="@jongleberry/vurst-html"
+version="0.5.1"
+revision=1
+source="https://registry.npmjs.org/@jongleberry/vurst-html/-/vurst-html-${version}.tgz"
+sha256="69a993f33871b8a2395d5c97231d68dc569aff48987583ebe4b77e6b73584019"
+resource "upstream_source" \
+  "https://codeload.github.com/jonathanong/vurst/tar.gz/refs/tags/v${version}" \
+  "3187394f9725fbf44f3c5571d6de52902f065de6fcaec3e787559e68928379a4"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="vurst-html.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  # Upstream's generated loader already has a process.platform === 'openharmony'
+  # branch that loads ./vurst-html.openharmony-arm64.node before consulting its
+  # optional desktop platform packages. Build that N-API cdylib from the locked
+  # Rust workspace with the container's native OpenHarmony toolchain instead of
+  # invoking @napi-rs/cli, which is only needed for cross-platform JS/d.ts
+  # generation already shipped in the npm tarball.
+  cargo build --locked --release -p vurst-html-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libvurst_html_node.so
+
+  # Run the upstream JS functional suite against the source-built OpenHarmony
+  # addon. packages/html/index.js is identical to the published npm loader.
+  cp target/release/libvurst_html_node.so "packages/html/${native_binary}"
+  (cd packages/html && node --test __test__/*.test.mjs)
+  rm -f "packages/html/${native_binary}"
+
+  cd "$package_dir"
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./vurst-html.openharmony-arm64.node')" index.js
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly prepare
+
+  # Local registry publishing does not generate npm provenance.
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'provenance')) {
+  delete pkg.publishConfig.provenance;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  cp "$source_dir/target/release/libvurst_html_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./vurst-html.openharmony-arm64.node')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('vurst-html.openharmony-arm64.node'), 'OpenHarmony binding must be published');
+assert.ok(!Object.hasOwn(pkg.publishConfig ?? {}, 'provenance'), 'npm provenance must stay disabled for local publishing');
+const platforms = ['darwin-arm64', 'darwin-x64', 'linux-arm64-gnu', 'linux-x64-gnu'];
+const expected = platforms.map((platform) => `@jongleberry/vurst-html-${platform}`).sort();
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), expected, 'upstream optionalDependencies must remain intact');
+for (const platform of platforms) {
+  assert.equal(optional[`@jongleberry/vurst-html-${platform}`], version, `optionalDependencies drifted for ${platform}`);
+}
+const stat = fs.lstatSync('vurst-html.openharmony-arm64.node');
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('vurst-html.openharmony-arm64.node', 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+
+  # Verify the published entry point resolves the packaged OpenHarmony addon.
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const api = require('./');
+const exports = [
+  'applyDomRemovalsToHtml',
+  'decodeHtml',
+  'extractDomRemovals',
+  'getContentFromHtml',
+  'htmlToEmbeddingText',
+  'sanitizePromptInjection',
+  'sanitizeRssHtml',
+  'sanitizeRssHtmlBatch',
+];
+assert.deepEqual(Object.keys(api).sort(), exports);
+for (const name of exports) {
+  assert.equal(typeof api[name], 'function');
+  assert.match(Function.prototype.toString.call(api[name]), /\[native code\]/, `${name} must be native`);
+}
+JS
+}
