@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+pkgname="libsamplerate"
+upstream="libsamplerate"
+version="2.1.1"
+revision=1
+source="https://registry.npmjs.org/libsamplerate/-/libsamplerate-${version}.tgz"
+sha256="820673853f4bb98a47f7197c7796fe0a384a79b2be228b88c7f4d8dedfae7c22"
+dist_tag="latest"
+# The upstream CMakeLists pins this libsamplerate commit; update both together.
+libsamplerate_commit="2ccde9568cca73c7b32c97fefca2e418c16ae5e3"
+resource "libsamplerate_source" \
+  "https://codeload.github.com/libsndfile/libsamplerate/tar.gz/${libsamplerate_commit}" \
+  "62f6249923348cfa30c8a0ac58db88389b07f0b00c0902b28f77332c747cefca"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+samplerate_dir="${build_dir}/libsamplerate-source"
+samplerate_build_dir="${build_dir}/libsamplerate-build"
+prebuild_dir="${package_dir}/prebuilds/libsamplerate-openharmony-arm64"
+native_addon="${prebuild_dir}/node-napi-v10.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "libsamplerate_source" "$samplerate_dir"
+}
+
+build() {
+  local brew_prefix source_file test_name
+  cd "$package_dir"
+
+  # The npm package builds this exact libsamplerate commit via CMake FetchContent.
+  grep -q "GIT_TAG ${libsamplerate_commit}" CMakeLists.txt
+
+  # Fetch the N-API wrapper headers without running upstream install scripts.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+
+  # Build the pinned libsamplerate sources for the OpenHarmony arm64 target
+  # directly instead of relying on CMake FetchContent network access.
+  mkdir -p "$samplerate_build_dir"
+  cat >"$samplerate_build_dir/config.h" <<'EOF'
+/* config.h - generated for the OpenHarmony arm64 target. */
+#define PACKAGE "libsamplerate"
+#define VERSION "0.2.2"
+#define CPU_CLIPS_NEGATIVE 0
+#define CPU_CLIPS_POSITIVE 0
+#define CPU_IS_BIG_ENDIAN 0
+#define CPU_IS_LITTLE_ENDIAN 1
+#define HAVE_ALARM 1
+#define HAVE_ALSA 0
+#define HAVE_FFTW3 0
+#define HAVE_LRINT 1
+#define HAVE_LRINTF 1
+#define HAVE_IMMINTRIN_H 0
+#define HAVE_SIGALRM 1
+#define HAVE_SIGNAL 1
+#define HAVE_SNDFILE 0
+#define HAVE_STDBOOL_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_SYS_TIMES_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_VISIBILITY 1
+#define ENABLE_SINC_FAST_CONVERTER 1
+#define ENABLE_SINC_MEDIUM_CONVERTER 1
+#define SIZEOF_INT 4
+#define SIZEOF_LONG 8
+EOF
+  for source_file in samplerate src_linear src_sinc src_zoh; do
+    clang -c -O2 -fPIC -std=gnu99 -DHAVE_CONFIG_H \
+      -I"$samplerate_build_dir" -I"$samplerate_dir/src" -I"$samplerate_dir/include" \
+      "$samplerate_dir/src/${source_file}.c" \
+      -o "$samplerate_build_dir/${source_file}.o"
+  done
+  ar rcs "$samplerate_build_dir/libsamplerate.a" \
+    "$samplerate_build_dir/samplerate.o" \
+    "$samplerate_build_dir/src_linear.o" \
+    "$samplerate_build_dir/src_sinc.o" \
+    "$samplerate_build_dir/src_zoh.o"
+
+  # Run the self-contained upstream libsamplerate tests against that build.
+  for test_name in misc_test downsample_test reset_test simple_test float_short_test; do
+    clang -O2 -std=gnu99 -DHAVE_CONFIG_H \
+      -I"$samplerate_build_dir" -I"$samplerate_dir/include" -I"$samplerate_dir/tests" \
+      "$samplerate_dir/tests/${test_name}.c" "$samplerate_dir/tests/util.c" \
+      "$samplerate_build_dir/libsamplerate.a" -lm \
+      -o "$samplerate_build_dir/${test_name}"
+    "$samplerate_build_dir/${test_name}"
+  done
+
+  # Build the unmodified N-API wrapper as a shared addon in the prebuild path
+  # selected by pkg-prebuilds on OpenHarmony arm64.
+  brew_prefix="$(brew --prefix)"
+  mkdir -p "$prebuild_dir"
+  clang++ -shared -fPIC -std=c++17 -O2 -DNAPI_VERSION=10 \
+    -I"$brew_prefix/include/node" \
+    -I"$package_dir/node_modules/node-addon-api" \
+    -I"$samplerate_dir/include" \
+    "$package_dir/src/binding.cc" \
+    "$package_dir/src/node-libsamplerate.cc" \
+    "$samplerate_build_dir/libsamplerate.a" \
+    -static-libstdc++ \
+    -o "$native_addon"
+  test -s "$native_addon"
+  llvm-strip --strip-all "$native_addon"
+  chmod 0644 "$native_addon"
+
+  # Ship the prebuilt addon without an install-time cmake-js fallback and drop
+  # build-only dependencies from the published manifest.
+  manifest_remove_script package.json install
+  manifest_remove_dependency dependencies package.json cmake-js node-addon-api
+  rm -rf "$build_dir/node_modules"
+  mv "$package_dir/node_modules" "$build_dir/node_modules"
+  rm -f "$package_dir/package-lock.json"
+
+  node --check index.js
+  node --check binding-options.js
+  grep -q '"prebuilds/\*\*"' package.json
+
+  # Verify the packaged loader resolves and loads the OpenHarmony prebuild.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const load = require('pkg-prebuilds');
+const options = require('./binding-options.js');
+const expected = path.join('prebuilds', 'libsamplerate-openharmony-arm64', 'node-napi-v10.node');
+assert.equal(path.relative(process.cwd(), load.resolve(process.cwd(), options)), expected);
+const { SampleRateStream } = load(process.cwd(), options);
+const stream = new SampleRateStream({
+  type: 4,
+  channels: 1,
+  fromRate: 48000,
+  fromDepth: 16,
+  toRate: 24000,
+  toDepth: 16,
+});
+const input = Buffer.alloc(1600);
+for (let i = 0; i < 800; i += 1) input.writeInt16LE(Math.round(Math.sin(i / 8) * 10000), i * 2);
+const output = stream.transform(input);
+stream.reset();
+assert.ok(Buffer.isBuffer(output) && output.length > 700 && output.length < 900);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  test ! -x "$native_addon"
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+  node --check index.js
+  node --check binding-options.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const options = require('./binding-options.js');
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/**'), 'prebuilds must be published');
+assert.ok(pkg.files.includes('index.d.ts'), 'type declarations must be published');
+assert.ok(pkg.files.includes('index.js') && pkg.files.includes('binding-options.js'));
+assert.ok(pkg.files.includes('CMakeLists.txt') && pkg.files.includes('LICENSE'));
+assert.equal(pkg.scripts?.install, undefined, 'install script must be removed');
+assert.ok(pkg.dependencies?.['pkg-prebuilds'], 'pkg-prebuilds runtime dependency is missing');
+assert.equal(pkg.dependencies?.['cmake-js'], undefined, 'cmake-js build dependency must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'node-addon-api build dependency must be removed');
+assert.equal(options.name, 'libsamplerate');
+assert.deepEqual(options.napi_versions, [10]);
+const addon = path.join('prebuilds', 'libsamplerate-openharmony-arm64', 'node-napi-v10.node');
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const load = require('pkg-prebuilds');
+const options = require('./binding-options.js');
+const expected = path.join('prebuilds', 'libsamplerate-openharmony-arm64', 'node-napi-v10.node');
+assert.equal(path.relative(process.cwd(), load.resolve(process.cwd(), options)), expected);
+const { SampleRate, Interpolation } = require('./');
+(async () => {
+  const resampler = new SampleRate({
+    type: Interpolation.SINC_MEDIUM_QUALITY,
+    channels: 1,
+    fromRate: 48000,
+    fromDepth: 16,
+    toRate: 24000,
+    toDepth: 16,
+  });
+  const chunks = [];
+  resampler.on('data', (chunk) => chunks.push(chunk));
+  const finished = new Promise((resolve, reject) => {
+    resampler.on('end', resolve);
+    resampler.on('error', reject);
+  });
+  const input = Buffer.alloc(9600);
+  for (let i = 0; i < 4800; i += 1) input.writeInt16LE(Math.round(Math.sin(i / 10) * 12000), i * 2);
+  Readable.from([input]).pipe(resampler);
+  await finished;
+  const output = Buffer.concat(chunks);
+  assert.ok(output.length > 4500 && output.length < 5000);
+  const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+  assert.ok(shared.some((file) => file.endsWith('/prebuilds/libsamplerate-openharmony-arm64/node-napi-v10.node')));
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
