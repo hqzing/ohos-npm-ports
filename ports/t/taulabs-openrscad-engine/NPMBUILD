@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+pkgname="taulabs-openrscad-engine"
+upstream="@taulabs/openrscad-engine"
+version="0.11.0-beta.4"
+revision=1
+source="https://registry.npmjs.org/@taulabs/openrscad-engine/-/openrscad-engine-${version}.tgz"
+sha256="dcc452fd0fefbad3c17ad5327c463c7b7cccfb82fe74d11252edabb7c4a16ec3"
+resource "upstream_source" \
+  "https://codeload.github.com/taucad/openrscad/tar.gz/refs/tags/v${version}" \
+  "944199c69151af817547ca576d1e1caa28255396fe81c1648823ca215b5aa4cf"
+dist_tag="latest"
+
+slot_dir_name="openharmony-arm64"
+slot_name="${pkgname}-${slot_dir_name}"
+slot_package="@ohos-npm-ports/${slot_name}"
+slot_alias="@taulabs/openrscad-engine-${slot_dir_name}"
+native_binary="openrscad.openharmony-arm64.node"
+packages=(
+  "${slot_package}:slots/${slot_dir_name}/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/upstream-source"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+cargo_target_dir="$NPMBUILD_WORK_DIR/target"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The generated napi-rs loader already probes OpenHarmony and resolves the
+  # platform package under the upstream alias name. Keep the upstream loader
+  # unchanged and verify that contract before wiring the slot dependency.
+  grep -q "process.platform === 'openharmony'" dist/native/index.js
+  grep -qF "require('./${native_binary}')" dist/native/index.js
+  grep -qF "require('${slot_alias}')" dist/native/index.js
+
+  # Remove development-only scripts and the provenance flag, which local
+  # private-registry publishing cannot satisfy.
+  manifest_clear_scripts package.json
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+}
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # The upstream loader requires this alias name on OpenHarmony. Point it at
+  # our source-built slot package so npm installs it only on OpenHarmony.
+  manifest_set_dependency optionalDependencies package.json "$slot_alias" "npm:${slot_package}@${version}"
+
+  grep -qF "\"${slot_alias}\": \"npm:${slot_package}@${version}\"" package.json
+  ! grep -q '"provenance"' package.json
+  node --check dist/node.js
+  node --check dist/core.js
+  node --check dist/native/index.js
+  node --check pkg/node/openrscad.js
+  node --check pkg/web/openrscad.js
+
+  node - "$upstream" "$version" "$slot_alias" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [upstream, version, slotAlias, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, upstream);
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].node.import, './dist/node.js');
+assert.equal(pkg.exports['.'].node.require, './pkg/node/openrscad.js');
+assert.equal(pkg.exports['./node'].default, './pkg/node/openrscad.js');
+assert.equal(pkg.exports['./web'].default, './pkg/web/openrscad.js');
+assert.deepEqual(pkg.scripts, undefined, 'development scripts must be removed');
+assert.deepEqual(pkg.publishConfig, { access: 'public' }, 'provenance must be removed while access stays public');
+const optional = pkg.optionalDependencies ?? {};
+const upstreamPlatforms = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-x64-gnu',
+  'linux-arm64-gnu',
+  'win32-x64-msvc',
+];
+assert.equal(Object.keys(optional).length, upstreamPlatforms.length + 1);
+for (const platform of upstreamPlatforms) {
+  const name = `@taulabs/openrscad-engine-${platform}`;
+  assert.equal(optional[name], version, `optionalDependencies["${name}"] must stay ${version}`);
+}
+assert.equal(optional[slotAlias], `npm:${slotPackage}@${version}`);
+assert.ok(pkg.files.includes('dist'));
+assert.ok(pkg.files.includes('pkg/node'));
+assert.ok(pkg.files.includes('pkg/web'));
+assert.ok(pkg.files.includes('!dist/native/*.node'));
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle a native binding; the OpenHarmony binding belongs to the slot package' >&2
+    exit 1
+  fi
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for file in \
+    dist/node.js \
+    dist/core.js \
+    dist/native/index.js \
+    pkg/node/openrscad.js \
+    pkg/web/openrscad.js \
+    pkg/node/openrscad_bg.wasm \
+    pkg/web/openrscad_bg.wasm; do
+    test -s "$file"
+  done
+  node --check dist/node.js
+  node --check dist/core.js
+  node --check dist/native/index.js
+  node --check pkg/node/openrscad.js
+  node --check pkg/web/openrscad.js
+  grep -q "process.platform === 'openharmony'" dist/native/index.js
+  grep -qF "require('./${native_binary}')" dist/native/index.js
+  grep -qF "require('${slot_alias}')" dist/native/index.js
+
+  node - "$upstream" "$version" "$slot_alias" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [upstream, version, slotAlias, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, upstream);
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.scripts, undefined, 'development scripts must be removed');
+assert.deepEqual(pkg.publishConfig, { access: 'public' });
+assert.equal(pkg.optionalDependencies[slotAlias], `npm:${slotPackage}@${version}`);
+assert.equal(Object.keys(pkg.optionalDependencies).length, 6);
+assert.ok(pkg.files.includes('pkg/node') && pkg.files.includes('pkg/web'));
+assert.ok(pkg.files.includes('dist'));
+NODE
+
+  # No platform binding is installed in this build tree yet, so the Node entry
+  # must gracefully fall back to the bundled WebAssembly payload.
+  node --input-type=module - "$version" "$slot_alias" <<'NODE'
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const version = process.argv[2];
+const slotAlias = process.argv[3];
+const entry = await import('./dist/node.js');
+assert.equal(entry.backend, 'wasm', 'the bundled wasm fallback must bind when no native slot is installed');
+assert.ok(entry.backendCause instanceof Error, 'the native loader failure must be retained on backendCause');
+assert.equal(await entry.version(), version);
+const access = createRequire(import.meta.url);
+assert.throws(() => access.resolve(slotAlias), /Cannot find module|MODULE_NOT_FOUND/);
+const cube = await entry.render('cube(2);');
+assert.equal(cube.ok, true, cube.error);
+assert.equal(cube.triangleCount, 12);
+assert.equal(cube.volume, 8);
+assert.equal(cube.area, 24);
+assert.equal(cube.positions.length, cube.triangleCount * 9);
+assert.equal(cube.normals.length, cube.triangleCount * 9);
+const glb = await entry.exportShape3D('cube(1);', 'glb');
+assert.equal(glb.ok, true, glb.error);
+assert.equal(Buffer.from(glb.bytes.subarray(0, 4)).toString(), 'glTF');
+const glue = access('./pkg/node/openrscad.js');
+const raw = glue.render_with_files('cube(2);', [], [], [], [], [], [], []);
+try {
+  assert.equal(raw.ok, true);
+  assert.equal(raw.triangle_count, 12);
+} finally {
+  raw.free();
+}
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -p openrscad-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libopenrscad_napi.so"
+
+  # Exercise the upstream pure-Rust engine tests alongside the addon build.
+  cargo test --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}" \
+    -p openrscad-api \
+    -p openrscad-eval \
+    -p openrscad-geom \
+    -p openrscad-ir \
+    -p openrscad-syntax
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+
+  cp "$cargo_target_dir/release/libopenrscad_napi.so" "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  test -s "$slot_package_dir/$native_binary"
+  test ! -L "$slot_package_dir/$native_binary"
+
+  cp "$source_dir/LICENSE-APACHE" "$source_dir/LICENSE-MIT" "$slot_package_dir/"
+
+  node - "$slot_package_dir/package.json" "$version" "$native_binary" <<'NODE'
+const { writeFileSync } = require('node:fs');
+const [manifestPath, version, binary] = process.argv.slice(2);
+writeFileSync(manifestPath, `${JSON.stringify({
+  version,
+  license: 'Apache-2.0 OR MIT',
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  main: binary,
+  files: [binary, 'LICENSE-APACHE', 'LICENSE-MIT'],
+  engines: { node: '>=20' },
+}, null, 2)}\n`);
+NODE
+
+  if find "$slot_package_dir" -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$slot_package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'Apache-2.0 OR MIT');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binaryName);
+assert.deepEqual(pkg.files, [binaryName, 'LICENSE-APACHE', 'LICENSE-MIT']);
+assert.deepEqual(
+  fs.readdirSync(root).sort(),
+  ['LICENSE-APACHE', 'LICENSE-MIT', 'package.json', binaryName].sort(),
+);
+
+const binary = path.join(root, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const binding = require(binary);
+for (const name of [
+  'render_with_files',
+  'export_2d',
+  'export_3d',
+  'render_to_glb',
+  'parameters',
+  'version',
+  'clear_cache',
+  'cache_export',
+  'cache_import',
+  'cache_stats',
+  'cache_keys',
+]) {
+  assert.equal(typeof binding[name], 'function', `missing native binding export ${name}`);
+}
+assert.equal(binding.version(), version);
+const rendered = binding.render_with_files('cube(2);', [], [], [], [], [], [], []);
+try {
+  assert.equal(rendered.ok, true, rendered.error);
+  assert.equal(rendered.triangle_count, 12);
+  assert.equal(rendered.vertex_count, 8);
+  assert.equal(rendered.volume, 8);
+  assert.equal(rendered.area, 24);
+  assert.equal(rendered.positions.length, 108);
+  assert.equal(rendered.normals.length, 108);
+} finally {
+  rendered.free();
+}
+const exported = binding.export_3d('cube(1);', [], [], [], [], [], [], [], 'glb', false, 0.001, 'y-up');
+try {
+  assert.equal(exported.ok, true, exported.error);
+  assert.equal(exported.format, 'glb');
+  const bytes = exported.take_bytes();
+  assert.equal(Buffer.from(bytes.subarray(0, 4)).toString(), 'glTF');
+} finally {
+  exported.free();
+}
+NODE
+}
