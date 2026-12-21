@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+pkgname="russellthehippo-honker-node"
+upstream="@russellthehippo/honker-node"
+version="0.5.1"
+revision=1
+dist_tag="latest"
+
+source="https://registry.npmjs.org/@russellthehippo/honker-node/-/honker-node-${version}.tgz"
+sha256="5814edf2eba57bf4eddbc9ed951b2d5f204174a700b5bf161644edae20f7deb6"
+resource "upstream_source" \
+  "https://codeload.github.com/russellromney/honker/tar.gz/refs/tags/node-v${version}" \
+  "66699168e06dbd0cf086a63ef6db146b78a8f8eea141756aa36900853a1eda26"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+extension_target_dir="$build_dir/target-extension"
+node_target_dir="$build_dir/target-node"
+native_binary="honker.openharmony-arm64.node"
+extension_library="libhonker_ext.so"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  # Build the SQLite loadable extension and the N-API addon from the
+  # matching upstream source tag with the OpenHarmony aarch64 toolchain.
+  # The addon bundles SQLite so OpenHarmony consumers do not depend on a
+  # system libsqlite3, and both artifacts include the upstream watcher
+  # backends enabled in the published desktop packages.
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$extension_target_dir" cargo build --locked --release \
+    -p honker-extension --features kernel-watcher,shm-fast-path \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$extension_target_dir/release/$extension_library"
+
+  cd "$source_dir/packages/honker-node"
+  CARGO_TARGET_DIR="$node_target_dir" cargo build --release \
+    --features bundled-sqlite,kernel-watcher,shm-fast-path \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$node_target_dir/release/libhonker_node.so"
+
+  cp "$node_target_dir/release/libhonker_node.so" "$native_binary"
+  cp "$extension_target_dir/release/$extension_library" "$extension_library"
+  chmod 0644 "$native_binary" "$extension_library"
+
+  # Run every upstream Node test that does not need another language
+  # binding. Cross-language suites are covered by platform integration.
+  node --test \
+    test/basic.js \
+    test/api.test.js \
+    test/extension.js \
+    test/parity.test.js \
+    test/watcher_backends.js \
+    test/watcher_backends_e2e.js \
+    test/watcher_backends_queue_e2e.js \
+    test/phase_mantle.js
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-extension-loader.patch"
+  cp "$source_dir/packages/honker-node/$native_binary" "$native_binary"
+  cp "$source_dir/packages/honker-node/$extension_library" "$extension_library"
+  llvm-strip --strip-all "$native_binary" "$extension_library"
+  chmod 0644 "$native_binary" "$extension_library"
+  test -s "$native_binary"
+  test -s "$extension_library"
+  test ! -L "$native_binary"
+  test ! -L "$extension_library"
+
+  manifest_add_files package.json "$native_binary" "$extension_library"
+
+  node --check index.js
+  node --check wrapper.js
+  node --check api.js
+  node --check extension.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./$native_binary" index.js
+  grep -qF "path.join(__dirname, filename)" extension.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test -s "$extension_library"
+  test ! -L "$native_binary"
+  test ! -L "$extension_library"
+
+  node --check index.js
+  node --check wrapper.js
+  node --check api.js
+  node --check extension.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./$native_binary" index.js
+  grep -qF "path.join(__dirname, filename)" extension.js
+
+  node - "$version" "$native_binary" "$extension_library" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary, extensionLibrary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'wrapper.js');
+assert.equal(pkg.types, 'wrapper.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of [
+  'index.js',
+  'wrapper.js',
+  'api.js',
+  'wrapper.d.ts',
+  'index.d.ts',
+  'extension.js',
+  'extension.d.ts',
+  'README.md',
+  'LICENSE',
+  'LICENSE-*',
+  nativeBinary,
+  extensionLibrary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(Object.hasOwn(pkg.scripts ?? {}, script), false, `unexpected lifecycle script: ${script}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+const nodePlatform = Object.entries(optional).filter(([name]) =>
+  name.startsWith('@russellthehippo/honker-node-'));
+const extensionPlatform = Object.entries(optional).filter(([name]) =>
+  name.startsWith('@russellthehippo/honker-ext-'));
+assert.equal(nodePlatform.length, 4, 'upstream desktop native packages must remain');
+assert.equal(extensionPlatform.length, 4, 'upstream desktop extension packages must remain');
+for (const [name, range] of nodePlatform) assert.equal(range, version, name);
+for (const [name, range] of extensionPlatform) assert.match(range, /^\d+\.\d+\.\d+$/, name);
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, header, 0, header.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} must be ELF`);
+  assert.equal(header[4], 2, `${file} must be a 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(16), 3, `${file} must be a shared object`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+assertAarch64Elf(nativeBinary);
+assertAarch64Elf(extensionLibrary);
+
+const api = require('./wrapper.js');
+for (const name of [
+  'open',
+  'Database',
+  'Transaction',
+  'UpdateEvents',
+  'Queue',
+  'Outbox',
+  'Job',
+  'ClaimWaker',
+  'Stream',
+  'Listener',
+  'Scheduler',
+  'Lock',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export: ${name}`);
+}
+const ext = require('./extension.js');
+assert.equal(ext.EXTENSION_ENTRYPOINT, 'sqlite3_honkerext_init');
+if (process.platform === 'openharmony' && process.arch === 'arm64') {
+  const { resolve } = require('node:path');
+  assert.equal(resolve(ext.extensionPath()), resolve(extensionLibrary));
+}
+JS
+}

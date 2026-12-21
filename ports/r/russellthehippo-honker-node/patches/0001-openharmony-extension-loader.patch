@@ -1,0 +1,12 @@
+--- a/extension.js
++++ b/extension.js
+@@ -69,3 +69,9 @@
++  // OpenHarmony ships the extension inside the main package because no
++  // separate platform package exists for it.
++  if (process.platform === 'openharmony' && process.arch === 'arm64') {
++    found.push(path.join(__dirname, filename));
++  }
++
+   const pkg = platformPackage();
+   if (pkg) {
+     try {
