@@ -88,6 +88,16 @@ test('staging uses declared final sources and discards build outputs', (t) => {
   ]);
 });
 
+test('staging still rejects trailing whitespace', (t) => {
+  const { root, report, writeReport } = repository(t);
+  writeReport('new-files/ports/i/is-number/NPMBUILD', 'pkgname="is-number"\n');
+  writeReport('new-files/ports/i/is-number/test.mjs', 'export default function test() {} \n');
+  assert.throws(() => stagePort(
+    { portDirectory: 'ports/i/is-number' },
+    { AI_PORT_REPORT_DIR: report, GITHUB_WORKSPACE: root },
+  ), /diff --cached --check/);
+});
+
 test('staging rejects untracked files outside the selected port', (t) => {
   const { root, report, write, writeReport } = repository(t);
   writeReport('new-files/ports/i/is-number/NPMBUILD', 'pkgname="is-number"\n');
@@ -154,6 +164,7 @@ test('publishing replays the verified port onto an advanced base', (t) => {
   const { root, report, git, write, writeReport } = repository(t);
   writeReport('new-files/ports/i/is-number/NPMBUILD', 'pkgname="is-number"\n');
   writeReport('new-files/ports/i/is-number/test.mjs', 'export default function test() {}\n');
+  writeReport('new-files/ports/i/is-number/patches/0001-openharmony.patch', '@@ -1 +1 @@\n \tcontext\n-\told\n+\tnew\n');
   stagePort(
     { portDirectory: 'ports/i/is-number' },
     { AI_PORT_REPORT_DIR: report, GITHUB_WORKSPACE: root },
@@ -170,7 +181,7 @@ test('publishing replays the verified port onto an advanced base', (t) => {
   assert.equal(readFileSync(join(clone, 'README.md'), 'utf8'), 'newer base\n');
   assert.deepEqual(
     execFileSync('git', ['-C', clone, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).trim().split('\n'),
-    ['ports/i/is-number/NPMBUILD', 'ports/i/is-number/test.mjs'],
+    ['ports/i/is-number/NPMBUILD', 'ports/i/is-number/patches/0001-openharmony.patch', 'ports/i/is-number/test.mjs'],
   );
   const mismatchedClone = mkdtempSync(join(tmpdir(), 'ai-port-mismatched-clone-'));
   t.after(() => rmSync(mismatchedClone, { recursive: true, force: true }));

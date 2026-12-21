@@ -265,7 +265,7 @@ export function stagePort(state, env = process.env) {
   run('git', ['clean', '-fdx', '--', state.portDirectory]);
   const staged = output('git', ['diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean);
   assertPortPaths(staged, state.portDirectory);
-  run('git', ['diff', '--cached', '--check', 'HEAD', '--']);
+  run('git', ['-c', 'core.whitespace=blank-at-eol,blank-at-eof,-space-before-tab', 'diff', '--cached', '--check', 'HEAD', '--']);
 }
 
 function verify(env = process.env) {
@@ -304,7 +304,7 @@ function verify(env = process.env) {
 }
 
 export function applyVerifiedPatch(state, clone) {
-  run('git', ['-C', clone, 'apply', '--index', '--whitespace=error-all', state.patch]);
+  run('git', ['-C', clone, '-c', 'core.whitespace=blank-at-eol,blank-at-eof,-space-before-tab', 'apply', '--index', '--whitespace=error-all', state.patch]);
   assertPortPaths(output('git', ['-C', clone, 'diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean), state.portDirectory);
   if (output('git', ['-C', clone, 'write-tree', `--prefix=${state.portDirectory}/`]) !== state.portTree) {
     throw new Error('The fresh clone does not match the verified port source tree');

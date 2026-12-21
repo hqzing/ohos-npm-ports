@@ -284,7 +284,7 @@ export function stageRepair(state, env = process.env) {
   run('git', ['clean', '-ffdx', '--', state.portDirectory]);
   const staged = output('git', ['diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean);
   assertPortPaths(staged, state.portDirectory);
-  run('git', ['diff', '--cached', '--check', 'HEAD', '--']);
+  run('git', ['-c', 'core.whitespace=blank-at-eol,blank-at-eof,-space-before-tab', 'diff', '--cached', '--check', 'HEAD', '--']);
 }
 
 function verify(env = process.env) {
@@ -335,7 +335,7 @@ function publish(env = process.env) {
   if (output('git', ['-C', clone, 'rev-parse', 'HEAD']) !== state.headSha) {
     throw new Error('The PR source branch changed while AI was running; no repair was pushed');
   }
-  run('git', ['-C', clone, 'apply', '--index', '--whitespace=error-all', state.patch]);
+  run('git', ['-C', clone, '-c', 'core.whitespace=blank-at-eol,blank-at-eof,-space-before-tab', 'apply', '--index', '--whitespace=error-all', state.patch]);
   run('git', [
     '-C', clone,
     '-c', 'user.name=ohos-npm-ports-automation[bot]',
