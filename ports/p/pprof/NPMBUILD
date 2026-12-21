@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+pkgname="pprof"
+upstream="pprof"
+version="5.0.0"
+revision=1
+source="https://registry.npmjs.org/pprof/-/pprof-5.0.0.tgz"
+sha256="5883219dbf2b6756569cb1a74218046d6cde247ddd51528bc1542af17b721861"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang lacks. Use llvm@22 to match the libc++ ABI of the node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin file
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  cd "$package_dir"
+
+  # Upstream builds the nan/V8 addon at install time and ships no prebuilds.
+  # Load a packaged OpenHarmony prebuild on OHOS while keeping the upstream
+  # bindings-based build/Release path for desktop source builds.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  for file in out/src/time-profiler-bindings.js out/src/heap-profiler-bindings.js; do
+    grep -q "prebuilds/openharmony-arm64/pprof.node" "$file"
+  done
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund \
+    --no-package-lock --no-save node-gyp
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$(pwd)/node_modules/.bin:$PATH"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/pprof.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/pprof.node prebuilds/openharmony-arm64/pprof.node
+  "$llvm_bin/llvm-strip" --strip-all prebuilds/openharmony-arm64/pprof.node
+  chmod 0644 prebuilds/openharmony-arm64/pprof.node
+  rm -rf build
+
+  # OpenHarmony consumers use the prebuilt addon; desktop installs retain the
+  # upstream source build so baseline and override behavior stay aligned.
+  mkdir -p scripts
+  cp "$NPMBUILD_DIR/install.js" scripts/install.js
+  manifest_clear_scripts package.json
+  node -e '
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.scripts = { install: "node scripts/install.js" };
+fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+'
+  manifest_add_files package.json \
+    'prebuilds/openharmony-arm64/pprof.node' \
+    'scripts/install.js'
+
+  node --check scripts/install.js
+  node --check out/src/time-profiler-bindings.js
+  node --check out/src/heap-profiler-bindings.js
+}
+
+package() {
+  local file
+
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/pprof.node
+  test ! -L prebuilds/openharmony-arm64/pprof.node
+  test ! -e build
+  test -s scripts/install.js
+  test -s out/src/index.js
+  test -s proto/profile.js
+
+  for file in out/src/time-profiler-bindings.js out/src/heap-profiler-bindings.js; do
+    grep -q "prebuilds/openharmony-arm64/pprof.node" "$file"
+    node --check "$file"
+  done
+  node --check scripts/install.js
+  node --check out/src/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'out/src/index.js');
+assert.equal(pkg.types, 'out/src/index.d.ts');
+assert.equal(pkg.scripts?.install, 'node scripts/install.js');
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.equal(pkg.scripts?.pretest, undefined);
+assert.ok(Array.isArray(pkg.files));
+for (const file of [
+  'out/src',
+  'proto',
+  'binding.gyp',
+  'prebuilds/openharmony-arm64/pprof.node',
+  'scripts/install.js',
+]) {
+  assert.ok(pkg.files.includes(file), `missing published file entry: ${file}`);
+}
+assert.ok(pkg.dependencies?.bindings, 'bindings runtime dependency missing');
+assert.ok(pkg.dependencies?.nan, 'nan dependency needed for desktop source builds is missing');
+assert.ok(pkg.dependencies?.protobufjs, 'protobufjs runtime dependency missing');
+
+const prebuilt = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'pprof.node');
+const stat = fs.lstatSync(prebuilt);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(prebuilt).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+if (process.platform === 'openharmony') {
+  const pprof = require('./');
+  assert.equal(typeof pprof.encode, 'function');
+  assert.equal(typeof pprof.encodeSync, 'function');
+  assert.equal(typeof pprof.time.profile, 'function');
+  assert.equal(typeof pprof.heap.profile, 'function');
+  assert.ok(
+    Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(prebuilt)),
+    'OpenHarmony loader did not select the packaged pprof addon',
+  );
+}
+NODE
+
+  rm -rf node_modules package-lock.json
+}

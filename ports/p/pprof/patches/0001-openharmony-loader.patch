@@ -1,0 +1,26 @@
+--- a/out/src/time-profiler-bindings.js
++++ b/out/src/time-profiler-bindings.js
+@@ -1,7 +1,9 @@
+ "use strict";
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.setSamplingInterval = exports.stopProfiling = exports.startProfiling = void 0;
+-const profiler = require('bindings')('pprof.node');
++const profiler = process.platform === 'openharmony'
++    ? require('../../prebuilds/openharmony-arm64/pprof.node')
++    : require('bindings')('pprof.node');
+ // Wrappers around native time profiler functions.
+ function startProfiling(runName, includeLineInfo) {
+     profiler.timeProfiler.startProfiling(runName, includeLineInfo || false);
+--- a/out/src/heap-profiler-bindings.js
++++ b/out/src/heap-profiler-bindings.js
+@@ -16,7 +16,9 @@
+  */
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.getAllocationProfile = exports.stopSamplingHeapProfiler = exports.startSamplingHeapProfiler = void 0;
+-const profiler = require('bindings')('pprof.node');
++const profiler = process.platform === 'openharmony'
++    ? require('../../prebuilds/openharmony-arm64/pprof.node')
++    : require('bindings')('pprof.node');
+ // Wrappers around native heap profiler functions.
+ function startSamplingHeapProfiler(heapIntervalBytes, heapStackDepth) {
+     profiler.heapProfiler.startSamplingHeapProfiler(heapIntervalBytes, heapStackDepth);
