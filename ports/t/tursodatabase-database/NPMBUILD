@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+pkgname="tursodatabase-database"
+upstream="@tursodatabase/database"
+version="0.8.4"
+revision=1
+source="https://registry.npmjs.org/@tursodatabase/database/-/database-0.8.4.tgz"
+sha256="a2aa47ca5466b9f880e2e31d0d8438c5db881866f782bff5b1f9a8b1941e3344"
+resource "source_tag" \
+  "https://codeload.github.com/tursodatabase/turso/tar.gz/refs/tags/v${version}" \
+  "c678c98a1f7a7ed1cf609bfbc5655198de4c6e19d62a941875d4d161584aecde"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-disable-simsimd.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-rust-allocator-api-disambiguation.patch"
+  grep -q 'portable Rust fallback' core/Cargo.toml
+  ! grep -q '^    "simd",$' core/Cargo.toml
+  grep -q '<DynVec<u8> as TursoVecInExt<u8, DynAllocator>>::new_in' core/index_method/fts/directory.rs
+
+  export CARGO_PROFILE_RELEASE_PANIC=unwind
+  cargo build --locked --release -p turso_node -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -f target/release/libturso_node.so
+  cp target/release/libturso_node.so "$package_dir/turso.openharmony-arm64.node"
+  llvm-strip --strip-all "$package_dir/turso.openharmony-arm64.node"
+
+  cd "$package_dir"
+  manifest_add_files package.json 'turso.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f turso.openharmony-arm64.node
+  node --check index.js
+  node --check dist/promise.js
+  node --check dist/compat.js
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "process.arch === 'arm64'" index.js
+  grep -q "require('./turso.openharmony-arm64.node')" index.js
+
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('turso.openharmony-arm64.node', 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.equal(header[0], 0x7f);
+assert.equal(header[1], 0x45);
+assert.equal(header[2], 0x4c);
+assert.equal(header[3], 0x46);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.files.includes('turso.openharmony-arm64.node'));
+assert.ok(!Object.hasOwn(pkg, 'packageManager'));
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+JS
+
+  node --input-type=module - <<'JS'
+import assert from 'node:assert/strict';
+import { BatchExecutor, Database, EncryptionCipher, Statement } from './index.js';
+assert.equal(typeof Database, 'function');
+assert.equal(typeof BatchExecutor, 'function');
+assert.equal(typeof Statement, 'function');
+const db = new Database(':memory:');
+db.connectSync();
+try {
+  const stmt = db.prepare('SELECT 6 * 7 AS answer');
+  const step = stmt.stepSync();
+  assert.equal(step[0], 1);
+  assert.deepEqual(stmt.row(), { answer: 42 });
+  assert.equal(stmt.stepSync()[0], 2);
+  stmt.finalize();
+} finally {
+  db.close();
+}
+JS
+}

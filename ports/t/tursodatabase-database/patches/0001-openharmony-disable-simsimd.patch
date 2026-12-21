@@ -1,0 +1,12 @@
+--- a/core/Cargo.toml
++++ b/core/Cargo.toml
+@@ -26,7 +26,8 @@
+     "encryption",
+     "percentile",
+     "autovacuum",
+-    "simd",
++    # SimSIMD's C backend probes Linux ARM system registers that the
++    # OpenHarmony clang assembler rejects; use the portable Rust fallback.
+ ]
+ tracing_release = ["tracing/release_max_level_info"]
+ conn_raw_api = []
