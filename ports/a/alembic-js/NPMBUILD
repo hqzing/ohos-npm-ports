@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+pkgname="alembic-js"
+upstream="alembic-js"
+version="1.1.0"
+revision=1
+source="https://registry.npmjs.org/alembic-js/-/alembic-js-${version}.tgz"
+sha256="3333abb05322d4993036e6ef672c3462f40f21fc44372c5b59ee6837c6255e6e"
+dist_tag="latest"
+
+# Upstream CI builds the native addon against these pinned SDK and header versions.
+alembic_version="1.8.12"
+imath_version="3.2.3"
+node_addon_api_version="8.9.2"
+
+resource "alembic" \
+  "https://codeload.github.com/alembic/alembic/tar.gz/refs/tags/${alembic_version}" \
+  "b6d916c40446e8c502c84273092ab3d98f3f7f6094f8a2b8203d23e2f1d2a4a0"
+resource "imath" \
+  "https://codeload.github.com/AcademySoftwareFoundation/Imath/tar.gz/refs/tags/v${imath_version}" \
+  "e10c12b3f21f45bf08e09d4215d9c7691368d747beebd840de0b6fefed2df9f8"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "4cd65698541b19a33f798f1dc25c02c6ed1c9d7749b8824b1a1ccecdd197c8ea"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+alembic_source_dir="$build_dir/alembic-${alembic_version}"
+imath_source_dir="$build_dir/imath-${imath_version}"
+node_addon_api_dir="$build_dir/node-addon-api-${node_addon_api_version}"
+sdk_prefix="$build_dir/alembic-sdk"
+alembic_build_dir="$build_dir/alembic-build"
+imath_build_dir="$build_dir/imath-build"
+native_prebuild="prebuilds/openharmony-arm64/alembic-js.node"
+
+prepare() {
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(clang++ -dumpmachine)" = "aarch64-unknown-linux-ohos"
+
+  # Alembic 1.8.12 requires CMake >= 3.29, while the SDK's bundled CMake is older.
+  if ! command -v cmake >/dev/null 2>&1; then
+    brew install -y cmake
+  fi
+  if [ "$(cmake --version | awk 'NR == 1 { split($3, v, "."); print (v[1] > 3 || (v[1] == 3 && v[2] >= 29)) ? 1 : 0 }')" != 1 ]; then
+    brew install -y cmake
+  fi
+  if brew --prefix cmake >/dev/null 2>&1; then
+    export PATH="$(brew --prefix cmake)/bin:$PATH"
+  fi
+  test "$(cmake --version | awk 'NR == 1 { split($3, v, "."); print (v[1] > 3 || (v[1] == 3 && v[2] >= 29)) ? 1 : 0 }')" = 1
+
+  extract_source "$package_dir"
+  extract_resource "alembic" "$alembic_source_dir"
+  extract_resource "imath" "$imath_source_dir"
+  extract_resource "node_addon_api" "$node_addon_api_dir"
+}
+
+build() {
+  local jobs
+  local node_include
+
+  jobs="${CMAKE_BUILD_JOBS:-4}"
+
+  # Link the upstream SDK dependencies statically so the addon needs only the
+  # system C/C++ runtime on OpenHarmony.
+  cmake -S "$imath_source_dir" -B "$imath_build_dir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_INSTALL_PREFIX="$sdk_prefix" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_PREFIX_PATH="$sdk_prefix" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DBUILD_TESTING=OFF \
+    -DIMATH_INSTALL_PKG_CONFIG=OFF
+  cmake --build "$imath_build_dir" --config Release --target install --parallel "$jobs"
+
+  cmake -S "$alembic_source_dir" -B "$alembic_build_dir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_INSTALL_PREFIX="$sdk_prefix" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_PREFIX_PATH="$sdk_prefix" \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DALEMBIC_SHARED_LIBS=OFF \
+    -DUSE_HDF5=OFF \
+    -DUSE_TESTS=OFF \
+    -DUSE_BINARIES=OFF \
+    -DUSE_PYALEMBIC=OFF \
+    -DUSE_ARNOLD=OFF \
+    -DUSE_PRMAN=OFF \
+    -DUSE_MAYA=OFF
+  cmake --build "$alembic_build_dir" --config Release --target install --parallel "$jobs"
+
+  test -s "$sdk_prefix/lib/libImath-3_2.a"
+  test -s "$sdk_prefix/lib/libAlembic.a"
+
+  cd "$package_dir"
+  node_include="$(node -p 'process.config.variables.node_prefix')/include/node"
+  test -f "$node_include/node_api.h"
+  test -f "$node_addon_api_dir/napi.h"
+
+  # Upstream ships desktop prebuilds only. The loader already looks up
+  # prebuilds/<process.platform>-<process.arch>, so place the source-built
+  # OpenHarmony arm64 binding there and keep the desktop prebuilds intact.
+  mkdir -p "$(dirname "$native_prebuild")"
+  clang++ -shared -fPIC -std=c++17 -O2 -DNDEBUG \
+    -DNAPI_VERSION=8 -DNAPI_CPP_EXCEPTIONS \
+    -I"$node_include" \
+    -I"$node_addon_api_dir" \
+    -Iaddons \
+    -I"$sdk_prefix/include" \
+    -I"$sdk_prefix/include/Imath" \
+    addons/AbcArchive.cpp \
+    addons/AbcConvert.cpp \
+    addons/AbcPointsCurves.cpp \
+    addons/AbcProperties.cpp \
+    addons/AbcScene.cpp \
+    addons/register.cpp \
+    "$sdk_prefix/lib/libAlembic.a" \
+    "$sdk_prefix/lib/libImath-3_2.a" \
+    -o "$native_prebuild"
+  test -s "$native_prebuild"
+  llvm-strip --strip-all "$native_prebuild"
+  chmod 0644 "$native_prebuild"
+
+  manifest_clear_scripts package.json
+  manifest_add_files package.json "$native_prebuild"
+
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  test ! -e build/alembic-js.node
+  node - "$NPMBUILD_DIR/fixtures/simple_mesh.abc" "$native_prebuild" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const [fixture, nativePrebuild] = process.argv.slice(2);
+const addon = require(path.resolve(nativePrebuild));
+assert.equal(typeof addon.AbcArchive, 'function');
+const native = require(path.resolve('bin/native.js'));
+assert.equal(native.loadNative(), addon);
+const { AbcFile } = require(path.resolve('bin/index.js'));
+const file = AbcFile.open(fixture);
+const mesh = file.getMesh('/plane');
+assert.equal(mesh.faceCount, 1);
+assert.equal(mesh.indices.length, 6);
+assert.equal(file.getInfo().coreType, 'ogawa');
+file.close();
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_prebuild"
+  test ! -L "$native_prebuild"
+  test ! -x "$native_prebuild"
+  test ! -e build/alembic-js.node
+  test -f package.json
+  test -f bin/index.js
+  test -f bin/native.js
+  test -f bin/AbcFile.js
+  test -f prebuilds/darwin-arm64/alembic-js.node
+  test -f prebuilds/linux-x64/alembic-js.node
+  test -f prebuilds/win32-x64/alembic-js.node
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node --check bin/index.js
+  node --check bin/native.js
+  node --check bin/AbcFile.js
+  node --check bin/curves.js
+  node --check bin/errors.js
+  node --check bin/three.js
+  node --check bin/types.js
+  grep -q 'prebuilds' bin/native.js
+  grep -q 'process.platform' bin/native.js
+
+  node - "$native_prebuild" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [nativePrebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'bin/index.js');
+assert.equal(pkg.scripts, undefined, 'upstream development scripts must be removed');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.notEqual(pkg.publishConfig?.provenance, true, 'npm provenance must stay disabled for local publishing');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativePrebuild));
+assert.ok(pkg.files.includes('prebuilds/**/*.node'));
+for (const entry of ['addons', 'CMakeLists.txt']) {
+  assert.ok(pkg.files.includes(entry), `upstream source entry must remain published: ${entry}`);
+}
+for (const platform of ['darwin-arm64', 'linux-x64', 'win32-x64']) {
+  const file = `prebuilds/${platform}/alembic-js.node`;
+  assert.ok(fs.existsSync(file), `desktop prebuild must remain packaged: ${file}`);
+}
+const stat = fs.lstatSync(nativePrebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const binary = fs.readFileSync(nativePrebuild);
+const header = binary.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(binary.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(binary.includes(Buffer.from('libc++_shared.so')), 'C++ runtime dependency is missing');
+assert.ok(!binary.includes(Buffer.from('libAlembic.so')), 'Alembic must be linked statically');
+assert.ok(!binary.includes(Buffer.from('libImath')), 'Imath must be linked statically');
+JS
+
+  node - "$NPMBUILD_DIR/fixtures/attributes.abc" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const [fixture] = process.argv.slice(2);
+const { AbcFile } = require(path.resolve('bin/index.js'));
+const file = AbcFile.open(fixture);
+const mesh = file.getMesh('/cube/cubeShape', { attributes: ['Cd', 'uv2'] });
+assert.equal(mesh.faceCount, 6);
+assert.equal(mesh.attributes.Cd.count, 24);
+assert.deepEqual(file.getUserProperties('/cube'), {
+  assetId: 'crate-042',
+  version: 7,
+  scale: 2.5,
+  enabled: true,
+  tags: ['prop', 'wood'],
+  frameLabel: 'start',
+});
+file.close();
+JS
+}
