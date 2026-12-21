@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+pkgname="fakes3-sdk"
+upstream="fakes3-sdk"
+version="0.1.4"
+revision=1
+source="https://registry.npmjs.org/fakes3-sdk/-/fakes3-sdk-${version}.tgz"
+sha256="1e2580dc771ec640b529d11205a356a89af1e3457459ad0c3e0ff0736b647a64"
+resource "upstream_source" \
+  "https://codeload.github.com/AkaraChen/fakes3/tar.gz/refs/tags/v${version}" \
+  "fd63acd370ae3ec7a852d2742ba64e4a56c9353f495ce6851dc163ae745b8b96"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="fakes3.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # The npm archive contains only the generated napi-rs loader and types.
+  # Build the N-API cdylib from the matching upstream source tag with the
+  # container's OpenHarmony Rust host so the OpenHarmony branch of the
+  # generated loader can resolve ./fakes3.openharmony-arm64.node locally.
+  grep -q "^version = \"${version}\"" "$source_dir/Cargo.toml"
+  grep -q "\"version\": \"${version}\"" "$source_dir/bindings/node/package.json"
+  cd "$source_dir/bindings/node"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libfakes3_node.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libfakes3_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Ship the source-built binding in the main package, keep upstream platform
+  # optional dependencies for desktop consumers, and drop dev-only scripts that
+  # assume an unpublished source checkout and the napi CLI.
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+
+  node --check index.js
+  grep -qF "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -qF "\"${native_binary}\"" package.json
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -qF "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+assert.ok(pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts, undefined, 'dev-only scripts must not be published');
+const optional = pkg.optionalDependencies ?? {};
+const expectedOptional = [
+  '@akarachen/fakes3-sdk-linux-x64-gnu',
+  '@akarachen/fakes3-sdk-linux-arm64-gnu',
+  '@akarachen/fakes3-sdk-linux-x64-musl',
+  '@akarachen/fakes3-sdk-linux-arm64-musl',
+  '@akarachen/fakes3-sdk-darwin-arm64',
+  '@akarachen/fakes3-sdk-darwin-x64',
+  '@akarachen/fakes3-sdk-win32-x64-msvc',
+];
+assert.equal(Object.keys(optional).length, expectedOptional.length);
+for (const name of expectedOptional) {
+  assert.equal(optional[name], version, `optionalDependencies["${name}"] must be ${version}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const binary = fs.readFileSync(nativeBinary);
+assert.deepEqual([...binary.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(binary[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(binary[5], 1, 'binding must be little-endian');
+assert.equal(binary.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(binary.includes(Buffer.from('napi_register_module_v1')), 'binding is missing its N-API entry point');
+assert.ok(binary.includes(Buffer.from('.note.ohos.ident')), 'binding must carry the OpenHarmony ELF note');
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.ok(loader.includes(`require('./${nativeBinary}')`));
+JS
+}
