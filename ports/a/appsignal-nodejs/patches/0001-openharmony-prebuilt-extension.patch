@@ -1,0 +1,59 @@
+--- a/scripts/extension/extension.js
++++ b/scripts/extension/extension.js
+@@ -27,6 +27,13 @@
+ const installAllowedEnv = process.env._APPSIGNAL_EXTENSION_INSTALL
+ const installAllowed = installAllowedEnv !== "false"
+
++function hasPrebuiltOpenHarmonyExtension() {
++  return (
++    process.platform === "openharmony" &&
++    fs.existsSync(path.join(__dirname, "/../../build/Release/extension.node"))
++  )
++}
++
+ function failOnPurposeIfConfigured() {
+   if (testExtensionFailure) {
+     throw new Error("AppSignal internal test failure")
+@@ -186,6 +193,16 @@
+     )
+     return process.exit(0)
+   }
++
++  if (process.platform === "openharmony") {
++    if (hasPrebuiltOpenHarmonyExtension()) {
++      return process.exit(0)
++    }
++    console.error(
++      "AppSignal for OpenHarmony requires the prebuilt extension.node."
++    )
++    return process.exit(0)
++  }
+
+   const isLocalBuild = hasLocalBuild()
+
+--- a/scripts/extension/support/helpers.js
++++ b/scripts/extension/support/helpers.js
+@@ -35,7 +35,12 @@
+  * @return  {boolean}
+  */
+ function hasSupportedOs(os) {
+-  return os === "darwin" || os === "freebsd" || os === "linux"
++  return (
++    os === "darwin" ||
++    os === "freebsd" ||
++    os === "linux" ||
++    os === "openharmony"
++  )
+ }
+
+ /**
+@@ -53,6 +58,9 @@
+  * @return  {string}
+  */
+ function processTarget() {
++  if (process.platform === "openharmony") {
++    return "openharmony"
++  }
+   const target = [process.platform]
+   if (/linux/.test(target[0]) && hasMusl()) {
+     target.push("-musl")

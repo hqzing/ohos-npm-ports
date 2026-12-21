@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+pkgname="appsignal-nodejs"
+upstream="@appsignal/nodejs"
+version="3.9.5"
+revision=1
+dist_tag="latest"
+# The npm package wraps the agent release pinned in
+# scripts/extension/support/constants.js. Upstream updates the agent and the
+# package together, so require manual review when upgrading both.
+agent_version="0.37.6"
+bump=false
+
+source="https://registry.npmjs.org/@appsignal/nodejs/-/nodejs-${version}.tgz"
+sha256="f9affcc0446cecb158f2693de33f69af54aec200b6c7ebad6076a7f46b5b0ddf"
+resource "agent_archive" \
+  "https://d135dj0rjqvssy.cloudfront.net/${agent_version}/appsignal-aarch64-linux-musl-all-static.tar.gz" \
+  "08d2b39f16a87090e14ef187ce1f327768fee448fb14837421cddc92fa2b18b7"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+agent_dir="$work_dir/agent-${agent_version}"
+tools_dir="$work_dir/tools"
+
+prepare() {
+  extract_source "$package_dir"
+  # The static release archive contains appsignal-agent, appsignal.h and
+  # libappsignal.a at its root, so do not strip a top-level directory.
+  extract_resource "agent_archive" "$agent_dir" --strip-components=0
+}
+
+build() {
+  local extension_path agent_binary
+
+  cd "$package_dir"
+  for patch_file in "$NPMBUILD_DIR"/patches/*.patch; do
+    patch -p1 <"$patch_file"
+  done
+  grep -qF "hasPrebuiltOpenHarmonyExtension" scripts/extension/extension.js
+  grep -qF 'os === "openharmony"' scripts/extension/support/helpers.js
+
+  # The npm archive supplies the compiled JavaScript and N-API C++ source; the
+  # agent release archive supplies the headers and static library for the addon.
+  test -s "$agent_dir/appsignal.h"
+  test -s "$agent_dir/libappsignal.a"
+  test -s "$agent_dir/appsignal-agent"
+  test "$(tr -d '\r\n' <"$agent_dir/appsignal.version")" = "$agent_version"
+  cp "$agent_dir/appsignal.h" ext/appsignal.h
+  cp "$agent_dir/libappsignal.a" ext/libappsignal.a
+  install -m 0755 "$agent_dir/appsignal-agent" ext/appsignal-agent
+
+  # Keep node-gyp and node-addon-api outside the published package tree.
+  mkdir -p "$tools_dir"
+  npm install --ignore-scripts --prefix "$tools_dir" --no-audit --no-fund --no-package-lock \
+    node-addon-api@8.3.0 node-gyp@11.1.0
+  export NODE_PATH="$tools_dir/node_modules${NODE_PATH:+:$NODE_PATH}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+
+  extension_path="$package_dir/build/Release/extension.node"
+  test -s "$extension_path"
+
+  # Verify the addon was linked for OpenHarmony and exposes the native API.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const addonPath = path.join(root, 'build/Release/extension.node');
+const elf = fs.readFileSync(addonPath);
+assert.equal(elf.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(elf[4], 2);
+assert.equal(elf.readUInt16LE(18), 183);
+assert.ok(elf.includes(Buffer.from('.note.ohos.ident')), 'missing OpenHarmony ELF note');
+const extension = require(addonPath);
+for (const name of ['extension', 'span', 'datamap', 'dataarray', 'metrics']) {
+  assert.equal(typeof extension[name], 'object', `missing native namespace ${name}`);
+}
+assert.equal(typeof extension.extension.runningInContainer(), 'boolean');
+const map = extension.datamap.create();
+extension.datamap.setString('name', 'OpenHarmony', map);
+extension.datamap.setInteger('count', 42, map);
+extension.datamap.setBoolean('enabled', true, map);
+extension.datamap.setNull('empty', map);
+assert.deepEqual(JSON.parse(extension.datamap.toJson(map)), {
+  name: 'OpenHarmony',
+  count: 42,
+  enabled: true,
+  empty: null,
+});
+const nested = extension.datamap.create();
+const nestedValue = extension.datamap.create();
+extension.datamap.setString('nestedKey', 'nestedValue', nestedValue);
+extension.datamap.setData('outer', nestedValue, nested);
+assert.deepEqual(JSON.parse(extension.datamap.toJson(nested)), {
+  outer: { nestedKey: 'nestedValue' },
+});
+const arrayItem = extension.datamap.create();
+extension.datamap.setString('arrayKey', 'arrayValue', arrayItem);
+const array = extension.dataarray.create();
+extension.dataarray.appendString('text', array);
+extension.dataarray.appendInteger(7, array);
+extension.dataarray.appendFloat(1.5, array);
+extension.dataarray.appendBoolean(false, array);
+extension.dataarray.appendNull(array);
+extension.dataarray.appendData(arrayItem, array);
+assert.deepEqual(JSON.parse(extension.dataarray.toJson(array)), [
+  'text', 7, 1.5, false, null,
+  { arrayKey: 'arrayValue' },
+]);
+const span = extension.extension.createOpenTelemetrySpan(
+  '0123456789abcdef', '', 'fedcba9876543210',
+  1700000000, 0, 1700000001, 0, 'port-test', map, 'instrumentation-test'
+);
+const spanJson = JSON.parse(extension.span.spanToJSON(span));
+assert.equal(spanJson.name, 'port-test');
+assert.equal(spanJson.span_id, '0123456789abcdef');
+assert.equal(spanJson.trace_id, 'fedcba9876543210');
+assert.equal(spanJson.parent_span_id, '');
+assert.equal(spanJson.closed, false);
+extension.span.addSpanError(span, 'Error', 'port failure', array);
+const erroredSpan = JSON.parse(extension.span.spanToJSON(span));
+assert.equal(erroredSpan.error.name, 'Error');
+assert.equal(erroredSpan.error.message, 'port failure');
+extension.span.closeSpan(span);
+NODE
+
+  agent_binary="$package_dir/ext/appsignal-agent"
+  test -x "$agent_binary"
+  "$agent_binary" --version | grep -qF "appsignal-agent ${agent_version}"
+
+  # Only the executable agent is needed at runtime; the static library and
+  # header are build inputs, so desktop installs still fetch their own archive.
+  rm -f ext/libappsignal.a ext/appsignal.h
+
+  # Replace node-gyp's intermediate tree with only the packaged addon.
+  cp "$extension_path" "$work_dir/extension.node"
+  rm -rf build
+  mkdir -p build/Release
+  cp "$work_dir/extension.node" build/Release/extension.node
+  chmod 0644 build/Release/extension.node
+  rm -f "$work_dir/extension.node"
+
+  # Record a successful local installation report for the diagnose CLI.
+  node - "$package_dir" "$agent_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const expectedAgentVersion = process.argv[3];
+const { AGENT_VERSION } = require(path.join(root, 'scripts/extension/support/constants.js'));
+const { createReport, createBuildReport } = require(path.join(root, 'scripts/extension/report.js'));
+assert.equal(AGENT_VERSION, expectedAgentVersion);
+const report = createReport();
+report.result = { status: 'success' };
+report.build = createBuildReport({ isLocalBuild: true });
+report.build.architecture = 'arm64';
+report.build.target = 'openharmony';
+report.build.agent_version = AGENT_VERSION;
+report.build.package_path = `${path.join(root, 'ext')}${path.sep}`;
+fs.writeFileSync(path.join(root, 'ext/install.report'), `${JSON.stringify(report, null, 2)}\n`);
+NODE
+
+  manifest_remove_script package.json preinstall
+  manifest_set_files package.json \
+    bin \
+    build/Release/extension.node \
+    cert \
+    dist \
+    ext \
+    pino \
+    scripts \
+    binding.gyp \
+    LICENSE \
+    README.md
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s build/Release/extension.node
+  test -x ext/appsignal-agent
+  test -s ext/install.report
+  test ! -e ext/libappsignal.a
+  test ! -e ext/appsignal.h
+  test ! -e ext/appsignal.version
+  test -f dist/extension_wrapper.js
+  test -f scripts/extension/extension.js
+  test -f binding.gyp
+  test -f ext/appsignal_extension.cpp
+  test "$(find build -type f | wc -l | tr -d ' ')" = "1"
+  if find . -type l | grep -q .; then
+    echo "packaged files must not contain symbolic links" >&2
+    exit 1
+  fi
+
+  grep -qF "hasPrebuiltOpenHarmonyExtension" scripts/extension/extension.js
+  grep -qF 'os === "openharmony"' scripts/extension/support/helpers.js
+  grep -qF 'require("../build/Release/extension.node")' dist/extension_wrapper.js
+  node --check scripts/extension/extension.js
+  node --check scripts/extension/support/helpers.js
+  node --check dist/extension_wrapper.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'dist/index');
+assert.equal(pkg.bin['appsignal-diagnose'], './bin/diagnose');
+assert.equal(pkg.scripts?.preinstall, undefined);
+assert.equal(pkg.scripts?.install, 'node scripts/extension/extension.js');
+for (const entry of [
+  'bin',
+  'build/Release/extension.node',
+  'cert',
+  'dist',
+  'ext',
+  'pino',
+  'scripts',
+  'binding.gyp',
+  'LICENSE',
+  'README.md',
+]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing files entry: ${entry}`);
+}
+const { AGENT_VERSION } = require(path.join(root, 'scripts/extension/support/constants.js'));
+const report = JSON.parse(fs.readFileSync(path.join(root, 'ext/install.report'), 'utf8'));
+assert.equal(report.result.status, 'success');
+assert.equal(report.build.source, 'local');
+assert.equal(report.build.architecture, 'arm64');
+assert.equal(report.build.target, 'openharmony');
+assert.equal(report.build.agent_version, AGENT_VERSION);
+const addonPath = path.join(root, 'build/Release/extension.node');
+const addon = require(addonPath);
+assert.equal(typeof addon.extension.start, 'function');
+const datamap = addon.datamap.create();
+addon.datamap.setString('port', 'OpenHarmony', datamap);
+assert.deepEqual(JSON.parse(addon.datamap.toJson(datamap)), { port: 'OpenHarmony' });
+NODE
+
+  test -x ext/appsignal-agent
+  ext/appsignal-agent --version | grep -qF "appsignal-agent ${agent_version}"
+}
