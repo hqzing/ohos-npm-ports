@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+pkgname="canboat-canboatjs"
+upstream="@canboat/canboatjs"
+version="3.20.0"
+revision=1
+source="https://registry.npmjs.org/@canboat/canboatjs/-/canboatjs-${version}.tgz"
+sha256="ff3600dab298be2ccddab7c1fca4f4b7c851c4fd1b25df0489a5e1b366c0f85a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_dir="prebuilds/openharmony-arm64"
+prebuild_file="$prebuild_dir/canSocket.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 lacks. Use the same llvm@22 toolchain as node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  # The npm tarball only ships the source-addon loader. Teach it to load the
+  # packaged OpenHarmony prebuild before falling back to desktop build paths.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-can-socket-prebuild.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-can-headers.patch"
+  grep -q "prebuilds/openharmony-arm64/canSocket.node" dist/canSocket.js
+  grep -q "process.platform === 'openharmony'" dist/canSocket.js
+  grep -q '^#if defined(__OHOS__)$' native/canSocket.cpp
+  grep -q '^#define SOL_CAN_RAW 101$' native/canSocket.cpp
+  node --check dist/canSocket.js
+  node --check dist/index.js
+
+  # The tarball contains stale desktop gyp outputs; remove them before building
+  # the native CAN socket addon from source for OpenHarmony AArch64.
+  rm -rf build
+  npm install --ignore-scripts --omit=optional --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/canSocket.node
+
+  mkdir -p "$prebuild_dir"
+  cp build/Release/canSocket.node "$prebuild_file"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # Publish only runtime files; local build outputs must not reach the tarball.
+  rm -rf build node_modules package-lock.json tsconfig.tsbuildinfo
+
+  # Keep Linux source builds working, but skip node-gyp on OpenHarmony where
+  # the packaged prebuild is selected by the loader and on desktop platforms
+  # whose kernels do not implement the Linux CAN socket ABI.
+  manifest_clear_scripts package.json
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = true;
+pkg.scripts = {
+  install: "node -e \"if (process.platform === 'linux') { const r = require('node:child_process').spawnSync('node-gyp', ['rebuild'], { stdio: 'inherit' }); process.exit(r.status ?? 1); }\" || echo 'Native CAN socket addon not available on this platform'",
+};
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+  manifest_set_files package.json dist binding.gyp native prebuilds README.md LICENSE.md
+
+  node - "$package_dir" "$prebuild_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, prebuild] = process.argv.slice(2);
+const binary = path.join(root, prebuild);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony CAN addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony CAN addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony CAN addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony CAN addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony CAN addon must target AArch64');
+const addon = require(binary);
+for (const name of ['openCanReadSocket', 'openCanWriteSocket', 'writeCanFrame', 'readCanFrames', 'CanPoller']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.match(Function.prototype.toString.call(addon.openCanReadSocket), /\[native code\]/);
+assert.throws(
+  () => addon.openCanReadSocket('canboat-missing0'),
+  (error) => error instanceof Error && /socket\(PF_CAN\)|ioctl\(SIOCGIFINDEX\)|bind\(\)/.test(error.message),
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e tsconfig.tsbuildinfo
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+  node --check dist/canSocket.js
+  for entry in dist/bin/*.js; do
+    node --check "$entry"
+  done
+  grep -q "prebuilds/openharmony-arm64/canSocket.node" dist/canSocket.js
+  grep -q "process.platform === 'openharmony'" dist/canSocket.js
+
+  node - "$package_dir" "$prebuild_file" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, prebuild, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.gypfile, true, 'desktop source builds must remain available');
+assert.equal(typeof pkg.scripts?.install, 'string');
+assert.match(pkg.scripts.install, /process\.platform === 'linux'/, 'install script must only rebuild the Linux CAN addon');
+assert.match(pkg.scripts.install, /node-gyp/, 'desktop install script must retain the upstream rebuild fallback');
+assert.deepEqual(Object.keys(pkg.scripts), ['install'], 'build-only scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be declared');
+for (const entry of ['dist', 'binding.gyp', 'native', 'prebuilds', 'README.md', 'LICENSE.md']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(pkg.dependencies?.['@canboat/ts-pgns'], 'ts-pgns runtime dependency must be preserved');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api runtime dependency must be preserved');
+assert.equal(pkg.bin?.['analyzerjs'], 'dist/bin/analyzerjs.js');
+assert.equal(pkg.bin?.['to-pgn'], 'dist/bin/to-pgn.js');
+assert.equal(pkg.bin?.['ydr-file'], 'dist/bin/ydvr-file.js');
+
+const binary = path.join(root, prebuild);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony CAN addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony CAN addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony CAN addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony CAN addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony CAN addon must target AArch64');
+
+const addon = require(binary);
+for (const name of ['openCanReadSocket', 'openCanWriteSocket', 'writeCanFrame', 'readCanFrames', 'CanPoller']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.match(Function.prototype.toString.call(addon.openCanReadSocket), /\[native code\]/);
+const { CanChannel } = require(path.join(root, 'dist', 'canSocket.js'));
+assert.equal(typeof CanChannel, 'function');
+assert.throws(
+  () => new CanChannel('canboat-missing0'),
+  (error) => error instanceof Error && /socket\(PF_CAN\)|ioctl\(SIOCGIFINDEX\)|bind\(\)/.test(error.message),
+);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/prebuilds/openharmony-arm64/canSocket.node')),
+  `loader did not select the packaged OpenHarmony addon: ${loaded.join(', ')}`,
+);
+NODE
+}

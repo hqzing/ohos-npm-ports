@@ -1,0 +1,34 @@
+--- a/dist/canSocket.js
++++ b/dist/canSocket.js
+@@ -28,17 +28,23 @@
+ const CAN_DATA_OFFSET = 8;
+ let native;
+ let nativeLoadError;
+-try {
+-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+-    native = require('../build/Release/canSocket.node');
+-}
+-catch (releaseErr) {
++const nativeCandidates = process.platform === 'openharmony' && process.arch === 'arm64'
++    ? [
++        '../prebuilds/openharmony-arm64/canSocket.node',
++        '../build/Release/canSocket.node',
++        '../build/Debug/canSocket.node'
++    ]
++    : ['../build/Release/canSocket.node', '../build/Debug/canSocket.node'];
++for (const candidate of nativeCandidates) {
+     try {
+         // eslint-disable-next-line @typescript-eslint/no-require-imports
+-        native = require('../build/Debug/canSocket.node');
++        native = require(candidate);
++        break;
+     }
+-    catch (_debugErr) {
+-        nativeLoadError = releaseErr;
++    catch (err) {
++        if (nativeLoadError === undefined) {
++            nativeLoadError = err;
++        }
+     }
+ }
+ /**

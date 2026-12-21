@@ -1,0 +1,44 @@
+--- a/native/canSocket.cpp
++++ b/native/canSocket.cpp
+@@ -3,8 +3,41 @@
+ #include <sys/socket.h>
+ #include <sys/ioctl.h>
+ #include <net/if.h>
++#if defined(__OHOS__)
++#include <stdint.h>
++// OHOS provides the Linux CAN ABI headers, but linux/socket.h duplicates
++// struct sockaddr_storage from sys/socket.h. Define the small raw CAN subset
++// required by this addon with the same kernel ABI layout instead.
++#define CAN_RAW 1
++#define SOL_CAN_RAW 101
++#define CAN_RAW_FILTER 1
++typedef uint32_t canid_t;
++struct can_frame {
++  canid_t can_id;
++  uint8_t can_dlc;
++  uint8_t __pad;
++  uint8_t __res0;
++  uint8_t __res1;
++  uint8_t data[8] __attribute__((aligned(8)));
++};
++struct sockaddr_can {
++  unsigned short can_family;
++  int can_ifindex;
++  union {
++    struct {
++      uint32_t rx_id, tx_id;
++    } tp;
++    struct {
++      uint64_t name;
++      uint32_t pgn;
++      uint8_t addr;
++    } j1939;
++  } can_addr;
++};
++#else
+ #include <linux/can.h>
+ #include <linux/can/raw.h>
++#endif
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <cstring>
