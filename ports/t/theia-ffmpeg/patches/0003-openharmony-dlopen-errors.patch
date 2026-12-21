@@ -1,0 +1,61 @@
+--- a/native/linux-ffmpeg.c
++++ b/native/linux-ffmpeg.c
+@@ -24,24 +24,39 @@
+
+ char *load_ffmpeg_library(struct FFMPEG_Library *library, char *library_path)
+ {
++    dlerror();
+     void *handle = dlopen(library_path, RTLD_NOW);
+     char *error = dlerror();
+-    if (error != NULL)
++    if (handle == NULL)
+     {
++        if (error == NULL)
++        {
++            error = "dlopen failed";
++        }
+         goto error;
+     }
+
++    dlerror();
+     struct AVCodecDescriptor *(*avcodec_descriptor_next)(const struct AVCodecDescriptor *) = dlsym(handle, "avcodec_descriptor_next");
+     error = dlerror();
+-    if (error != NULL)
++    if (avcodec_descriptor_next == NULL)
+     {
++        if (error == NULL)
++        {
++            error = "avcodec_descriptor_next not found";
++        }
+         goto error;
+     }
+
++    dlerror();
+     struct AVCodec *(*avcodec_find_decoder)(enum AVCodecID) = dlsym(handle, "avcodec_find_decoder");
+     error = dlerror();
+-    if (error != NULL)
++    if (avcodec_find_decoder == NULL)
+     {
++        if (error == NULL)
++        {
++            error = "avcodec_find_decoder not found";
++        }
+         goto error;
+     }
+
+@@ -60,9 +75,13 @@
+
+ char *unload_ffmpeg_library(struct FFMPEG_Library *library)
+ {
+-    dlclose(library->handle);
++    if (dlclose(library->handle) != 0)
++    {
++        char *error = dlerror();
++        return error != NULL ? error : "dlclose failed";
++    }
+     *library = NULL_FFMPEG_LIBRARY;
+-    return dlerror();
++    return NULL;
+ }
+
+ #endif // LINUX_FFMPEG guard

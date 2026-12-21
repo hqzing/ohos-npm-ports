@@ -1,0 +1,57 @@
+--- a/lib/ffmpeg.js
++++ b/lib/ffmpeg.js
+@@ -25,6 +25,9 @@ const path = require("path");
+  * @internal
+  */
+ function _loadFfmpegNativeAddon() {
++    if (process.platform === 'openharmony' && process.arch === 'arm64') {
++        return require('../prebuilds/openharmony-arm64/ffmpeg.node');
++    }
+     try {
+         return require('../build/Release/ffmpeg.node');
+     }
+@@ -52,6 +55,11 @@ function ffmpegNameAndLocation({ platform = process.platform } = {}) {
+                 name: 'ffmpeg.dll',
+                 location: '',
+             };
++        case 'openharmony':
++            return {
++                name: 'libffmpeg.so',
++                location: '',
++            };
+         case 'linux':
+             return {
+                 name: 'libffmpeg.so',
+--- a/src/ffmpeg.ts
++++ b/src/ffmpeg.ts
+@@ -41,7 +41,7 @@ export interface FfmpegOptions {
+     electronVersion?: string
+     electronDist?: string
+     ffmpegPath?: string
+-    platform?: NodeJS.Platform
++    platform?: NodeJS.Platform | 'openharmony'
+ }
+
+ /**
+@@ -48,6 +48,9 @@ export interface FfmpegOptions {
+  * @internal
+  */
+ export function _loadFfmpegNativeAddon(): FfmpegNativeAddon {
++    if ((process.platform as string) === 'openharmony' && process.arch === 'arm64') {
++        return require('../prebuilds/openharmony-arm64/ffmpeg.node');
++    }
+     try {
+         return require('../build/Release/ffmpeg.node');
+     } catch (error) {
+@@ -76,6 +79,11 @@ export function ffmpegNameAndLocation({
+                 name: 'ffmpeg.dll',
+                 location: '',
+             };
++        case 'openharmony':
++            return {
++                name: 'libffmpeg.so',
++                location: '',
++            };
+         case 'linux':
+             return {
+                 name: 'libffmpeg.so',

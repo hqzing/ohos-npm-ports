@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+pkgname="theia-ffmpeg"
+upstream="@theia/ffmpeg"
+version="1.78.1"
+revision=1
+source="https://registry.npmjs.org/@theia/ffmpeg/-/ffmpeg-1.78.1.tgz"
+sha256="918d3796e9d553f8611369787ac03e896012e7d02a6e6e0008da528c9a42c67c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/ffmpeg.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  cd "$package_dir"
+
+  # OpenHarmony is Linux-based: reuse the dlopen backend and teach the
+  # compiled loader about the OpenHarmony platform and packaged prebuild.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-dlopen-errors.patch"
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+  grep -q "case 'openharmony':" lib/ffmpeg.js
+  grep -q "prebuilds/openharmony-arm64/ffmpeg.node" lib/ffmpeg.js
+  grep -q "case 'openharmony':" src/ffmpeg.ts
+  grep -q "prebuilds/openharmony-arm64/ffmpeg.node" src/ffmpeg.ts
+  grep -q "if (handle == NULL)" native/linux-ffmpeg.c
+  grep -q "if (avcodec_descriptor_next == NULL)" native/linux-ffmpeg.c
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+  node --check install.js
+
+  # Build the N-API addon against the container's OpenHarmony Node headers.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save node-gyp
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  "$tools_dir/node_modules/.bin/node-gyp" rebuild --nodedir="$node_prefix" --jobs=max
+
+  test -s build/Release/ffmpeg.node
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/ffmpeg.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+
+  # Exercise the packaged prebuild layout, not node-gyp's temporary build tree.
+  rm -rf build
+  manifest_add_files package.json "$prebuild_path" install.js
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...(pkg.scripts ?? {}), install: 'node install.js' };
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+
+const bytes = fs.readFileSync(prebuild);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(bytes[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(bytes[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(bytes.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+
+const ffmpeg = require('./lib/ffmpeg.js');
+const addon = ffmpeg._loadFfmpegNativeAddon();
+assert.equal(typeof addon.codecs, 'function');
+assert.match(Function.prototype.toString.call(addon.codecs), /\[native code\]/);
+assert.deepEqual(ffmpeg.ffmpegNameAndLocation(), { name: 'libffmpeg.so', location: '' });
+assert.deepEqual(ffmpeg.ffmpegNameAndLocation({ platform: 'openharmony' }), {
+  name: 'libffmpeg.so',
+  location: '',
+});
+assert.throws(() => addon.codecs(), /invalid arguments/);
+assert.throws(() => addon.codecs(42), /invalid string argument/);
+assert.throws(() => addon.codecs(path.join(process.cwd(), 'missing-ffmpeg.so')), /missing-ffmpeg\.so/);
+
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+});
+assert.ok(loaded.includes(fs.realpathSync(prebuild)), `loader did not select the OpenHarmony prebuild: ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  local file
+
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test -s install.js
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  for file in lib/*.js; do
+    node --check "$file"
+  done
+  node --check install.js
+
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+  grep -q "case 'openharmony':" lib/ffmpeg.js
+  grep -q "prebuilds/openharmony-arm64/ffmpeg.node" lib/ffmpeg.js
+  grep -q "case 'openharmony':" src/ffmpeg.ts
+  grep -q "prebuilds/openharmony-arm64/ffmpeg.node" src/ffmpeg.ts
+  grep -q "if (handle == NULL)" native/linux-ffmpeg.c
+  grep -q "if (avcodec_descriptor_next == NULL)" native/linux-ffmpeg.c
+  grep -q '"install": "node install.js"' package.json
+
+  node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, prebuildPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'lib/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(prebuildPath), 'OpenHarmony prebuild must be published');
+assert.ok(pkg.files.includes('install.js'), 'install script must be published');
+assert.ok(pkg.files.includes('binding.gyp'), 'binding.gyp must remain published');
+assert.ok(pkg.files.includes('lib'), 'compiled library must be published');
+assert.ok(pkg.files.includes('native'), 'native sources must be published');
+assert.ok(pkg.files.includes('src'), 'TypeScript sources must be published');
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+assert.equal(pkg.scripts?.install, 'node install.js', 'explicit install script must prevent implicit node-gyp rebuild');
+
+const stat = fs.lstatSync(prebuildPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = fs.readFileSync(prebuildPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const ffmpeg = require('./lib/ffmpeg.js');
+const addon = ffmpeg._loadFfmpegNativeAddon();
+assert.equal(typeof addon.codecs, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+});
+assert.ok(loaded.includes(fs.realpathSync(prebuildPath)), `loader did not select the OpenHarmony prebuild: ${loaded.join(', ')}`);
+NODE
+}

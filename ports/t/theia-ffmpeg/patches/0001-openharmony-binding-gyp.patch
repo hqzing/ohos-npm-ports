@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -6,7 +6,7 @@
+             'native/ffmpeg.c',
+         ],
+         'conditions': [
+-            ['OS=="linux"', {
++            ['OS=="linux" or OS=="openharmony"', {
+                 'sources': [
+                     'native/linux-ffmpeg.c',
+                 ],
