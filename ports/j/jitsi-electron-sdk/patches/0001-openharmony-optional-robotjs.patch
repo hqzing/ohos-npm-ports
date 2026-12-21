@@ -1,0 +1,95 @@
+diff --git a/remotecontrol/main.js b/remotecontrol/main.js
+--- a/remotecontrol/main.js
++++ b/remotecontrol/main.js
+@@ -51,7 +51,10 @@
+         // robotjs is a native module. Load it lazily here (rather than at the
+         // top of the file) so that importing `@jitsi/electron-sdk/main` does not
+         // pull the native addon into apps that never use remote control.
+-        this._robot = require('@jitsi/robotjs');
++        // OpenHarmony installs robotjs as an optional dependency because the
++        // upstream Linux prebuild depends on X11/libXtst, so resolve it on first
++        // use and degrade gracefully when no binding is available.
++        this._robot = undefined;
+
+         // The sourceId of the currently controlled desktop, kept so the display
+         // can be re-resolved when the display configuration changes.
+@@ -141,6 +144,28 @@
+     }
+
+     /**
++     * Lazily loads the optional robotjs native module. On OpenHarmony the
++     * upstream robotjs dependency is not installable (its prebuilt binding
++     * requires X11/libXtst), so remote control reports an error instead of
++     * crashing the whole SDK.
++     *
++     * @returns {Object|null} The robotjs module, or null when unavailable.
++     */
++    _getRobot() {
++        if (typeof this._robot === 'undefined') {
++            try {
++                this._robot = require('@jitsi/robotjs');
++            } catch (error) {
++                console.warn('[remotecontrol] The @jitsi/robotjs native module is unavailable; '
++                    + 'remote control is disabled:', error && error.message);
++                this._robot = null;
++            }
++        }
++
++        return this._robot;
++    }
++
++    /**
+      * Shows the default consent dialog: a native, modal message box parented to
+      * the meeting window. Web content can neither render, click nor dismiss it,
+      * which is the point - it holds even if both the Jitsi Meet iframe and the
+@@ -176,6 +201,10 @@
+      * @returns {Promise<Object>} `{ result: true }` on success, otherwise `{ error }`.
+      */
+     async _handleStart(event, sourceId) {
++        if (!this._getRobot()) {
++            return { error: `Error: remote control is not available on ${process.platform}` };
++        }
++
+         if (this._consentPending) {
+             return { error: 'Error: a remote control request is already pending' };
+         }
+@@ -239,7 +268,11 @@
+             return;
+         }
+
+-        const robot = this._robot;
++        const robot = this._getRobot();
++
++        if (!robot) {
++            return;
++        }
+
+         // NOTE: robotjs throws on input it doesn't recognize (an unknown key or
+         // modifier, for instance). Now that it runs here rather than in the
+@@ -382,6 +415,26 @@
+                         displayId = Number(idArr[0]);
+                     }
+                     return displays.find(display => display.id === displayId);
++                } else if (process.platform === 'openharmony') {
++                    // OpenHarmony source ids follow the Chromium/Electron
++                    // "screen:<displayId>[:<unit>]" shape. Match the display id
++                    // first and fall back to the display index for older IDs.
++                    const [ firstPart ] = parsedSourceId.split(':');
++                    const numericId = Number(firstPart);
++
++                    if (!Number.isNaN(numericId)) {
++                        const byId = displays.find(display => display.id === numericId);
++
++                        if (byId) {
++                            return byId;
++                        }
++
++                        if (Number.isInteger(numericId) && numericId >= 0 && numericId < displays.length) {
++                            return displays[numericId];
++                        }
++                    }
++
++                    return undefined;
+                 } else {
+                     return undefined;
+                 }

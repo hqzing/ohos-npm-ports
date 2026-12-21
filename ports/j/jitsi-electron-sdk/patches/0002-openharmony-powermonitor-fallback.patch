@@ -1,0 +1,18 @@
+diff --git a/powermonitor/main.js b/powermonitor/main.js
+--- a/powermonitor/main.js
++++ b/powermonitor/main.js
+@@ -90,8 +90,14 @@
+
+         switch (data && data.type) {
+             case METHODS.queryIdleState:
++                if (typeof powerMonitor.getSystemIdleState !== 'function') {
++                    return { id, error: 'Power monitor idle state is not supported', type: 'response' };
++                }
+                 return { id, result: powerMonitor.getSystemIdleState(data.idleThreshold), type: 'response' };
+             case METHODS.queryIdleTime:
++                if (typeof powerMonitor.getSystemIdleTime !== 'function') {
++                    return { id, error: 'Power monitor idle time is not supported', type: 'response' };
++                }
+                 return { id, result: powerMonitor.getSystemIdleTime(), type: 'response' };
+             default: {
+                 const error = 'Unknown event type!';

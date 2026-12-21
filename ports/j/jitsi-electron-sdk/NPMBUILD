@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+pkgname="jitsi-electron-sdk"
+upstream="@jitsi/electron-sdk"
+version="10.0.8"
+revision=1
+source="https://registry.npmjs.org/@jitsi/electron-sdk/-/electron-sdk-10.0.8.tgz"
+sha256="f3f47fd2bc8bb8c42f72928d712a8a8b4617907e48493843105cf62f23bac174"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  build_dir="$NPMBUILD_WORK_DIR"
+  package_dir="$build_dir/${pkgname}-${version}"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # @jitsi/robotjs ships X11/libXtst desktop bindings and cannot build on
+  # OpenHarmony. Keep it optional so desktop installs retain remote control
+  # while OpenHarmony skips the native module and reports a graceful error.
+  manifest_remove_dependency dependencies package.json '@jitsi/robotjs'
+  manifest_set_dependency optionalDependencies package.json '@jitsi/robotjs' '^0.6.15'
+
+  # Defer loading robotjs until a session starts, resolve OpenHarmony
+  # multi-display source ids, and guard optional powerMonitor queries.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-optional-robotjs.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-powermonitor-fallback.patch"
+
+  grep -q "this._robot = undefined;" remotecontrol/main.js
+  grep -q "_getRobot()" remotecontrol/main.js
+  grep -q "process.platform === 'openharmony'" remotecontrol/main.js
+  grep -q "remote control is not available on" remotecontrol/main.js
+  grep -q "Power monitor idle state is not supported" powermonitor/main.js
+  grep -q "Power monitor idle time is not supported" powermonitor/main.js
+
+  local files=(
+    main/index.js
+    preload/index.js
+    renderer/index.js
+    renderer/index.mjs
+    helpers/functions.js
+    helpers/ipcRouter.js
+    install.js
+    pip/bridge.js
+    pip/constants.js
+    pip/main.js
+    pip/renderer.js
+    popupsconfig/PopupsConfigRegistry.js
+    popupsconfig/constants.js
+    popupsconfig/functions.js
+    popupsconfig/main.js
+    popupsconfig/renderer.js
+    powermonitor/bridge.js
+    powermonitor/constants.js
+    powermonitor/main.js
+    powermonitor/renderer.js
+    remotecontrol/bridge.js
+    remotecontrol/constants.js
+    remotecontrol/main.js
+    remotecontrol/renderer.js
+    screensharing/bridge.js
+    screensharing/constants.js
+    screensharing/main.js
+    screensharing/preload.js
+    screensharing/renderer.js
+    screensharing/screenSharingTracker.js
+    screensharing/utils.js
+  )
+
+  local file
+  for file in "${files[@]}"; do
+    node --check "$file"
+  done
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(Object.hasOwn(pkg.dependencies ?? {}, '@jitsi/robotjs'), false, 'robotjs must not be a hard dependency');
+assert.equal(pkg.optionalDependencies?.['@jitsi/robotjs'], '^0.6.15', 'robotjs must remain optional for desktop installs');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.exports?.['./main'], './main/index.js');
+assert.equal(pkg.exports?.['./preload'], './preload/index.js');
+assert.equal(pkg.exports?.['./renderer']?.require, './renderer/index.js');
+assert.equal(pkg.exports?.['./renderer']?.import, './renderer/index.mjs');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s prebuilds/win32-x64/@jitsi+electron-sdk.node
+  test -s prebuilds/win32-arm64/@jitsi+electron-sdk.node
+
+  local files=(
+    main/index.js
+    preload/index.js
+    renderer/index.js
+    renderer/index.mjs
+    helpers/functions.js
+    helpers/ipcRouter.js
+    install.js
+    pip/bridge.js
+    pip/constants.js
+    pip/main.js
+    pip/renderer.js
+    popupsconfig/PopupsConfigRegistry.js
+    popupsconfig/constants.js
+    popupsconfig/functions.js
+    popupsconfig/main.js
+    popupsconfig/renderer.js
+    powermonitor/bridge.js
+    powermonitor/constants.js
+    powermonitor/main.js
+    powermonitor/renderer.js
+    remotecontrol/bridge.js
+    remotecontrol/constants.js
+    remotecontrol/main.js
+    remotecontrol/renderer.js
+    screensharing/bridge.js
+    screensharing/constants.js
+    screensharing/main.js
+    screensharing/preload.js
+    screensharing/renderer.js
+    screensharing/screenSharingTracker.js
+    screensharing/utils.js
+  )
+
+  local file
+  for file in "${files[@]}"; do
+    test -s "$file"
+    node --check "$file"
+  done
+
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "this._robot = undefined;" remotecontrol/main.js
+  grep -q "_getRobot()" remotecontrol/main.js
+  grep -q "process.platform === 'openharmony'" remotecontrol/main.js
+  grep -q "remote control is not available on" remotecontrol/main.js
+  grep -q "Power monitor idle state is not supported" powermonitor/main.js
+  grep -q "Power monitor idle time is not supported" powermonitor/main.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(Object.hasOwn(pkg.dependencies ?? {}, '@jitsi/robotjs'), false, 'robotjs must not be a hard dependency');
+assert.equal(pkg.optionalDependencies?.['@jitsi/robotjs'], '^0.6.15', 'robotjs must remain optional for desktop installs');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.exports?.['./main'], './main/index.js');
+assert.equal(pkg.exports?.['./preload'], './preload/index.js');
+assert.equal(pkg.exports?.['./renderer']?.require, './renderer/index.js');
+assert.equal(pkg.exports?.['./renderer']?.import, './renderer/index.mjs');
+assert.ok(!Object.hasOwn(pkg.exports ?? {}, '.'), 'upstream default entry must not be introduced');
+NODE
+}
