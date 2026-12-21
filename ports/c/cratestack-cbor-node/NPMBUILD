@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+pkgname="cratestack-cbor-node"
+upstream="@cratestack/cbor-node"
+version="0.25.0"
+revision=1
+source="https://registry.npmjs.org/@cratestack/cbor-node/-/cbor-node-${version}.tgz"
+sha256="aeedffaa004263e479bfc588be8462d5cbfcfd55b159e4f09d4effedb1c4df6f"
+resource "upstream_source" \
+  "https://codeload.github.com/cratestack/cratestack/tar.gz/refs/tags/v${version}" \
+  "e9016b17b46449c1086f92bdcb6795f0a62a8a9b11ad522e7ff49bf38dbfdff8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="cratestack-cbor-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  # The container uses Harmonybrew's native OpenHarmony Rust toolchain; drop
+  # upstream's rustup channel pin so cargo never tries to install another one.
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p cratestack-cbor-napi -j "${CARGO_BUILD_JOBS:-2}"
+  cargo test --locked --release -p cratestack-cbor-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcratestack_cbor_napi.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libcratestack_cbor_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream's generated napi-rs loader already dispatches OpenHarmony arm64
+  # to the package-local binding before falling back to optional packages.
+  node --check native.mjs
+  node --check dist/index.js
+  node --check dist/cose.js
+  grep -q "process.platform === 'openharmony'" native.mjs
+  grep -q "./${native_binary}" native.mjs
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  # dist/cose.js imports CoseFailure at runtime; upstream only declared the
+  # package as a devDependency, so installed consumers need it declared here.
+  manifest_set_dependency dependencies package.json "@cratestack/ts-types" "${version}"
+
+  node --input-type=module - "$package_dir" "$version" "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { lstatSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [root, version, binary] = process.argv.slice(2);
+const manifestPath = path.join(root, 'package.json');
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.equal(pkg.exports['./cose'].import, './dist/cose.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'published files must include dist');
+assert.ok(pkg.files.includes('native.mjs'), 'published files must include native.mjs');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.dependencies?.['@cratestack/ts-types'], version, 'COSE wrapper must declare its runtime dependency');
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const require = createRequire(import.meta.url);
+const api = await import(pathToFileURL(path.join(root, 'dist/index.js')).href);
+assert.equal(api.cborCodec.contentType, 'application/cbor');
+const value = { hello: 'world', count: 1, nested: [1, 2, null] };
+const bytes = api.cborCodec.encode(value);
+assert.equal(Buffer.from(bytes).toString('hex'), 'a365636f756e74016568656c6c6f65776f726c64666e6573746564830102f6');
+assert.deepEqual(api.cborCodec.decode(bytes), value);
+assert.equal(Buffer.from(api.cborCodec.encode(null)).toString('hex'), 'f6');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(loaded.includes(binaryPath), `loader must select ${binary}, loaded: ${loaded.join(', ')}`);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check native.mjs
+  node --check dist/index.js
+  node --check dist/cose.js
+  grep -q "process.platform === 'openharmony'" native.mjs
+  grep -q "./${native_binary}" native.mjs
+
+  node --input-type=module - "$package_dir" "$version" "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { lstatSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.equal(pkg.exports['./cose'].import, './dist/cose.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'published files must include dist');
+assert.ok(pkg.files.includes('native.mjs'), 'published files must include native.mjs');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.dependencies?.['@cratestack/ts-types'], version, 'COSE wrapper must declare its runtime dependency');
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 7, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const upstream = await import(pathToFileURL(path.join(root, 'native.mjs')).href);
+assert.equal(upstream.__napiBindingTarget, 'native');
+for (const name of ['ClientEnvelope', 'CompactKeys', 'PendingSeal', 'StreamOpener', 'canonicalQuery', 'contractHeaderValue', 'decode', 'encode', 'pinnedServerKeys']) {
+  assert.ok(upstream[name], `missing native export ${name}`);
+}
+
+const api = await import(pathToFileURL(path.join(root, 'dist/index.js')).href);
+assert.equal(api.cborCodec.contentType, 'application/cbor');
+const value = { a: null, b: [1, 'x'] };
+const bytes = api.cborCodec.encode(value);
+assert.equal(Buffer.from(bytes).toString('hex'), 'a26161f6616282016178');
+assert.deepEqual(api.cborCodec.decode(bytes), value);
+assert.throws(() => api.cborCodec.decode(new Uint8Array([0x1b])));
+const nested = (depth) => {
+  const result = new Uint8Array(depth + 1).fill(0x81);
+  result[depth] = 0x01;
+  return result;
+};
+assert.deepEqual(api.cborCodec.decode(nested(128)), Array(128).fill(0).reduce((v) => [v], 1));
+assert.throws(() => api.cborCodec.decode(nested(129)), /nesting too deep/);
+assert.throws(() => api.cborCodec.decode(nested(8000)), RangeError);
+const artifact = '8301818466616d6f756e74006269640081846873686f702e707574582007070707070707070707070707070707070707070707070707070707070707070100';
+const hex = (text) => Uint8Array.from(Buffer.from(text, 'hex'));
+const keys = await api.createCompactKeys(hex(artifact));
+assert.equal(Buffer.from(keys.toCompact(hex('a2626964616166616d6f756e7405'), 'shop.put', 'request')).toString('hex'), 'a20161610005');
+assert.equal(keys.toCompactJson('{"id":"a","amount":5}', 'shop.put', 'request'), '{"1":"a","0":5}');
+assert.equal(keys.selector('shop.put'), 'BwcHBwcHBwc');
+JS
+}
