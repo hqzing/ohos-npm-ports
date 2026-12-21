@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+pkgname="zerob13-nativekit"
+upstream="@zerob13/nativekit"
+version="0.6.3"
+revision=1
+source="https://registry.npmjs.org/@zerob13/nativekit/-/nativekit-0.6.3.tgz"
+sha256="6859b0db380bb35a27d52a4a0c40b5a1571df7ad547d693cc69c8ba4c2816cf3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+addon_rel="prebuilds/openharmony-arm64/node.napi.armv8.node"
+
+prepare() {
+  extract_source "$package_dir"
+  # Node 26 headers require C++20 <source_location>, absent from the image's
+  # default clang 15. Use llvm@22 so the addon's libc++ ABI matches node.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    node-gyp@13.0.1 node-addon-api@8.9.0 node-gyp-build@4.8.4
+}
+
+build() {
+  local brew_prefix llvm_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="${brew_prefix}/opt/llvm@22/bin"
+  export CC="${llvm_bin}/clang"
+  export CXX="${llvm_bin}/clang++"
+  export PATH="${llvm_bin}:${brew_prefix}/opt/lld@22/bin:${tools_dir}/node_modules/.bin:${PATH}"
+  export NODE_PATH="${tools_dir}/node_modules"
+  export GYP_DEFINES="OS=openharmony"
+
+  cd "$package_dir"
+
+  # Select the OpenHarmony platform tail in both build systems and make the
+  # 8-byte native handle contract match the JavaScript wrapper.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-platform.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-cmake.patch"
+  grep -q "OS=='openharmony'" binding.gyp
+  grep -q 'src/common/openharmony/image_utils.cpp' binding.gyp
+  grep -q 'src/apps/openharmony/icon.cpp' CMakeLists.txt
+  grep -q '!defined(__OHOS__)' src/overlay/overlay_manager.cc
+
+  mkdir -p src/apps/openharmony src/common/openharmony src/overlay/openharmony src/windows/openharmony
+  cp "$NPMBUILD_DIR/ohos/icon.cpp" src/apps/openharmony/icon.cpp
+  cp "$NPMBUILD_DIR/ohos/image_utils.h" "$NPMBUILD_DIR/ohos/image_utils.cpp" src/common/openharmony/
+  cp "$NPMBUILD_DIR/ohos/overlay_window.cpp" src/overlay/openharmony/overlay_window.cpp
+  cp "$NPMBUILD_DIR/ohos/window_query.cpp" src/windows/openharmony/window_query.cpp
+
+  node-gyp rebuild --nodedir="${brew_prefix}" --jobs=max
+  test -s build/Release/nativekit.node
+  grep -a -q 'OH_WindowManager_GetAllMainWindowInfo' build/Release/nativekit.node
+  grep -a -q 'OH_NativeDisplayManager_GetDefaultDisplayId' build/Release/nativekit.node
+
+  mkdir -p "${addon_rel%/*}"
+  cp build/Release/nativekit.node "$addon_rel"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_rel"
+  chmod 0644 "$addon_rel"
+  rm -rf build
+
+  # Publish on OpenHarmony while preserving the upstream desktop prebuilds.
+  # Electron is only needed at runtime by Electron hosts, not by plain Node
+  # package consumers or the OpenHarmony test environment.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const platforms = Array.isArray(pkg.os) ? [...pkg.os] : [];
+if (!platforms.includes('openharmony')) platforms.push('openharmony');
+pkg.os = platforms;
+delete pkg.packageManager;
+const meta = pkg.peerDependenciesMeta ?? {};
+meta.electron = { ...(meta.electron ?? {}), optional: true };
+pkg.peerDependenciesMeta = meta;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check dist/index.cjs
+  node --check dist/index.js
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+
+  node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+for (const platform of ['darwin', 'linux', 'win32']) {
+  assert.ok(pkg.os.includes(platform), `os must keep ${platform}`);
+}
+assert.equal(pkg.packageManager, undefined);
+assert.equal(pkg.peerDependencies?.electron, '>=28.0.0');
+assert.equal(pkg.peerDependenciesMeta?.electron?.optional, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.ok(pkg.files.includes('src/'));
+assert.equal(pkg.main, './dist/index.cjs');
+assert.equal(pkg.module, './dist/index.js');
+const addon = path.resolve(addonRel);
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const resolved = path.resolve(require('node-gyp-build').path(process.cwd()));
+assert.equal(resolved, addon, 'node-gyp-build must select the OpenHarmony prebuild');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s src/apps/openharmony/icon.cpp
+  test -s src/common/openharmony/image_utils.h
+  test -s src/common/openharmony/image_utils.cpp
+  test -s src/overlay/openharmony/overlay_window.cpp
+  test -s src/windows/openharmony/window_query.cpp
+  for file in \
+    dist/index.cjs \
+    dist/index.js \
+    dist/index.d.ts \
+    prebuilds/darwin-arm64/node.napi.armv8.node \
+    prebuilds/darwin-x64/node.napi.node \
+    prebuilds/linux-arm64/node.napi.armv8.node \
+    prebuilds/linux-x64/node.napi.node \
+    prebuilds/win32-x64/node.napi.node \
+    "$addon_rel"
+  do
+    test -s "$file"
+  done
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "OS=='openharmony'" binding.gyp
+  grep -q 'src/common/openharmony/image_utils.cpp' binding.gyp
+  grep -q 'src/apps/openharmony/icon.cpp' CMakeLists.txt
+  grep -q '!defined(__OHOS__)' src/overlay/overlay_manager.cc
+  grep -a -q 'OH_WindowManager_GetAllMainWindowInfo' "$addon_rel"
+  grep -a -q 'OH_NativeDisplayManager_GetDefaultDisplayId' "$addon_rel"
+  node --check dist/index.cjs
+  node --check dist/index.js
+
+  NODE_PATH="${tools_dir}/node_modules" node - "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+for (const platform of ['darwin', 'linux', 'win32']) {
+  assert.ok(pkg.os.includes(platform), `os must keep ${platform}`);
+}
+assert.equal(pkg.packageManager, undefined);
+assert.equal(pkg.peerDependencies?.electron, '>=28.0.0');
+assert.equal(pkg.peerDependenciesMeta?.electron?.optional, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+for (const entry of ['dist/', 'prebuilds/', 'src/', 'binding.gyp', 'CMakeLists.txt']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const addon = path.resolve(addonRel);
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const resolved = path.resolve(require('node-gyp-build').path(process.cwd()));
+assert.equal(resolved, addon, 'node-gyp-build must select the OpenHarmony prebuild');
+NODE
+}

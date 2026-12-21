@@ -1,0 +1,47 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -45,19 +45,27 @@
+ if(UNIX AND NOT APPLE)
+-  list(APPEND NATIVEKIT_SOURCES
+-    src/apps/linux/icon.cpp
+-    src/common/linux/image_utils.cpp
+-    src/overlay/linux/overlay_window.cpp
+-    src/windows/linux/window_query.cpp
+-  )
+-
+-  find_package(PkgConfig REQUIRED)
+-  pkg_check_modules(
+-    LINUX_DEPS
+-    REQUIRED
+-    IMPORTED_TARGET
+-    gdk-pixbuf-2.0
+-    gio-unix-2.0
+-    xcb
+-    xcb-randr
+-  )
++  if(CMAKE_SYSTEM_NAME MATCHES "OHOS|OpenHarmony" OR CMAKE_CXX_COMPILER_TARGET MATCHES "ohos")
++    list(APPEND NATIVEKIT_SOURCES
++      src/apps/openharmony/icon.cpp
++      src/common/openharmony/image_utils.cpp
++      src/overlay/openharmony/overlay_window.cpp
++      src/windows/openharmony/window_query.cpp
++    )
++  else()
++    list(APPEND NATIVEKIT_SOURCES
++      src/apps/linux/icon.cpp
++      src/common/linux/image_utils.cpp
++      src/overlay/linux/overlay_window.cpp
++      src/windows/linux/window_query.cpp
++    )
++    find_package(PkgConfig REQUIRED)
++    pkg_check_modules(
++      LINUX_DEPS
++      REQUIRED
++      IMPORTED_TARGET
++      gdk-pixbuf-2.0
++      gio-unix-2.0
++      xcb
++      xcb-randr
++    )
++  endif()
+ endif()

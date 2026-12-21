@@ -1,0 +1,28 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -88,6 +88,14 @@
+           "libraries": [
+             "<!@(pkg-config --libs gdk-pixbuf-2.0 gio-unix-2.0 xcb xcb-randr)"
+           ]
++        }],
++        ["OS=='openharmony'", {
++          "sources": [
++            "src/apps/openharmony/icon.cpp",
++            "src/common/openharmony/image_utils.cpp",
++            "src/overlay/openharmony/overlay_window.cpp",
++            "src/windows/openharmony/window_query.cpp"
++          ]
+         }]
+       ]
+     }
+--- a/src/overlay/overlay_manager.cc
++++ b/src/overlay/overlay_manager.cc
+@@ -162,7 +162,7 @@
+     throw std::invalid_argument("windowHandle must be a Buffer");
+   }
+   const auto buffer = value.As<Napi::Buffer<std::uint8_t>>();
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__OHOS__)
+   if (buffer.Length() != sizeof(std::uint32_t)) {
+     throw std::invalid_argument("windowHandle has an unexpected size");
+   }
