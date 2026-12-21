@@ -1,0 +1,12 @@
+--- a/package.json
++++ b/package.json
+@@ -18,7 +18,8 @@
+     "darwin",
+     "linux",
+     "freebsd",
+-    "win32"
++    "win32",
++    "openharmony"
+   ],
+   "type": "commonjs",
+   "scripts": {

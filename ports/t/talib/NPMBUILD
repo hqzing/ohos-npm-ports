@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+pkgname="talib"
+upstream="talib"
+version="2.0.6"
+revision=1
+source="https://registry.npmjs.org/talib/-/talib-2.0.6.tgz"
+sha256="a3163412e4ddd03db05a5ef7f25fa126b07a53f90cbb548a24349175c7db480c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+node_gyp_version="13.2.0"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+
+prepare() {
+  # Node 26 headers need C++20 <source_location>, which the SDK clang 15
+  # cannot parse; llvm@22 matches the libc++ ABI used to build Node.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin jobs archive
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  jobs="${JOBS:-$(nproc)}"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-package.patch"
+  grep -q 'OS=="linux" or OS=="openharmony"' binding.gyp
+  grep -q '"openharmony"' package.json
+
+  # The npm tarball ships Mach-O objects and archives built on macOS. Remove
+  # every prebuilt artifact so the bundled C sources are rebuilt for OHOS.
+  rm -rf build
+  rm -f src/lib/temp/csr/*.o src/lib/temp/csr/*.obj
+  rm -f src/lib/lib/*.a src/lib/lib/*.lib
+
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  # Compile TA-Lib's static C libraries and link the NAN addon with node-gyp.
+  make -C src/lib/make/csr/linux/g++ -j"$jobs" CC="$CC" CXX="$CXX"
+  for archive in \
+    src/lib/lib/libta_abstract_csr.a \
+    src/lib/lib/libta_func_csr.a \
+    src/lib/lib/libta_common_csr.a \
+    src/lib/lib/libta_libc_csr.a; do
+    test -s "$archive"
+  done
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    "node-gyp@${node_gyp_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs="$jobs"
+
+  test -s build/Release/talib.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/talib.node
+  chmod 0644 build/Release/talib.node
+
+  # Keep only the OpenHarmony addon at the path probed by index.js/index.mjs.
+  find build -mindepth 1 -maxdepth 1 ! -name Release -exec rm -rf {} +
+  find build/Release -mindepth 1 -maxdepth 1 ! -name talib.node -exec rm -rf {} +
+
+  # Ship the built addon without install-time compilation or build-only files.
+  rm -rf binding.gyp src examples node_modules package-lock.json "$tools_dir"
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json nan
+  manifest_set_files package.json \
+    index.js index.mjs index.d.ts Readme.md COPYING HISTORY \
+    build/Release/talib.node
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  node --check index.mjs
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addon = path.resolve('build/Release/talib.node');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const talib = require('./');
+assert.equal(talib.version, '1.1.6');
+assert.ok(Array.isArray(talib.functions) && talib.functions.length >= 161);
+assert.equal(typeof talib.execute, 'function');
+assert.equal(typeof talib.explain, 'function');
+const result = talib.execute({
+  name: 'SMA',
+  startIdx: 0,
+  endIdx: 4,
+  inReal: [1, 2, 3, 4, 5],
+  optInTimePeriod: 3,
+});
+assert.equal(result.begIndex, 2);
+assert.equal(result.nbElement, 3);
+assert.deepEqual(result.result.outReal, [2, 3, 4]);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s build/Release/talib.node
+  test ! -L build/Release/talib.node
+  test ! -e binding.gyp
+  test ! -e src
+  test ! -e examples
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e build/Makefile
+  test ! -d build/Release/obj.target
+  test ! -d "$tools_dir"
+
+  node --check index.js
+  node --check index.mjs
+  grep -q "require('./build/Release/talib.node')" index.js
+  grep -q "require('./build/Release/talib.node')" index.mjs
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+assert.equal(pkg.gypfile, false);
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.nan, undefined);
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const entry of ['index.js', 'index.mjs', 'index.d.ts', 'Readme.md', 'COPYING', 'HISTORY', 'build/Release/talib.node']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not trigger install-time node-gyp rebuild');
+assert.deepEqual(pkg.exports, {
+  '.': {
+    types: './index.d.ts',
+    require: './index.js',
+    import: './index.mjs',
+  },
+});
+
+const addon = path.resolve('build/Release/talib.node');
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const talib = require('./');
+assert.ok(require.cache[addon], 'loader did not select the packaged OpenHarmony addon');
+assert.equal(talib.version, '1.1.6');
+assert.equal(typeof talib.explain, 'function');
+assert.equal(typeof talib.execute, 'function');
+const sma = talib.execute({
+  name: 'SMA',
+  startIdx: 0,
+  endIdx: 4,
+  inReal: [1, 2, 3, 4, 5],
+  optInTimePeriod: 3,
+});
+assert.equal(sma.begIndex, 2);
+assert.equal(sma.nbElement, 3);
+assert.deepEqual(sma.result.outReal, [2, 3, 4]);
+NODE
+}

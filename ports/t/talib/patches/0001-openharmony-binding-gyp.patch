@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -8,7 +8,7 @@
+             "<!(node -e \"require('nan')\")"
+         ],
+         'conditions': [
+-            ['OS=="linux"', {
++            ['OS=="linux" or OS=="openharmony"', {
+                 "libraries": [
+                     "../src/lib/lib/libta_abstract_csr.a",
+                     "../src/lib/lib/libta_func_csr.a",
