@@ -1,0 +1,22 @@
+--- a/dist/kit/surfpool.js
++++ b/dist/kit/surfpool.js
+@@ -97,7 +97,7 @@
+         // only needed in embedded mode, and the signer package is only needed
+         // for the payer this mode installs.
+         const [{ Surfnet }, { payer: payerPlugin }] = await Promise.all([
+-            Promise.resolve().then(() => __importStar(require('@solana/surfpool'))),
++            Promise.resolve().then(() => __importStar(require('../index.js'))),
+             Promise.resolve().then(() => __importStar(require('@solana/kit-plugin-signer'))),
+         ]);
+         const surfnet = surfnetConfig ? Surfnet.startWithConfig(surfnetConfig) : Surfnet.start();
+--- a/dist/kit/esm/surfpool.js
++++ b/dist/kit/esm/surfpool.js
+@@ -61,7 +61,7 @@
+         // only needed in embedded mode, and the signer package is only needed
+         // for the payer this mode installs.
+         const [{ Surfnet }, { payer: payerPlugin }] = await Promise.all([
+-            import('@solana/surfpool'),
++            import('../../index.js').then((module) => ({ Surfnet: module.Surfnet ?? module.default?.Surfnet })),
+             import('@solana/kit-plugin-signer'),
+         ]);
+         const surfnet = surfnetConfig ? Surfnet.startWithConfig(surfnetConfig) : Surfnet.start();

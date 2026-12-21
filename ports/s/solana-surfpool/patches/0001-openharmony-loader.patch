@@ -1,0 +1,29 @@
+--- a/dist/internal.js
++++ b/dist/internal.js
+@@ -163,6 +163,26 @@
+       loadError = e
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'surfpool-sdk.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./surfpool-sdk.openharmony-arm64.node')
++          } else {
++            throw new Error('OpenHarmony binding not found: surfpool-sdk.openharmony-arm64.node')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'linux':
+     switch (arch) {
+       case 'x64':

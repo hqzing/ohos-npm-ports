@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+pkgname="solana-surfpool"
+upstream="@solana/surfpool"
+version="1.11.0"
+revision=1
+source="https://registry.npmjs.org/@solana/surfpool/-/surfpool-${version}.tgz"
+sha256="751c0d7c4656ff5c225aa7d08426f1944a3b0f1f59bfd99547d600b5b84eefbf"
+resource "upstream_source" \
+  "https://codeload.github.com/solana-foundation/surfpool/tar.gz/refs/tags/v${version}" \
+  "0a3a8a8ec43b62135ebea03f3f0f72cc44259a9a6f4a7b8122eecf112ede1547"
+resource "agave_fs" \
+  "https://static.crates.io/crates/agave-fs/agave-fs-4.3.2.crate" \
+  "0f928ec576905aec2d5c3f8a7e1435a729078d5a6c6708c43cd8e904d757c523"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binding="surfpool-sdk.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball provides the published JavaScript loaders, generated kit
+  # declarations and TypeScript API surface. The matching GitHub tag provides
+  # the Rust workspace needed to build the native N-API binding locally.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "agave_fs" "$source_dir/vendor/agave-fs"
+}
+
+build() {
+  local rust_host
+  rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+  if [ "$rust_host" != "aarch64-unknown-linux-ohos" ]; then
+    echo "Expected an aarch64-unknown-linux-ohos Rust host, got: ${rust_host}" >&2
+    exit 1
+  fi
+
+  cd "$source_dir"
+  # agave-fs only gates its statx probe on musl; OpenHarmony libc also lacks
+  # the statx binding, so vendor and patch it to use the open-probe fallback.
+  (cd vendor/agave-fs && patch -p1 <"$NPMBUILD_DIR/patches/0003-agave-fs-openharmony-direct-io.patch")
+  patch -p1 <"$NPMBUILD_DIR/patches/0004-workspace-vendor-agave-fs.patch"
+  # Upstream pins an unrelated rustup toolchain in rust-toolchain; the
+  # container's Harmonybrew Rust already targets OpenHarmony natively.
+  rm -f rust-toolchain
+  export CARGO_TARGET_DIR="$build_dir/target"
+  export CARGO_NET_RETRY=5
+  cargo build --locked --release -p surfpool-sdk-node
+  test -s "$build_dir/target/release/libsurfpool_sdk_node.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-kit-package-resolution.patch"
+
+  # Upstream ships desktop prebuilds only; bundle the source-built OpenHarmony
+  # binding in the main package where the loader looks for it.
+  cp "$build_dir/target/release/libsurfpool_sdk_node.so" "dist/${native_binding}"
+  llvm-strip --strip-all "dist/${native_binding}"
+  chmod 0644 "dist/${native_binding}"
+  test -s "dist/${native_binding}"
+
+  # Verify the patched loaders select the packaged OpenHarmony binding and
+  # resolve the package-local main entry instead of the upstream package name.
+  grep -q "case 'openharmony':" dist/internal.js
+  grep -q "require('./${native_binding}')" dist/internal.js
+  grep -q "require('../index.js')" dist/kit/surfpool.js
+  grep -q "import('../../index.js')" dist/kit/esm/surfpool.js
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json "dist/${native_binding}"
+
+  # The generated kit declarations refer to the upstream package name, which
+  # does not exist for standalone @ohos-npm-ports consumers. Point the type-only
+  # imports at the package's own declaration entry.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+for (const [file, target] of [
+  ['dist/kit/surfpool.d.ts', '../index.js'],
+  ['dist/kit/esm/surfpool.d.ts', '../../index.js'],
+]) {
+  const before = fs.readFileSync(file, 'utf8');
+  const after = before
+    .replaceAll("'@solana/surfpool'", `'${target}'`)
+    .replaceAll('"@solana/surfpool"', `"${target}"`);
+  assert.ok(!after.includes("'@solana/surfpool'"), `${file} still imports the upstream package name`);
+  assert.ok(!after.includes('"@solana/surfpool"'), `${file} still imports the upstream package name`);
+  fs.writeFileSync(file, after);
+}
+NODE
+
+  node - "${version}" "${native_binding}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const binary = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+assert.ok(pkg.files.includes('dist/**'), 'published dist tree must remain available');
+assert.ok(pkg.files.includes(`dist/${binary}`), 'OpenHarmony binding must be published');
+for (const name of [
+  '@solana/surfpool-darwin-x64',
+  '@solana/surfpool-darwin-arm64',
+  '@solana/surfpool-linux-x64-gnu',
+]) {
+  assert.equal(pkg.optionalDependencies?.[name], version, `optional dependency ${name} drifted`);
+}
+const bindingPath = `dist/${binary}`;
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+NODE
+
+  node --check dist/index.js
+  node --check dist/internal.js
+  node --check dist/kit/index.js
+  node --check dist/kit/surfpool.js
+  node --check dist/kit/cheatcodes.js
+  node --check dist/kit/json.js
+  node --check dist/kit/esm/index.js
+  node --check dist/kit/esm/surfpool.js
+  node --check dist/kit/esm/cheatcodes.js
+  node --check dist/kit/esm/json.js
+  test -s dist/kit/surfpool.d.ts
+  test -s dist/kit/esm/surfpool.d.ts
+  test ! -L "dist/${native_binding}"
+}

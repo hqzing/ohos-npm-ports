@@ -1,0 +1,13 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -205,2 +205,3 @@
+ [patch.crates-io]
++agave-fs = { path = "vendor/agave-fs" }
+ # Local
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -324,4 +324,2 @@
+ version = "4.3.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0f928ec576905aec2d5c3f8a7e1435a729078d5a6c6708c43cd8e904d757c523"
+ dependencies = [

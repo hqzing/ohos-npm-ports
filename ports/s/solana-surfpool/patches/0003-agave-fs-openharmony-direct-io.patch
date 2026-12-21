@@ -1,0 +1,27 @@
+--- a/src/metadata.rs
++++ b/src/metadata.rs
+@@ -1,5 +1,5 @@
+ /// Utilities for querying filesystem metadata, including direct I/O support.
+-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
++#[cfg(all(target_os = "linux", not(any(target_env = "musl", target_env = "ohos"))))]
+ use std::{ffi::CString, mem};
+ #[cfg(target_os = "linux")]
+ use std::{fs, path::PathBuf};
+@@ -53,7 +53,7 @@
+ fn check_direct_io_for_file(file: &Path) -> io::Result<DirectIoSupport> {
+     // statx with STATX_DIOALIGN is the preferred check, but libc does not expose
+     // statx on musl (requires musl >= 1.2.3), so skip it there.
+-    #[cfg(not(target_env = "musl"))]
++    #[cfg(not(any(target_env = "musl", target_env = "ohos")))]
+     {
+         let statx_result = check_direct_io_via_statx(file);
+         if !matches!(&statx_result, Ok(DirectIoSupport::Uncertain)) {
+@@ -74,7 +74,7 @@
+ /// Returns `Ok(Supported)` when `stx_dio_mem_align != 0` (DIO supported),
+ /// `Ok(Unsupported)` when `STATX_DIOALIGN` is set but DIO is not supported, or
+ /// `Ok(Uncertain)` when the kernel did not populate `STATX_DIOALIGN` fields (kernel < 6.1).
+-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
++#[cfg(all(target_os = "linux", not(any(target_env = "musl", target_env = "ohos"))))]
+ fn check_direct_io_via_statx(path: &Path) -> io::Result<DirectIoSupport> {
+     let path_cstr = CString::new(path.as_os_str().as_encoded_bytes())
+         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a null byte"))?;
