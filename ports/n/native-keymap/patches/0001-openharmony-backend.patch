@@ -1,0 +1,78 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,4 +1,7 @@
+ {
++  "variables": {
++    "is_openharmony%": "<!(node -p \"process.platform === 'openharmony' ? 'true' : 'false'\")"
++  },
+   "targets": [
+     {
+       "target_name": "keymapping",
+@@ -32,7 +35,7 @@
+         }
+       },
+       "conditions": [
+-        ['OS=="linux"', {
++        ['OS=="linux" and is_openharmony=="false"', {
+           "sources": [
+             "deps/chromium/x/keysym_to_unicode.cc",
+             "src/keyboard_x.cc"
+@@ -62,6 +65,20 @@
+             }]
+           ]
+         }],
++        ['OS=="openharmony" or is_openharmony=="true"', {
++          "sources": [
++            "src/keyboard_openharmony.cc"
++          ],
++          "defines": [
++            "NATIVE_KEYMAP_OPENHARMONY"
++          ],
++          "cflags": [
++            "-O2", "-fstack-protector-strong"
++          ],
++          "libraries": [
++            "-ldl"
++          ]
++        }],
+         ['OS=="freebsd"', {
+           "sources": [
+             "deps/chromium/x/keysym_to_unicode.cc",
+--- a/src/keymapping.cc
++++ b/src/keymapping.cc
+@@ -3,8 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+
+-#define NODE_API_EXPERIMENTAL_NOGC_ENV_OPT_OUT
+-#include <node.h>
++#include <node_api.h>
+ #include <map>
+
+ #include "keymapping.h"
+@@ -92,6 +91,12 @@
+
+   napi_value func = args[0];
+
++#ifdef NATIVE_KEYMAP_OPENHARMONY
++  if (!CanRegisterKeyboardLayoutChangeListener()) {
++    return napi_fetch_undefined(env);
++  }
++#endif
++
+   napi_value resource_name;
+   NAPI_CALL(env, napi_create_string_utf8(env, "onDidChangeKeyboardLayoutCallback", NAPI_AUTO_LENGTH, &resource_name));
+
+--- a/src/keymapping.h
++++ b/src/keymapping.h
+@@ -58,6 +58,10 @@
+ napi_value GetKeyboardBackendsImpl(napi_env env, napi_callback_info info);
+ napi_value GetKeyboardLayoutsImpl(napi_env env, napi_callback_info info);
+
++#ifdef NATIVE_KEYMAP_OPENHARMONY
++bool CanRegisterKeyboardLayoutChangeListener();
++#endif
++
+ void InvokeNotificationCallback(NotificationCallbackData *data);
+ napi_status napi_set_named_property_string_utf8(napi_env env, napi_value object, const char *utf8_name, const char *value);
+ napi_status napi_set_named_property_int32(napi_env env, napi_value object, const char *utf8_name, int value);

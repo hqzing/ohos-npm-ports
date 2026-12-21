@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+pkgname="native-keymap"
+upstream="native-keymap"
+version="3.5.0"
+revision=1
+source="https://registry.npmjs.org/native-keymap/-/native-keymap-${version}.tgz"
+sha256="b3e7655b47416cea48983e4396ef94539d315faa3ea66dee76a5615c3cd19cce"
+dist_tag="latest"
+node_gyp_version="12.3.0"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_binary="build/Release/keymapping.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local tools_dir="$NPMBUILD_WORK_DIR/tools"
+  local node_prefix
+
+  cd "$package_dir"
+
+  # Build an OpenHarmony Input Kit backend instead of the desktop X11,
+  # Wayland, Windows, or macOS backends, and keep the addon usable with the
+  # OHOS SDK clang by including the N-API-only header.
+  cp "$NPMBUILD_DIR/files/keyboard_openharmony.cc" src/keyboard_openharmony.cc
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-backend.patch"
+
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'OS=="openharmony"' binding.gyp
+  grep -q 'src/keyboard_openharmony.cc' binding.gyp
+  grep -q '#include <node_api.h>' src/keymapping.cc
+  grep -q 'CanRegisterKeyboardLayoutChangeListener' src/keymapping.cc
+  grep -q 'NATIVE_KEYMAP_OPENHARMONY' src/keymapping.h
+  grep -q 'OH_Input_RegisterDeviceListener' src/keyboard_openharmony.cc
+  test -s src/keyboard_openharmony.cc
+  node --check index.js
+
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund "node-gyp@${node_gyp_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const keymap = require(packageDir);
+assert.equal(typeof keymap.getKeyMap, 'function');
+assert.equal(typeof keymap.getCurrentKeyboardLayout, 'function');
+assert.equal(typeof keymap.onDidChangeKeyboardLayout, 'function');
+assert.equal(typeof keymap.isISOKeyboard, 'function');
+assert.equal(typeof keymap.getKeyboardBackends, 'function');
+assert.equal(typeof keymap.getKeyboardLayouts, 'function');
+const mapping = keymap.getKeyMap();
+assert.equal(mapping.KeyA.value, 'a');
+assert.equal(mapping.KeyA.withShift, 'A');
+assert.equal(mapping.Digit1.value, '1');
+assert.equal(mapping.Digit1.withShift, '!');
+assert.equal(mapping.Minus.value, '-');
+assert.equal(mapping.Minus.withShift, '_');
+assert.equal(mapping.BracketLeft.value, '[');
+assert.equal(mapping.BracketLeft.withShift, '{');
+assert.equal(mapping.Space.value, ' ');
+const layout = keymap.getCurrentKeyboardLayout();
+assert.equal(layout.layout, 'us');
+assert.equal(layout.group, 0);
+assert.equal(layout.rules, 'evdev');
+assert.equal(keymap.getKeyboardLayouts().length, 1);
+assert.equal(keymap.getKeyboardLayouts()[0].mapping.KeyQ.value, 'q');
+const addon = path.join(packageDir, 'build/Release/keymapping.node');
+const shared = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(shared.includes(addon), `OpenHarmony addon was not loaded: ${shared.join(', ')}`);
+NODE
+
+  # Keep only the packaged addon at the path probed by the upstream loader.
+  mv "$native_binary" "$NPMBUILD_WORK_DIR/keymapping.node"
+  rm -rf build node_modules package-lock.json binding.gyp src deps
+  mkdir -p "${native_binary%/*}"
+  mv "$NPMBUILD_WORK_DIR/keymapping.node" "$native_binary"
+  chmod 0644 "$native_binary"
+
+  manifest_clear_scripts package.json
+  manifest_set_files package.json \
+    index.js \
+    index.d.ts \
+    "$native_binary" \
+    License.txt \
+    README.md \
+    ThirdPartyNotices.txt
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"gypfile": false' package.json
+  if grep -q '"install"' package.json; then
+    echo 'install script must be removed' >&2
+    exit 1
+  fi
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e binding.gyp
+  test ! -e src
+  test ! -e deps
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e build/Makefile
+  test ! -e build/Release/obj.target
+  node --check index.js
+  grep -q "require('./build/Release/keymapping')" index.js
+  grep -q "require('./build/Debug/keymapping')" index.js
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'index.d.ts',
+  'build/Release/keymapping.node',
+  'License.txt',
+  'README.md',
+  'ThirdPartyNotices.txt',
+]);
+
+const addon = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const keymap = require('./');
+const mapping = keymap.getKeyMap();
+assert.equal(mapping.KeyA.value, 'a');
+assert.equal(mapping.KeyA.withShift, 'A');
+assert.equal(mapping.Digit2.withShift, '@');
+assert.equal(mapping.Semicolon.withShift, ':');
+assert.equal(mapping.Quote.value, "'");
+assert.equal(mapping.Quote.withShift, '"');
+assert.equal(mapping.Enter.value, '\r');
+assert.equal(mapping.Escape.value, '\x1b');
+assert.equal(keymap.getCurrentKeyboardLayout().layout, 'us');
+assert.equal(keymap.isISOKeyboard(), undefined);
+assert.equal(keymap.getKeyboardBackends(), undefined);
+const layouts = keymap.getKeyboardLayouts();
+assert.equal(layouts.length, 1);
+assert.equal(layouts[0].info.layout, 'us');
+assert.equal(layouts[0].mapping.KeyZ.withShift, 'Z');
+const shared = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(shared.includes(addon), `OpenHarmony addon was not loaded: ${shared.join(', ')}`);
+NODE
+}
