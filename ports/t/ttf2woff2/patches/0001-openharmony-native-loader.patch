@@ -1,0 +1,54 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,6 +1,9 @@
+ import { YError, printStackTrace } from 'yerror';
+ import debug from 'debug';
+ import { env } from 'node:process';
++import { createRequire } from 'node:module';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
+ import bindings from 'bindings';
+ import ttf2woff2Loader from '../jssrc/index.js';
+ const doDebug = debug('ttf2woff2');
+@@ -8,8 +11,16 @@
+ function getExecutable() {
+     if (!env.TTF2WOFF2_VERSION || env.TTF2WOFF2_VERSION?.toLowerCase() === 'native') {
+         try {
++            let addon;
++            if (process.platform === 'openharmony') {
++                addon = createRequire(import.meta.url)(
++                    join(dirname(fileURLToPath(import.meta.url)), '../prebuilds/openharmony-arm64/addon.node')
++                );
++            } else {
++                addon = bindings.default('addon.node');
++            }
+             doDebug('✅ Using native version.');
+-            return bindings.default('addon.node').convert;
++            return addon.convert;
+         }
+         catch (err) {
+             doDebug('❌ Could not load the native version.', printStackTrace(err));
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -2,4 +2,7 @@
+ import debug from 'debug';
+ import { env } from 'node:process';
++import { createRequire } from 'node:module';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
+ import bindings from 'bindings'
+ import ttf2woff2Loader from '../jssrc/index.js';
+@@ -11,6 +14,12 @@
+   if (!env.TTF2WOFF2_VERSION || env.TTF2WOFF2_VERSION?.toLowerCase() === 'native') {
+     try {
++      const addon =
++        process.platform === 'openharmony'
++          ? createRequire(import.meta.url)(
++              join(dirname(fileURLToPath(import.meta.url)), '../prebuilds/openharmony-arm64/addon.node'),
++            )
++          : bindings.default('addon.node');
+       doDebug('✅ Using native version.');
+-      return bindings.default('addon.node').convert;
++      return addon.convert;
+     } catch (err) {
+       doDebug('❌ Could not load the native version.', printStackTrace(err as Error));

@@ -1,0 +1,13 @@
+--- a/install/try-build.js
++++ b/install/try-build.js
+@@ -1,6 +1,10 @@
+ import { execSync } from 'node:child_process';
+ import { writeFileSync } from 'node:fs';
+
++if (process.platform === 'openharmony') {
++  process.exit(0);
++}
++
+ let output = '';
+
+ try {
