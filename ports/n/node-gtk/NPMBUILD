@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+pkgname="node-gtk"
+upstream="node-gtk"
+version="4.1.1"
+revision=1
+source="https://registry.npmjs.org/node-gtk/-/node-gtk-${version}.tgz"
+sha256="566a168ce0db1a7ba5450ed60fed7225bb7285a533d448991ef73f18d13dc489"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, absent from the OHOS SDK
+  # clang 15. llvm@22 matches the libc++ ABI the OpenHarmony node runtime uses.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  # Harmonybrew supplies the GLib/GObject-Introspection/Cairo headers and
+  # runtime for the addon, plus patchelf to make the bundled copy relocatable.
+  brew install -y gobject-introspection cairo gettext patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin node_abi binding_dir file
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="${brew_prefix}/opt/llvm@22/bin"
+
+  cd "$package_dir"
+
+  # Route OpenHarmony through the bundled-runtime loader and tell the native
+  # addon where to resolve typelib shared libraries on musl.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-bundled-runtime.patch"
+  grep -q "process.platform === 'openharmony'" lib/native.js
+  grep -q 'NODE_GTK_BUNDLE_DIR' lib/native.js
+  grep -q 'g_irepository_prepend_library_path' src/gi.cc
+  node --check lib/native.js
+
+  export PKG_CONFIG_PATH="${brew_prefix}/lib/pkgconfig:${brew_prefix}/share/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+  export PATH="${package_dir}/node_modules/.bin:${llvm_bin}:${brew_prefix}/opt/lld@22/bin:${PATH}"
+  export CC="${llvm_bin}/clang"
+  export CXX="${llvm_bin}/clang++"
+  # The OHOS sysroot's libintl.h is empty; gettext declarations and libintl
+  # come from Harmonybrew, which is also the prefix for GLib and Cairo.
+  export CFLAGS="-I${brew_prefix}/include"
+  export CXXFLAGS="-I${brew_prefix}/include"
+  export LDFLAGS="-L${brew_prefix}/lib"
+  export LIBRARY_PATH="${brew_prefix}/lib"
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  node_modules/.bin/node-pre-gyp rebuild --nodedir="${brew_prefix}" --jobs=max
+
+  node_abi="$(node -p 'process.versions.modules')"
+  binding_dir="lib/binding/node-v${node_abi}-openharmony-arm64"
+  test -s "${binding_dir}/node_gtk.node"
+
+  # Ship the addon with its runtime libraries and typelibs as regular files so
+  # consumers do not depend on the build machine's GLib/Cairo installation.
+  node "$NPMBUILD_DIR/bundle-ohos-runtime.mjs" \
+    "${binding_dir}/node_gtk.node" \
+    "${binding_dir}/lib" \
+    "${binding_dir}/girepository-1.0" \
+    "${brew_prefix}" \
+    "${llvm_bin}"
+
+  "${llvm_bin}/llvm-strip" --strip-all "${binding_dir}/node_gtk.node"
+  for file in "${binding_dir}/lib"/*; do
+    "${llvm_bin}/llvm-strip" --strip-all "${file}"
+    patchelf --set-rpath '$ORIGIN' "${file}"
+    chmod 0644 "${file}"
+  done
+  patchelf --set-rpath '$ORIGIN/lib' "${binding_dir}/node_gtk.node"
+  chmod 0644 "${binding_dir}/node_gtk.node"
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$package_dir" "$llvm_bin"
+
+  # Disable install-time node-pre-gyp downloads and implicit node-gyp rebuilds;
+  # publish lib/ without the upstream !lib/binding and !**/*.node exclusions.
+  manifest_remove_script package.json install
+  manifest_set_files package.json bin lib src scripts tools
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  grep -q '"gypfile": false' package.json
+  rm -f binding.gyp
+
+  # Exercise the patched loader and the bundled GI/Cairo runtime against the
+  # packaged layout while runtime dependencies are still installed.
+  node - "$package_dir" "$NPMBUILD_WORK_DIR" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const workDir = path.resolve(process.argv[3]);
+const gi = require(packageDir);
+const GLib = gi.require('GLib', '2.0');
+const GObject = gi.require('GObject', '2.0');
+const Gio = gi.require('Gio', '2.0');
+const Cairo = gi.require('cairo', '1.0');
+assert.equal(GLib.MAJOR_VERSION, 2);
+assert.ok(GLib.MINOR_VERSION >= 80);
+assert.equal(typeof GLib.getHostName(), 'string');
+const object = new GObject.Object();
+assert.equal(GObject.typeName(gi.getGType(object)), 'GObject');
+const action = new Gio.SimpleAction({ name: 'greet', enabled: true });
+let notifications = 0;
+action.on('notify::enabled', () => { notifications += 1; });
+action.setProperty('enabled', false);
+assert.equal(action.enabled, false);
+assert.equal(notifications, 1);
+const file = Gio.File.newForPath('/tmp/node-gtk-ohos-smoke.txt');
+assert.equal(file.getPath(), '/tmp/node-gtk-ohos-smoke.txt');
+const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 4, 4);
+const context = new Cairo.Context(surface);
+context.setSourceRgb(0.25, 0.5, 0.75);
+context.paint();
+surface.flush();
+assert.equal(surface.status(), 0);
+const png = path.join(workDir, 'smoke.png');
+assert.equal(surface.writeToPng(png), 0);
+assert.equal(fs.readFileSync(png).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+fs.rmSync(png, { force: true });
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+const bindingDir = path.join(packageDir, 'lib', 'binding', `node-v${process.versions.modules}-openharmony-arm64`);
+assert.ok(maps.includes(path.join(bindingDir, 'node_gtk.node')), 'loader did not select the OpenHarmony addon');
+for (const library of ['libgirepository-1.0.so.1', 'libglib-2.0.so.0', 'libgobject-2.0.so.0', 'libgio-2.0.so.0', 'libcairo.so.2', 'libintl.so.8']) {
+  assert.ok(maps.includes(path.join(bindingDir, 'lib', library)), `bundled library was not loaded: ${library}`);
+}
+NODE
+
+  rm -rf build node_modules package-lock.json
+}
+
+package() {
+  local brew_prefix llvm_bin node_abi binding_dir
+
+  cd "$package_dir"
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="${brew_prefix}/opt/llvm@22/bin"
+  node_abi="$(node -p 'process.versions.modules')"
+  binding_dir="lib/binding/node-v${node_abi}-openharmony-arm64"
+
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+  test ! -e binding.gyp
+  test -s "${binding_dir}/node_gtk.node"
+  test ! -L "${binding_dir}/node_gtk.node"
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$package_dir" "$llvm_bin"
+
+  node --check lib/index.js
+  node --check lib/index.mjs
+  node --check lib/native.js
+  node --check lib/bootstrap.js
+  node --check bin/node-gtk.js
+
+  grep -q "process.platform === 'openharmony'" lib/native.js
+  grep -q 'NODE_GTK_BUNDLE_DIR' lib/native.js
+  grep -q 'g_irepository_prepend_library_path' src/gi.cc
+
+  node - "$binding_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.bin?.['node-gtk'], 'bin/node-gtk.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined, 'install script must be removed');
+assert.ok(Array.isArray(pkg.files) && !pkg.files.some((entry) => entry.startsWith('!')));
+for (const entry of ['bin', 'lib', 'src', 'scripts', 'tools']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+const bindingDir = process.argv[2];
+for (const file of [
+  path.join(bindingDir, 'node_gtk.node'),
+  path.join(bindingDir, 'lib', 'libgirepository-1.0.so.1'),
+  path.join(bindingDir, 'girepository-1.0', 'GLib-2.0.typelib'),
+  path.join(bindingDir, 'node-gtk-probe.typelib'),
+]) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${file} must be a regular file`);
+}
+NODE
+}

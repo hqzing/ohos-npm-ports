@@ -1,0 +1,72 @@
+--- a/lib/native.js
++++ b/lib/native.js
+@@ -19,14 +19,15 @@
+   bindingPath = binary.find(packagePath)
+ }
+
+-// On Windows, the prebuilt binary ships with its whole GTK runtime bundled in
+-// the same directory as the .node (DLLs, GObject-Introspection typelibs, and
+-// runtime data). Wire the process environment to that bundle BEFORE the addon
+-// is loaded, so a plain `npm install node-gtk` works with no MSYS2, no compiler
+-// and no manual PATH setup. Done in this file specifically because it must run
+-// before `require(bindingPath)` (the addon's DLL imports are resolved at load
+-// time) and before bootstrap.js requires the GIRepository typelib.
+-if (process.platform === 'win32')
++// On Windows and OpenHarmony, the prebuilt binary ships with its GTK runtime
++// bundled in the same directory as the .node (shared libraries,
++// GObject-Introspection typelibs, and runtime data). Wire the process
++// environment to that bundle BEFORE the addon is loaded, so a plain
++// `npm install node-gtk` needs no manual PATH or GI_TYPELIB_PATH setup. Done
++// here specifically because it must run before `require(bindingPath)` (the
++// addon's library imports are resolved at load time) and before bootstrap.js
++// requires the GIRepository typelib.
++if (process.platform === 'win32' || process.platform === 'openharmony')
+   setupBundledRuntime(path.dirname(bindingPath))
+
+ function setupBundledRuntime(bundleDir) {
+@@ -37,6 +38,11 @@
+   if (!fs.existsSync(typelibDir))
+     return
+
++  // OpenHarmony's libgirepository resolves typelib shared libraries against
++  // this directory instead of a possibly incompatible system copy.
++  if (process.platform === 'openharmony')
++    process.env.NODE_GTK_BUNDLE_DIR = bundleDir
++
+   const prepend = (name, value) => {
+     const cur = process.env[name]
+     process.env[name] = cur ? value + path.delimiter + cur : value
+--- a/src/gi.cc
++++ b/src/gi.cc
+@@ -528,6 +528,31 @@
+ }
+
+ void InitModule(Local<Object> exports, Local<Value> module, void *priv) {
++    const char *bundle_dir = g_getenv("NODE_GTK_BUNDLE_DIR");
++    if (bundle_dir != NULL && bundle_dir[0] != '\0') {
++        gchar *library_dir = g_build_filename(bundle_dir, "lib", NULL);
++        gchar *probe_file = g_build_filename(bundle_dir, "node-gtk-probe.typelib", NULL);
++        g_irepository_prepend_library_path(library_dir);
++        GError *probe_error = NULL;
++        GMappedFile *probe_mapped = g_mapped_file_new(probe_file, FALSE, &probe_error);
++        if (probe_mapped != NULL) {
++            GITypelib *probe_typelib = g_typelib_new_from_mapped_file(probe_mapped, &probe_error);
++            if (probe_typelib != NULL) {
++                gpointer probe_symbol = NULL;
++                g_typelib_symbol(probe_typelib, "node_gtk_runtime_probe_symbol", &probe_symbol);
++                g_typelib_free(probe_typelib);
++            }
++            g_mapped_file_unref(probe_mapped);
++        }
++        if (probe_error != NULL)
++            g_clear_error(&probe_error);
++        // libgirepository may lazily prepend its compiled system library path
++        // on the first typelib lookup; prepend the bundle again so it wins.
++        g_irepository_prepend_library_path(library_dir);
++        g_free(probe_file);
++        g_free(library_dir);
++    }
++
+     GNodeJS::js_thread = g_thread_self();
+
+     GNodeJS::AsyncCallEnvironment::Initialize();
