@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+pkgname="paymoapp-active-window"
+upstream="@paymoapp/active-window"
+version="2.2.0"
+revision=1
+source="https://registry.npmjs.org/@paymoapp/active-window/-/active-window-2.2.0.tgz"
+sha256="458840b56a933b6c03f8fa182556a61dd92af8493775ab130d3c26c0ea2ce4ac"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+addon_rel="prebuilds/openharmony-arm64/@paymoapp+active-window.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep all desktop prebuilds intact and add OpenHarmony to the runtime
+  # platform list so node-gyp-build selects prebuilds/openharmony-arm64.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq '"openharmony"' dist/index.cjs
+  grep -Fq '"openharmony"' dist/index.mjs
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${addon_rel%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$addon_rel" "$NPMBUILD_DIR/ohos-active-window.cc"
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+  llvm-strip --strip-all "$addon_rel"
+  chmod 0644 "$addon_rel"
+
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save 'node-gyp-build@^4.8.4'
+
+  NODE_PATH="$tools_dir/node_modules" node - "$version" "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const [version, addonRel] = process.argv.slice(2);
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+  assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+  assert.equal(header[5], 1, 'addon must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+}
+
+function assertWindowInfo(info) {
+  assert.ok(info && typeof info === 'object', 'window info must be an object');
+  for (const field of ['title', 'application', 'path', 'icon']) {
+    assert.equal(typeof info[field], 'string', `window.${field} must be a string`);
+  }
+  assert.equal(typeof info.pid, 'number', 'window.pid must be a number');
+  assert.equal(info.windows, undefined, 'OpenHarmony must not expose Windows metadata');
+}
+
+const desktopPrebuilds = [
+  'prebuilds/darwin-arm64/@paymoapp+active-window.node',
+  'prebuilds/darwin-x64/@paymoapp+active-window.node',
+  'prebuilds/linux-arm64/@paymoapp+active-window.node',
+  'prebuilds/linux-x64/@paymoapp+active-window.node',
+  'prebuilds/win32-arm64/@paymoapp+active-window.node',
+  'prebuilds/win32-x64/@paymoapp+active-window.node',
+];
+for (const file of desktopPrebuilds) {
+  assert.ok(fs.existsSync(file), `missing preserved desktop prebuild ${file}`);
+  assert.ok(fs.lstatSync(file).isFile() && !fs.lstatSync(file).isSymbolicLink());
+}
+
+assertAarch64Elf(addonRel);
+const binary = fs.readFileSync(addonRel);
+for (const symbol of [
+  'libnative_window_manager.so',
+  'OH_WindowManager_GetAllMainWindowInfo',
+  'OH_WindowManager_ReleaseAllMainWindowInfo',
+  'OH_WindowManager_GetAllWindowLayoutInfoList',
+  'OH_WindowManager_ReleaseAllWindowLayoutInfoList',
+  'OH_NativeDisplayManager_GetDefaultDisplayId',
+  'libnative_display_manager.so',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain the ${symbol} symbol string`);
+}
+
+const packageRequire = createRequire(path.resolve('package.json'));
+const api = packageRequire('./');
+const ActiveWindow = api.default;
+assert.equal(api.ActiveWindow, ActiveWindow);
+for (const name of ['initialize', 'requestPermissions', 'getActiveWindow', 'subscribe', 'unsubscribe']) {
+  assert.equal(typeof ActiveWindow[name], 'function', `missing ActiveWindow.${name}`);
+}
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === path.resolve(addonRel)),
+  'node-gyp-build did not select the packaged OpenHarmony prebuild',
+);
+
+const addon = packageRequire(path.resolve(addonRel));
+for (const name of ['getActiveWindow', 'subscribe', 'unsubscribe', 'initialize']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.throws(() => addon.subscribe(), { message: 'Expected 1 argument' });
+assert.throws(() => addon.subscribe(1), { message: 'Expected first argument to be function' });
+assert.throws(() => addon.unsubscribe(), { message: 'Expected 1 argument' });
+assert.throws(() => addon.unsubscribe('1'), { message: 'Expected first argument to be number' });
+assert.equal(addon.initialize(), undefined);
+
+ActiveWindow.initialize({});
+assert.equal(ActiveWindow.requestPermissions(), true);
+try {
+  assertWindowInfo(ActiveWindow.getActiveWindow());
+} catch (error) {
+  assert.equal(error.message, 'Failed to get active window');
+}
+assert.throws(() => ActiveWindow.unsubscribe(-1), { message: 'Watch ID must be a positive number' });
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.main, './dist/index.cjs');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist/', 'prebuilds/']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  local prebuild
+
+  test -s "$addon_rel"
+  test ! -L "$addon_rel"
+  test -s dist/index.cjs
+  test -s dist/index.mjs
+  test -s dist/index.d.cts
+  test -s dist/index.d.mts
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  grep -Fq '"openharmony"' dist/index.cjs
+  grep -Fq '"openharmony"' dist/index.mjs
+
+  for prebuild in \
+    prebuilds/darwin-arm64/@paymoapp+active-window.node \
+    prebuilds/darwin-x64/@paymoapp+active-window.node \
+    prebuilds/linux-arm64/@paymoapp+active-window.node \
+    prebuilds/linux-x64/@paymoapp+active-window.node \
+    prebuilds/win32-arm64/@paymoapp+active-window.node \
+    prebuilds/win32-x64/@paymoapp+active-window.node; do
+    test -s "$prebuild"
+    test ! -L "$prebuild"
+  done
+  if find . -type l | grep -q .; then
+    echo 'published files must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  NODE_PATH="$tools_dir/node_modules" node - "$version" "$addon_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const [version, addonRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.main, './dist/index.cjs');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.license, 'MIT');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist/', 'prebuilds/']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.equal(pkg.exports?.['.']?.require?.default, './dist/index.cjs');
+assert.equal(pkg.exports?.['.']?.import?.default, './dist/index.mjs');
+
+const prebuild = path.resolve(addonRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const binary = fs.readFileSync(prebuild);
+for (const symbol of [
+  'OH_WindowManager_GetAllMainWindowInfo',
+  'OH_WindowManager_ReleaseAllMainWindowInfo',
+  'OH_WindowManager_GetAllWindowLayoutInfoList',
+  'OH_WindowManager_ReleaseAllWindowLayoutInfoList',
+  'OH_NativeDisplayManager_GetDefaultDisplayId',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain the ${symbol} symbol string`);
+}
+
+const packageRequire = createRequire(path.resolve('package.json'));
+const api = packageRequire('./');
+const ActiveWindow = api.default;
+assert.equal(api.ActiveWindow, ActiveWindow);
+for (const name of ['initialize', 'requestPermissions', 'getActiveWindow', 'subscribe', 'unsubscribe']) {
+  assert.equal(typeof ActiveWindow[name], 'function', `missing ActiveWindow.${name}`);
+}
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === prebuild),
+  'node-gyp-build did not select the packaged OpenHarmony prebuild',
+);
+const addon = packageRequire(prebuild);
+for (const name of ['getActiveWindow', 'subscribe', 'unsubscribe', 'initialize']) {
+  assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
+}
+assert.equal(addon.initialize(), undefined);
+NODE
+}

@@ -1,0 +1,24 @@
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -31,7 +31,8 @@
+ const SUPPORTED_PLATFORMS = [
+ 	"win32",
+ 	"linux",
+-	"darwin"
++	"darwin",
++	"openharmony"
+ ];
+ let addon = null;
+ if (SUPPORTED_PLATFORMS.includes(process.platform)) addon = (0, node_module.createRequire)(require("url").pathToFileURL(__filename).href)("node-gyp-build")(node_path.default.join(__dirname, ".."));
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -4,7 +4,8 @@
+ const SUPPORTED_PLATFORMS = [
+ 	"win32",
+ 	"linux",
+-	"darwin"
++	"darwin",
++	"openharmony"
+ ];
+ let addon = null;
+ if (SUPPORTED_PLATFORMS.includes(process.platform)) addon = createRequire(import.meta.url)("node-gyp-build")(path.join(import.meta.dirname, ".."));
