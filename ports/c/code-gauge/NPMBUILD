@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+pkgname="code-gauge"
+upstream="code-gauge"
+version="14.0.1"
+revision=1
+source="https://registry.npmjs.org/code-gauge/-/code-gauge-${version}.tgz"
+sha256="cbb3b3e9ea4fedff2a4639faf84f2f926f0cc468a11653c677c638834ea304f7"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="native/code-gauge.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # The npm tarball ships desktop optional platform binaries only. Build the
+  # bundled napi-rs crate for the OpenHarmony host and place it at the loader's
+  # documented source-build fallback path, native/code-gauge.node.
+  cd "$package_dir/native"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcode_gauge_native.so"
+
+  cp "$CARGO_TARGET_DIR/release/libcode_gauge_native.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Keep the upstream loader unchanged: on OpenHarmony it probes the absent
+  # code-gauge-openharmony-arm64 package and then requires ../native/code-gauge.node.
+  manifest_add_files package.json "$native_binary"
+
+  node --check dist/nativeMetrics.cjs
+  node --check dist/index.cjs
+  node --check dist/cli.cjs
+  grep -q '\.\./native/code-gauge\.node' dist/nativeMetrics.cjs
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [binary] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const addon = require(`./${binary}`);
+assert.equal(addon.payloadVersion(), 14);
+const metrics = JSON.parse(addon.measureCodeNative('function f(a) { return a ? 1 : 0; }', 'javascript', false, undefined, undefined, undefined, false));
+assert.equal(metrics.language, 'javascript');
+assert.equal(metrics.functions.length, 1);
+assert.equal(metrics.functions[0].name, 'f');
+assert.equal(metrics.functions[0].cyclomaticComplexity, 2);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -e target
+  test ! -d node_modules
+  node --check dist/nativeMetrics.cjs
+  node --check dist/index.cjs
+  node --check dist/cli.cjs
+  grep -q '\.\./native/code-gauge\.node' dist/nativeMetrics.cjs
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.cjs');
+assert.equal(pkg.bin, 'dist/cli.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('native/code-gauge.node'),
+  'published files must include the OpenHarmony native addon');
+assert.ok(pkg.files.includes('dist/'), 'the compiled JavaScript must be published');
+assert.ok(pkg.files.includes('native/code-gauge.wasm'), 'the workerd WebAssembly module must be published');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const addon = require(`./${binary}`);
+assert.equal(addon.payloadVersion(), 14);
+const metrics = JSON.parse(addon.measureCodeNative('function g(v) {\n  if (v > 0) {\n    return v;\n  }\n  return 0;\n}\n', 'javascript', false, undefined, undefined, undefined, false));
+assert.equal(metrics.language, 'javascript');
+assert.equal(metrics.functions[0].name, 'g');
+assert.equal(metrics.functions[0].cognitiveComplexity, 1);
+assert.equal(metrics.functions[0].ncss, 4);
+const loaded = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+assert.ok(loaded.includes(path.resolve(binary)), 'the OpenHarmony native addon did not dlopen');
+JS
+}
