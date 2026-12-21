@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+pkgname="mongodb-client-encryption"
+upstream="mongodb-client-encryption"
+version="7.2.2"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="6cfae36801f5efb8e51d3b5668ff8342ee1a3d83d571860784e130542a607eb7"
+dist_tag="latest"
+
+libmongocrypt_version="1.20.5"
+mongo_c_driver_version="2.3.3"
+resource "libmongocrypt" \
+  "https://codeload.github.com/mongodb/libmongocrypt/tar.gz/refs/tags/${libmongocrypt_version}" \
+  "aa1c747f7073b66d247e881903358fed109eef705f8d091d0713c971fc956d66"
+resource "mongo_c_driver" \
+  "https://codeload.github.com/mongodb/mongo-c-driver/tar.gz/refs/tags/${mongo_c_driver_version}" \
+  "1ca94a2f706e8eab5c9478f1725c69bff23d2692e4a1e476bce093245c8efd5d"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+libmongocrypt_dir="$build_dir/libmongocrypt-${libmongocrypt_version}"
+mongo_c_driver_dir="$build_dir/mongo-c-driver-${mongo_c_driver_version}"
+libmongocrypt_build_dir="$build_dir/libmongocrypt-build"
+libmongocrypt_install_dir="$build_dir/libmongocrypt-install"
+tools_dir="$build_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/mongocrypt.node"
+
+prepare() {
+  local ohos_cmake_bin
+
+  if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; then
+    if ! brew list --versions ohos-sdk-native >/dev/null 2>&1; then
+      brew install -y ohos-sdk-native
+    fi
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native)/build-tools/cmake/bin"
+    export PATH="$ohos_cmake_bin:$PATH"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+
+  rm -rf "$libmongocrypt_build_dir" "$libmongocrypt_install_dir" "$tools_dir"
+  extract_source "$package_dir"
+  extract_resource "libmongocrypt" "$libmongocrypt_dir"
+  extract_resource "mongo_c_driver" "$mongo_c_driver_dir"
+
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save node-addon-api@8.6.0 node-gyp@11.5.0
+  test -x "$tools_dir/node_modules/.bin/node-gyp"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+  command -v llvm-strip >/dev/null
+
+  node - "$package_dir/package.json" "${version}" "$libmongocrypt_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [manifestPath, expectedVersion, expectedLibmongocrypt] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+assert.equal(pkg.name, 'mongodb-client-encryption');
+assert.equal(pkg.version, expectedVersion);
+assert.equal(pkg['mongodb:libmongocrypt'], expectedLibmongocrypt);
+NODE
+  grep -Fq "set (MONGOC_FETCH_TAG_FOR_LIBBSON \"${mongo_c_driver_version}\"" \
+    "$libmongocrypt_dir/cmake/FetchMongoC.cmake"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq "prebuilds" lib/bindings.js
+  grep -Fq "process.platform" lib/bindings.js
+  node --check lib/bindings.js
+  node --check lib/index.js
+  node --check lib/crypto_callbacks.js
+
+  # OpenHarmony's musl libc lacks dlinfo(), which libmongocrypt only uses to
+  # report the path of a loaded crypt_shared library.
+  (cd "$libmongocrypt_dir" && patch -p1 <"$NPMBUILD_DIR/patches/0002-libmongocrypt-ohos-dlinfo.patch")
+  grep -Fq "!defined(__OHOS__)" "$libmongocrypt_dir/src/os_posix/os_dll.c"
+
+  # Apply the same libbson patches that libmongocrypt's FetchMongoC path applies.
+  (cd "$mongo_c_driver_dir" &&
+    patch -p1 <"$libmongocrypt_dir/etc/libbson-remove-GCC-diagnostic-pragma.patch" &&
+    patch -p1 <"$libmongocrypt_dir/etc/mongo-common-test-harness.patch")
+  grep -Fq "if(CMAKE_CXX_COMPILER AND BUILD_TESTING)" "$mongo_c_driver_dir/src/common/CMakeLists.txt"
+
+  # Build libmongocrypt without native crypto so the addon can supply Node's
+  # OpenSSL 3 crypto hooks without linking a separate system libcrypto.
+  cmake -S "$libmongocrypt_dir" -B "$libmongocrypt_build_dir" -G Ninja \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ \
+    -DDISABLE_NATIVE_CRYPTO=ON \
+    -DBUILD_VERSION="$libmongocrypt_version" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DENABLE_MORE_WARNINGS_AS_ERRORS=ON \
+    -DCMAKE_PREFIX_PATH="$libmongocrypt_install_dir" \
+    -DCMAKE_INSTALL_PREFIX="$libmongocrypt_install_dir" \
+    -DMONGOCRYPT_MONGOC_DIR="$mongo_c_driver_dir" \
+    -DBUILD_TESTING=OFF \
+    -DENABLE_ONLINE_TESTS=OFF \
+    -DENABLE_MONGOC=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+  cmake --build "$libmongocrypt_build_dir" --target install \
+    -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf 4)"
+  test -s "$libmongocrypt_install_dir/lib/libmongocrypt-static.a"
+  test -s "$libmongocrypt_install_dir/lib/libkms_message-static.a"
+  test -s "$libmongocrypt_install_dir/lib/libbson-static-for-libmongocrypt.a"
+  test -s "$libmongocrypt_install_dir/include/mongocrypt/mongocrypt.h"
+
+  mkdir -p deps/include/mongocrypt deps/lib
+  cp "$libmongocrypt_install_dir/include/mongocrypt/"*.h deps/include/mongocrypt/
+  cp "$libmongocrypt_install_dir/lib/"*.a deps/lib/
+
+  NODE_PATH="$tools_dir/node_modules" \
+    "$tools_dir/node_modules/.bin/node-gyp" rebuild \
+    --nodedir="$(node -p 'process.config.variables.node_prefix')" --jobs=max
+  test -s build/Release/mongocrypt.node
+
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/mongocrypt.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  rm -rf addon src binding.gyp build deps node_modules package-lock.json
+  manifest_set_files package.json 'LICENSE' 'README.md' 'HISTORY.md' 'lib' 'prebuilds'
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api prebuild-install
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+delete pkg.binary;
+if (pkg.dependencies && Object.keys(pkg.dependencies).length === 0) delete pkg.dependencies;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node - "$prebuild_path" "${version}" "$libmongocrypt_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [relativePath, expectedVersion, expectedLibmongocrypt] = process.argv.slice(2);
+const addonPath = path.resolve(relativePath);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, expectedVersion);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.types, 'lib/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.binary, undefined);
+assert.equal(pkg.dependencies, undefined);
+assert.deepEqual(pkg.files, ['LICENSE', 'README.md', 'HISTORY.md', 'lib', 'prebuilds']);
+assert.equal(pkg['mongodb:libmongocrypt'], expectedLibmongocrypt);
+const api = require('./');
+assert.equal(api.MongoCrypt.libmongocryptVersion, expectedLibmongocrypt);
+assert.equal(typeof api.MongoCrypt, 'function');
+assert.equal(typeof api.MongoCryptContext, 'function');
+assert.equal(typeof api.cryptoCallbacks, 'object');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === addonPath),
+  'loader did not select the OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e addon
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e build
+  test ! -e deps
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check lib/bindings.js
+  node --check lib/index.js
+  node --check lib/crypto_callbacks.js
+  grep -Fq "prebuilds" lib/bindings.js
+  grep -Fq "process.platform" lib/bindings.js
+
+  node - "$prebuild_path" "${version}" "$libmongocrypt_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [relativePath, expectedVersion, expectedLibmongocrypt] = process.argv.slice(2);
+const addonPath = path.resolve(relativePath);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, expectedVersion);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.types, 'lib/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.binary, undefined);
+assert.equal(pkg.dependencies, undefined);
+assert.deepEqual(pkg.files, ['LICENSE', 'README.md', 'HISTORY.md', 'lib', 'prebuilds']);
+assert.equal(pkg['mongodb:libmongocrypt'], expectedLibmongocrypt);
+const api = require('./');
+assert.equal(api.MongoCrypt.libmongocryptVersion, expectedLibmongocrypt);
+assert.equal(typeof api.MongoCrypt, 'function');
+assert.equal(typeof api.MongoCryptContext, 'function');
+assert.equal(typeof api.cryptoCallbacks, 'object');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === addonPath),
+  'loader did not select the OpenHarmony addon',
+);
+NODE
+}
