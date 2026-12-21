@@ -1,0 +1,77 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -24,4 +24,17 @@
+       ],
+       'conditions': [
++        ['OS=="openharmony"',
++          {
++            'cflags_cc!': [
++              '-fno-exceptions'
++            ],
++            'defines': [
++              'RTMIDI_API_OHOS'
++            ],
++            'sources': [
++              'src-cpp/ohos-midi.cpp'
++            ]
++          }
++        ],
+         ['OS=="linux"',
+           {
+--- a/vendor/rtmidi/RtMidi.h
++++ b/vendor/rtmidi/RtMidi.h
+@@ -169,4 +169,5 @@
+     ANDROID_AMIDI,  /*!< Native Android MIDI API. */
+     WINDOWS_MIDI_SERVICES, /*!< Windows MIDI Services (Windows 11 25H2+). */
++    OHOS_MIDI,      /*!< OpenHarmony OHMIDI API. */
+     NUM_APIS        /*!< Number of values in this enum. */
+   };
+--- a/vendor/rtmidi/RtMidi.cpp
++++ b/vendor/rtmidi/RtMidi.cpp
+@@ -64,4 +64,7 @@
+   #define RTMIDI_API_AMIDI
+ #endif
++#if defined(__OHOS__) && !defined(RTMIDI_API_OHOS)
++  #define RTMIDI_API_OHOS
++#endif
+ #if defined(__RTMIDI_DEBUG__) && !defined(RTMIDI_DEBUG)
+   #define RTMIDI_DEBUG
+@@ -73,3 +76,6 @@
+ #include "RtMidi.h"
++#if defined(RTMIDI_API_OHOS)
++#include "../../src-cpp/ohos-midi.h"
++#endif
+ #include <algorithm>
+ #include <sstream>
+@@ -653,4 +659,5 @@
+   { "amidi"       , "Android MIDI API" },
+   { "winmidi2"    , "Windows MIDI Services" },
++  { "ohmidi"      , "OpenHarmony MIDI" },
+ };
+ const unsigned int rtmidi_num_api_names =
+@@ -687,4 +694,7 @@
+   RtMidi::ANDROID_AMIDI,
+ #endif
++#if defined(RTMIDI_API_OHOS)
++  RtMidi::OHOS_MIDI,
++#endif
+ #if defined(RTMIDI_API_DUMMY)
+   RtMidi::RTMIDI_DUMMY,
+@@ -785,4 +795,8 @@
+     rtapi_ = new MidiInAndroid( clientName, queueSizeLimit );
+ #endif
++#if defined(RTMIDI_API_OHOS)
++  if ( api == OHOS_MIDI )
++    rtapi_ = new MidiInOhos( clientName, queueSizeLimit );
++#endif
+ #if defined(RTMIDI_API_DUMMY)
+   if ( api == RTMIDI_DUMMY )
+@@ -898,4 +912,8 @@
+     rtapi_ = new MidiOutAndroid( clientName );
+ #endif
++#if defined(RTMIDI_API_OHOS)
++  if ( api == OHOS_MIDI )
++    rtapi_ = new MidiOutOhos( clientName );
++#endif
+ #if defined(RTMIDI_API_DUMMY)
+   if ( api == RTMIDI_DUMMY )

@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+pkgname="julusian-midi"
+upstream="@julusian/midi"
+version="3.9.0"
+revision=1
+source="https://registry.npmjs.org/@julusian/midi/-/midi-${version}.tgz"
+sha256="08f3b69aa5a1d299a633f5519f23153c617288664389a5b5fc4e122e7a47191b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_dir="$package_dir/prebuilds/midi-openharmony-arm64"
+prebuild_file="$prebuild_dir/node-napi-v7.node"
+mock_dir="$NPMBUILD_WORK_DIR/ohmidi-mock"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix
+
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  test "$(clang++ -dumpmachine)" = "aarch64-unknown-linux-ohos"
+  brew_prefix="$(brew --prefix)"
+  test -f "$brew_prefix/include/node/node_api.h"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-ohmidi.patch"
+  cp "$NPMBUILD_DIR/ohos-midi.h" "$NPMBUILD_DIR/ohos-midi.cpp" src-cpp/
+  grep -q 'OHOS_MIDI' vendor/rtmidi/RtMidi.h
+  grep -q 'RTMIDI_API_OHOS' vendor/rtmidi/RtMidi.cpp
+  grep -q 'RTMIDI_API_OHOS' binding.gyp
+  grep -q 'src-cpp/ohos-midi.cpp' binding.gyp
+  test -s src-cpp/ohos-midi.h
+  test -s src-cpp/ohos-midi.cpp
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --omit=dev
+  test -d node_modules/node-addon-api
+
+  mkdir -p "$prebuild_dir"
+  clang++ -shared -fPIC -std=c++17 -O2 -fexceptions -DNAPI_VERSION=7 \
+    -DRTMIDI_API_OHOS \
+    -I"$brew_prefix/include/node" \
+    -I"$package_dir/node_modules/node-addon-api" \
+    -I"$package_dir/src-cpp" \
+    -I"$package_dir/vendor/rtmidi" \
+    "$package_dir/vendor/rtmidi/RtMidi.cpp" \
+    "$package_dir/src-cpp/ohos-midi.cpp" \
+    "$package_dir/src-cpp/input.cpp" \
+    "$package_dir/src-cpp/output.cpp" \
+    "$package_dir/src-cpp/midi.cpp" \
+    -static-libstdc++ \
+    -o "$prebuild_file"
+  test -s "$prebuild_file"
+  llvm-strip --strip-all "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # The native addon resolves OHMIDI at runtime so it also loads on systems
+  # without the API 24 MIDI service or library.
+  manifest_remove_script package.json \
+    prepare prepack lint lint:raw lint-fix build build:ts rebuild test test:smoke license-validate
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node "$NPMBUILD_DIR/verify-ohos-addon.mjs" "$package_dir"
+
+  # Exercise the native backend against a mock OHMIDI library in the work
+  # directory to verify UMP translation, port routing and callbacks.
+  mkdir -p "$mock_dir"
+  clang -shared -fPIC -O2 "$NPMBUILD_DIR/ohos-midi-mock.c" -o "$mock_dir/libohmidi.so"
+  LD_LIBRARY_PATH="$mock_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    node "$NPMBUILD_DIR/verify-ohos-mock.mjs" "$package_dir" "$mock_dir/sent.log"
+
+  rm -rf "$package_dir/node_modules" "$package_dir/package-lock.json" "$mock_dir"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_file"
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+  test -s src-cpp/ohos-midi.h
+  test -s src-cpp/ohos-midi.cpp
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check load-native.js
+  node --check binding-options.js
+  node --check dist/midi.js
+  node --check dist/lazy.js
+  node --check dist/input.js
+  node --check dist/output.js
+  node --check dist/native.js
+  node --check dist/message-parser.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+function assertRegularFile(file, executable = true) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  if (!executable) {
+    assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  }
+  return stat;
+}
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/midi.js');
+assert.equal(pkg.types, 'dist/midi.d.ts');
+assert.equal(pkg.exports['.'].default, './dist/midi.js');
+assert.equal(pkg.exports['./lazy'].default, './dist/lazy.js');
+assert.equal(pkg.scripts?.install, 'pkg-prebuilds-verify ./binding-options.js || node-gyp rebuild');
+for (const script of ['prepare', 'prepack', 'lint', 'lint:raw', 'lint-fix', 'build', 'build:ts', 'rebuild', 'test', 'test:smoke', 'license-validate']) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `script ${script} must be removed`);
+}
+assert.ok(!('packageManager' in pkg), 'packageManager must be removed');
+for (const entry of [
+  'binding.gyp',
+  'binding-options.js',
+  'load-native.js',
+  'src-cpp/',
+  'dist/',
+  'vendor/rtmidi/RtMidi.cpp',
+  'vendor/rtmidi/RtMidi.h',
+  'prebuilds/',
+]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `files must keep ${entry}`);
+}
+
+for (const platform of [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm',
+  'linux-arm64',
+  'linux-x64',
+  'linux-x64-musl',
+  'openharmony-arm64',
+  'win32-arm64',
+  'win32-ia32',
+  'win32-x64',
+]) {
+  assertRegularFile(`prebuilds/midi-${platform}/node-napi-v7.node`);
+}
+
+const prebuild = 'prebuilds/midi-openharmony-arm64/node-napi-v7.node';
+assertRegularFile(prebuild, false);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = fs.readFileSync(prebuild);
+for (const marker of [
+  'napi_register_module_v1',
+  'libohmidi.so',
+  'OH_MIDIClient_Create',
+  'OH_MIDIDevice_OpenInputPort',
+  'OH_MIDIDevice_OpenOutputPort',
+  'OH_MIDIDevice_Send',
+]) {
+  assert.ok(addon.includes(Buffer.from(marker)), `OpenHarmony addon is missing marker: ${marker}`);
+}
+for (const forbidden of ['libasound.so', 'snd_seq_open']) {
+  assert.ok(!addon.includes(Buffer.from(forbidden)), `OpenHarmony addon must not reference ${forbidden}`);
+}
+
+const bindingGyp = fs.readFileSync('binding.gyp', 'utf8');
+assert.ok(bindingGyp.includes('OS=="openharmony"'));
+assert.ok(bindingGyp.includes('RTMIDI_API_OHOS'));
+assert.ok(bindingGyp.includes('src-cpp/ohos-midi.cpp'));
+const loadNative = fs.readFileSync('load-native.js', 'utf8');
+assert.ok(loadNative.includes('pkg-prebuilds'));
+assert.ok(loadNative.includes('binding-options.js'));
+const bindingOptions = fs.readFileSync('binding-options.js', 'utf8');
+assert.match(bindingOptions, /name:\s*'midi'/);
+assert.match(bindingOptions, /napi_versions:\s*\[7\]/);
+
+assertRegularFile('src-cpp/ohos-midi.h');
+assertRegularFile('src-cpp/ohos-midi.cpp');
+assert.ok(!fs.existsSync('node_modules'));
+assert.ok(!fs.existsSync('build'));
+NODE
+}
