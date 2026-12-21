@@ -1,0 +1,12 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -47,6 +47,7 @@
+-            ["OS=='linux'", {
+-                "libraries": ["-lpcsclite"],
++            ["OS=='linux' or OS=='openharmony'", {
++                "sources": ["src/openharmony_pcsc_pci.cpp"],
++                "libraries": ["-lpcsclite_real"],
+                 "include_dirs": ["/usr/include/PCSC"],
+                 "cflags_cc": ["-std=c++17", "-fexceptions"]
+             }]
+         ]

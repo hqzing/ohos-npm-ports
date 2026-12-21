@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+pkgname="smartcard"
+upstream="smartcard"
+version="3.10.0"
+revision=1
+source="https://registry.npmjs.org/smartcard/-/smartcard-${version}.tgz"
+sha256="a25e5d24592c4f460f847c741aa744488c60c75002bda2c5997d01109c57dcd2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+addon_path="build/Release/smartcard_napi.node"
+bundled_libraries=(libpcsclite_real.so.1)
+
+prepare() {
+  # Node 26 headers need C++20 and llvm@22's libc++; pcsc-lite provides the
+  # PC/SC headers and the OpenHarmony client library linked by the addon.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22 pcsc-lite patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin pcsc_prefix library
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  pcsc_prefix="$(brew --prefix pcsc-lite)"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export CPATH="$pcsc_prefix/include/PCSC${CPATH:+:$CPATH}"
+  export LIBRARY_PATH="$pcsc_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-binding-gyp.patch"
+  cp "$NPMBUILD_DIR/openharmony-pcsc-pci.cpp" src/openharmony_pcsc_pci.cpp
+  grep -Fq "OS=='linux' or OS=='openharmony'" binding.gyp
+  grep -Fq -- "-lpcsclite_real" binding.gyp
+
+  npm install --ignore-scripts --prefix "$tools_dir" --no-audit --no-fund --no-package-lock \
+    node-gyp@12.4.0 node-addon-api@7.1.1
+  export NODE_PATH="$tools_dir/node_modules"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$addon_path"
+
+  # Ship the pcsc-lite real client beside the addon and point every ELF at
+  # $ORIGIN so installed consumers do not depend on Harmonybrew paths.
+  for library in "${bundled_libraries[@]}"; do
+    cp -L "$pcsc_prefix/lib/$library" "build/Release/$library"
+  done
+  for file in "$addon_path" build/Release/libpcsclite_real.so.1; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    "$llvm_bin/llvm-strip" --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  rm -rf build/Release/obj.target build/Release/.deps build/Release/smartcard_napi.map
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, `${file} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+
+for (const file of [
+  'build/Release/smartcard_napi.node',
+  'build/Release/libpcsclite_real.so.1',
+]) assertAarch64Elf(file);
+
+const addon = require(path.resolve('build/Release/smartcard_napi.node'));
+assert.equal(typeof addon.Context, 'function');
+assert.equal(typeof addon.Reader, 'function');
+assert.equal(typeof addon.Card, 'function');
+assert.equal(typeof addon.ReaderMonitor, 'function');
+assert.equal(typeof addon.setErrorFactory, 'function');
+assert.equal(addon.SCARD_SHARE_SHARED, 2);
+assert.equal(addon.SCARD_PROTOCOL_T0, 1);
+assert.equal(addon.SCARD_PROTOCOL_T1, 2);
+assert.equal(addon.SCARD_STATE_PRESENT, 0x20);
+
+const smartcard = require('./dist/lib/index.js');
+assert.equal(typeof smartcard.Devices, 'function');
+assert.equal(typeof smartcard.transmitWithAutoResponse, 'function');
+assert.equal(typeof smartcard.wrapCard, 'function');
+assert.equal(typeof smartcard.PCSCError, 'function');
+
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+const addonPath = path.resolve('build/Release/smartcard_napi.node').replaceAll('\\', '/');
+assert.ok(sharedObjects.includes(addonPath), `addon was not loaded from the package: ${sharedObjects.join(', ')}`);
+assert.ok(
+  sharedObjects.some((file) => file.endsWith('/build/Release/libpcsclite_real.so.1')),
+  `bundled libpcsclite_real.so.1 was not loaded: ${sharedObjects.join(', ')}`,
+);
+NODE
+
+  # The published package is a prebuilt OpenHarmony arm64 addon; remove build
+  # tooling, sources, and install-time compilation.
+  rm -rf node_modules package-lock.json binding.gyp src
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_set_files package.json dist/lib build/Release README.md LICENSE
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  node --check dist/lib/index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test -s build/Release/libpcsclite_real.so.1
+  test ! -L build/Release/libpcsclite_real.so.1
+  test ! -e binding.gyp
+  test ! -d src
+  test ! -d node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    return 1
+  fi
+
+  node --check dist/lib/index.js
+  grep -Fq "require('../../build/Release/smartcard_napi.node')" dist/lib/index.js
+  grep -Fq "require('../../build/Release/smartcard_napi.node')" dist/lib/devices.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.main, 'dist/lib/index.js');
+assert.equal(pkg.types, 'dist/lib/index.d.ts');
+assert.equal(pkg.gypfile, false);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.deepEqual(pkg.files, ['dist/lib', 'build/Release', 'README.md', 'LICENSE']);
+
+for (const file of [
+  'build/Release/smartcard_napi.node',
+  'build/Release/libpcsclite_real.so.1',
+]) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+}
+for (const entry of fs.readdirSync('build/Release', { withFileTypes: true })) {
+  assert.ok(entry.isFile() && !entry.isSymbolicLink(), `unexpected build artifact: ${entry.name}`);
+}
+
+const addon = require(path.resolve('build/Release/smartcard_napi.node'));
+assert.equal(typeof addon.Context, 'function');
+assert.equal(typeof addon.ReaderMonitor, 'function');
+const smartcard = require('./dist/lib/index.js');
+assert.equal(typeof smartcard.Context, 'function');
+assert.equal(typeof smartcard.Devices, 'function');
+assert.equal(smartcard.SCARD_SHARE_SHARED, 2);
+
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  sharedObjects.includes(path.resolve('build/Release/smartcard_napi.node').replaceAll('\\', '/')),
+  `addon was not loaded from the package: ${sharedObjects.join(', ')}`,
+);
+assert.ok(
+  sharedObjects.some((file) => file.endsWith('/build/Release/libpcsclite_real.so.1')),
+  `bundled libpcsclite_real.so.1 was not loaded: ${sharedObjects.join(', ')}`,
+);
+NODE
+}
