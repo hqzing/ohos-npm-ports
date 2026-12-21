@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+pkgname="shiftlabs-markit"
+upstream="@shiftlabs/markit"
+version="0.8.1"
+revision=1
+source="https://registry.npmjs.org/@shiftlabs/markit/-/markit-${version}.tgz"
+sha256="15ed9bd048a388ab69b1bcdcb479a6cdd68713b2588412411b4dbca8d01b5921"
+dist_tag="latest"
+slot_name="shiftlabs-markit-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+resource "upstream_source" \
+  "https://codeload.github.com/shift-labs-ai/markit/tar.gz/refs/tags/v${version}" \
+  "3bede268e620c79fa1e7dae62d7798f6ec11c86a207505f3a4eb609c3befed2d"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -q "case 'openharmony':" native.cjs
+  grep -qF "$slot_package" native.cjs
+  node --check native.cjs
+  node --check dist/native-markit.js
+  node --check dist/main.js
+  node --check dist/commands/convert.js
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  manifest_remove_script package.json prepublishOnly
+
+  node - "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const [slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith('@shiftlabs/markit-') && range !== version) {
+    throw new Error(`upstream platform dependency drifted: ${name}@${range}`);
+  }
+}
+assert.equal(pkg.scripts?.prepublishOnly, undefined);
+assert.ok(pkg.files.includes('dist'));
+assert.ok(pkg.files.includes('native.cjs'));
+assert.equal(existsSync('markit.openharmony-arm64.node'), false);
+
+const loader = readFileSync('native.cjs', 'utf8');
+assert.match(loader, /case 'openharmony':/);
+assert.ok(loader.includes(slotPackage));
+const native = { Markit: class Markit {} };
+const module = { exports: {} };
+vm.runInNewContext(loader, {
+  __dirname: '/virtual/markit',
+  exports: module.exports,
+  module,
+  process: { platform: 'openharmony', arch: 'arm64' },
+  require(id) {
+    if (id === 'fs') return require('node:fs');
+    if (id === 'path') return path;
+    if (id === slotPackage) return native;
+    throw new Error(`unexpected require: ${id}`);
+  },
+});
+assert.equal(module.exports, native);
+console.log('main package manifest and OpenHarmony loader wiring OK');
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "upstream_source" "$NPMBUILD_WORK_DIR/source"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  cd "$NPMBUILD_WORK_DIR/source/rust"
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/target"
+  cargo build --locked --release --no-default-features --features napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$CARGO_TARGET_DIR/release/libmarkit.so"
+}
+
+slot_openharmony_arm64_package() {
+  local source_dir="$NPMBUILD_WORK_DIR/source"
+  local target_dir="$NPMBUILD_WORK_DIR/target"
+  local package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+  local native_file="markit.openharmony-arm64.node"
+
+  rm -rf "$package_dir"
+  mkdir -p "$package_dir"
+  cp "$target_dir/release/libmarkit.so" "$package_dir/$native_file"
+  llvm-strip --strip-all "$package_dir/$native_file"
+  chmod 0644 "$package_dir/$native_file"
+
+  node - "$source_dir/npm/linux-arm64-musl/package.json" "$package_dir/package.json" "$native_file" <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [template, output, nativeFile] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(template, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = nativeFile;
+pkg.files = [nativeFile];
+delete pkg.libc;
+writeFileSync(output, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  cd "$package_dir"
+  node - "$native_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [nativeFile] = process.argv.slice(2);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeFile, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const stat = fs.lstatSync(nativeFile);
+assert.ok(stat.isFile() && !stat.isSymbolicLink());
+assert.equal(stat.mode & 0o111, 0);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, nativeFile);
+assert.deepEqual(pkg.files, [nativeFile]);
+assert.equal('libc' in pkg, false);
+
+const binding = require(path.resolve(nativeFile));
+assert.equal(typeof binding.Markit, 'function');
+assert.equal(typeof binding.converterConvert, 'function');
+const names = binding.converterNames();
+for (const required of ['pdf', 'docx', 'pptx', 'xlsx', 'html', 'csv', 'json', 'zip']) {
+  assert.ok(names.includes(required), `missing converter: ${required}`);
+}
+(async () => {
+  const markit = new binding.Markit();
+  const text = await markit.convert(Buffer.from('openharmony native\n'), { extension: '.txt' });
+  assert.equal(text.markdown, 'openharmony native\n');
+  const csv = await binding.converterConvert('csv', Buffer.from('name,value\na,1\n'), { extension: '.csv' });
+  assert.match(csv.markdown, /\| name \| value \|/);
+  console.log('OpenHarmony native addon loads and converts OK');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+  test -s "$native_file"
+}

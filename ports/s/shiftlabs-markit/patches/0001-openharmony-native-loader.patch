@@ -1,0 +1,18 @@
+--- a/native.cjs
++++ b/native.cjs
+@@ -69,6 +69,15 @@
+           throw new Error(`Unsupported architecture on Linux: ${arch}`);
+       }
+       break;
++    case 'openharmony':
++      switch (arch) {
++        case 'arm64':
++          nativeBinding = tryLoad('markit.openharmony-arm64.node', '@ohos-npm-ports/shiftlabs-markit-openharmony-arm64');
++          break;
++        default:
++          throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`);
++      }
++      break;
+     default:
+       throw new Error(`Unsupported platform: ${platform}-${arch}`);
+   }
