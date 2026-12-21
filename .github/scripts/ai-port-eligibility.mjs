@@ -165,7 +165,7 @@ async function assertPublicSource(repository, upstream, fetchImpl) {
 export async function checkPortEligibility(upstream, {
   fetch: fetchImpl = fetch,
   includeManifest = false,
-  minimumWeeklyDownloads = 100,
+  minimumWeeklyDownloads = 1000,
   now = () => new Date(),
 } = {}) {
   if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/.test(upstream)) reject('input', `Invalid upstream npm package: ${upstream}`);

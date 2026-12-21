@@ -7,7 +7,7 @@ import {
 } from '../.github/scripts/ai-port-eligibility.mjs';
 
 function fakeFetch(manifest, source = {}, {
-  downloads = 100,
+  downloads = 1000,
   publishedAt = '2026-06-01T00:00:00.000Z',
 } = {}) {
   const calls = [];
@@ -84,7 +84,7 @@ test('eligible packages pass all mechanical preflight checks', async () => {
   assert.equal(result.license, 'MIT');
   assert.equal(result.repository, 'https://github.com/example/demo');
   assert.equal(result.publishedAt, '2026-06-01T00:00:00.000Z');
-  assert.equal(result.weeklyDownloads.count, 100);
+  assert.equal(result.weeklyDownloads.count, 1000);
   assert.equal(result.manifest.name, 'demo');
 });
 
@@ -98,11 +98,11 @@ test('closed packages stop before any source or AI work', async () => {
   assert.deepEqual(calls, ['https://registry.npmjs.org/demo/latest']);
 });
 
-test('fewer than 100 weekly downloads are rejected before source access', async () => {
-  const { fetch, calls } = fakeFetch(manifest, {}, { downloads: 99 });
+test('fewer than 1000 weekly downloads are rejected before source access', async () => {
+  const { fetch, calls } = fakeFetch(manifest, {}, { downloads: 999 });
   await assert.rejects(checkPortEligibility('demo', { now, fetch }), (error) => {
     assert.equal(error.code, 'downloads');
-    assert.match(error.message, /at least 100 required/);
+    assert.match(error.message, /at least 1000 required/);
     return true;
   });
   assert.ok(!calls.includes('https://github.com/example/demo'));
