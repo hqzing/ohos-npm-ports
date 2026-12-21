@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import {
+  applyVerifiedPatch,
   assertPortIdentity,
   assertPortPaths,
   openPortPrs,
@@ -140,13 +141,44 @@ test('AI port is a maintainer-dispatched workflow with isolated credentials', ()
 test('AI port publishes only verified sources in a fresh clone without force push', () => {
   const publish = script.slice(script.indexOf('function publish'), script.indexOf('function finalize'));
   assert.match(publish, /state\.verified/);
-  assert.match(publish, /state\.tree/);
+  assert.match(publish, /state\.portTree/);
   assert.match(publish, /'clone', '--depth', '1', '--branch', state\.base/);
-  assert.match(publish, /'apply', '--index', '--whitespace=error-all', state\.patch/);
-  assert.match(publish, /'write-tree'\]\) !== state\.tree/);
+  assert.match(publish, /applyVerifiedPatch\(state, clone\)/);
+  assert.doesNotMatch(publish, /state\.headSha/);
   assert.match(publish, /user\.name=ohos-npm-ports-automation\[bot\]/);
   assert.doesNotMatch(publish, /force-with-lease|--force|DEEPSEEK_API_KEY/);
   assert.match(workflow, /GH_TOKEN: \$\{\{ steps\.app-token\.outputs\.token \}\}/);
+});
+
+test('publishing replays the verified port onto an advanced base', (t) => {
+  const { root, report, git, write, writeReport } = repository(t);
+  writeReport('new-files/ports/i/is-number/NPMBUILD', 'pkgname="is-number"\n');
+  writeReport('new-files/ports/i/is-number/test.mjs', 'export default function test() {}\n');
+  stagePort(
+    { portDirectory: 'ports/i/is-number' },
+    { AI_PORT_REPORT_DIR: report, GITHUB_WORKSPACE: root },
+  );
+  const patch = join(report, 'port.patch');
+  git('diff', '--cached', '--binary', '--full-index', `--output=${patch}`, 'HEAD', '--', 'ports/i/is-number');
+  const portTree = git('write-tree', '--prefix=ports/i/is-number/');
+  write('README.md', 'newer base\n');
+  git('commit', '-qm', 'advance main', '--', 'README.md');
+  const clone = mkdtempSync(join(tmpdir(), 'ai-port-clone-'));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  execFileSync('git', ['clone', '-q', root, clone]);
+  applyVerifiedPatch({ portDirectory: 'ports/i/is-number', portTree, patch }, clone);
+  assert.equal(readFileSync(join(clone, 'README.md'), 'utf8'), 'newer base\n');
+  assert.deepEqual(
+    execFileSync('git', ['-C', clone, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).trim().split('\n'),
+    ['ports/i/is-number/NPMBUILD', 'ports/i/is-number/test.mjs'],
+  );
+  const mismatchedClone = mkdtempSync(join(tmpdir(), 'ai-port-mismatched-clone-'));
+  t.after(() => rmSync(mismatchedClone, { recursive: true, force: true }));
+  execFileSync('git', ['clone', '-q', root, mismatchedClone]);
+  assert.throws(
+    () => applyVerifiedPatch({ portDirectory: 'ports/i/is-number', portTree: '0'.repeat(40), patch }, mismatchedClone),
+    /does not match the verified port source tree/,
+  );
 });
 
 test('independent verification cannot change the staged source tree', () => {
@@ -157,7 +189,7 @@ test('independent verification cannot change the staged source tree', () => {
   const head = verify.indexOf("output('git', ['rev-parse', 'HEAD']) !== state.headSha", docker);
   const changed = verify.indexOf("output('git', ['write-tree']) !== tree", docker);
   assert.ok(staged >= 0 && tree > staged && docker > tree && head > docker && changed > head);
-  assert.match(verify, /verified: true, tree, patch/);
+  assert.match(verify, /verified: true, tree, portTree, patch/);
 });
 
 test('failure reporting works before the state file exists', async (t) => {

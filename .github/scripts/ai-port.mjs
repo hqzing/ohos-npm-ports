@@ -275,6 +275,7 @@ function verify(env = process.env) {
   }
   stagePort(state, env);
   const tree = output('git', ['write-tree']);
+  const portTree = output('git', ['write-tree', `--prefix=${state.portDirectory}/`]);
   const current = JSON.parse(output('cli/npm-ports', ['info', state.portDirectory, '--json']));
   assertPortIdentity(state.port, current);
   try {
@@ -299,12 +300,20 @@ function verify(env = process.env) {
   rmSync(patch, { force: true });
   assertPortPaths(output('git', ['diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean), state.portDirectory);
   run('git', ['diff', '--cached', '--binary', '--full-index', `--output=${patch}`, 'HEAD', '--', state.portDirectory]);
-  writeFile(statePath(env), `${JSON.stringify({ ...state, verified: true, tree, patch }, null, 2)}\n`);
+  writeFile(statePath(env), `${JSON.stringify({ ...state, verified: true, tree, portTree, patch }, null, 2)}\n`);
+}
+
+export function applyVerifiedPatch(state, clone) {
+  run('git', ['-C', clone, 'apply', '--index', '--whitespace=error-all', state.patch]);
+  assertPortPaths(output('git', ['-C', clone, 'diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean), state.portDirectory);
+  if (output('git', ['-C', clone, 'write-tree', `--prefix=${state.portDirectory}/`]) !== state.portTree) {
+    throw new Error('The fresh clone does not match the verified port source tree');
+  }
 }
 
 function publish(env = process.env) {
   const state = loadState(env);
-  if (!state.verified || !state.tree || !existsSync(state.patch)) throw new Error('Refusing to push an unverified port');
+  if (!state.verified || !state.tree || !state.portTree || !existsSync(state.patch)) throw new Error('Refusing to push an unverified port');
   if (openPortPrs(state).length > 0) throw new Error('An open PR appeared while AI was running; refusing to create a competing PR');
   const clone = `${dirname(statePath(env))}/ai-port-publish`;
   rmSync(clone, { recursive: true, force: true });
@@ -313,14 +322,7 @@ function publish(env = process.env) {
     'clone', '--depth', '1', '--branch', state.base,
     `https://github.com/${state.repository}.git`, clone,
   ]);
-  if (output('git', ['-C', clone, 'rev-parse', 'HEAD']) !== state.headSha) {
-    throw new Error('The base branch changed while AI was running; no port was pushed');
-  }
-  run('git', ['-C', clone, 'apply', '--index', '--whitespace=error-all', state.patch]);
-  assertPortPaths(output('git', ['-C', clone, 'diff', '--cached', '--name-only', 'HEAD', '--']).split('\n').filter(Boolean), state.portDirectory);
-  if (output('git', ['-C', clone, 'write-tree']) !== state.tree) {
-    throw new Error('The fresh clone does not match the verified source tree');
-  }
+  applyVerifiedPatch(state, clone);
   run('git', [
     '-C', clone,
     '-c', 'user.name=ohos-npm-ports-automation[bot]',
