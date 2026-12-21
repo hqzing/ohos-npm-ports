@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+pkgname="crawlee-fs-storage-native"
+upstream="@crawlee/fs-storage-native"
+version="0.2.2"
+revision=1
+source="https://registry.npmjs.org/@crawlee/fs-storage-native/-/fs-storage-native-${version}.tgz"
+sha256="a046ce875e4a9fc0b17c4b0acd8cf4edf93fed27dee851623bb8fd56a42750a9"
+resource "upstream_source" \
+  "https://codeload.github.com/apify/crawlee-storage/tar.gz/refs/tags/v${version}" \
+  "d3852cd36f92d6c8984974a4b6f91775b080bfaa6608306512844a9bf32e9618"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="fs-storage-native.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball ships the generated napi-rs loader and JS wrappers only.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p crawlee-storage-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcrawlee_storage_node.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libcrawlee_storage_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream's generated napi-rs loader already dispatches OpenHarmony arm64
+  # to the package-local binding before falling back to optional packages.
+  node --check index.js
+  node --check lib.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'lib.js');
+assert.equal(pkg.exports['.'].import, './lib.js');
+assert.equal(pkg.exports['.'].default, './lib.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('index.js'), 'generated loader must remain published');
+assert.ok(pkg.files.includes('lib.js'), 'JS wrappers must remain published');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal('scripts' in pkg, false, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binding = require(binaryPath);
+for (const name of ['FileSystemDatasetClient', 'FileSystemKeyValueStoreClient', 'FileSystemRequestQueueClient']) {
+  assert.equal(typeof binding[name], 'function', `native binding must export ${name}`);
+}
+assert.equal(typeof binding.NONE_CONTENT_TYPE, 'string');
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check lib.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'lib.js');
+assert.equal(pkg.exports['.'].import, './lib.js');
+assert.equal(pkg.exports['.'].default, './lib.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('index.js'), 'generated loader must remain published');
+assert.ok(pkg.files.includes('index.d.ts'), 'generated types must remain published');
+assert.ok(pkg.files.includes('lib.js'), 'JS wrappers must remain published');
+assert.ok(pkg.files.includes('lib.d.ts'), 'wrapper types must remain published');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.equal('scripts' in pkg, false, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+JS
+}
