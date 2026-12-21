@@ -1,0 +1,10 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,6 +1,6 @@
+ {
+   "variables": {
+-    "enable_native_tuning%": 1,
++    "enable_native_tuning%": 0,
+     "disable_avx256%": 0,
+     "disable_crcutil%": 0,
+     "built_with_electron%": 0

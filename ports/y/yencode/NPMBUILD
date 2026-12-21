@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+pkgname="yencode"
+upstream="yencode"
+version="1.2.4"
+revision=1
+source="https://registry.npmjs.org/yencode/-/yencode-1.2.4.tgz"
+sha256="881c46f8432cd3125b23900caec81e9a1062d17d662550d68f2786a6084d298b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_addon="build/Release/yencode.node"
+
+prepare() {
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # image's default clang 15 lacks. Use the llvm@22 toolchain matching node's
+  # libc++ ABI and OpenHarmony aarch64 target.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+  # Disable host-specific -march=native so the published AArch64 addon uses
+  # runtime HWCAP dispatch (NEON/CRC/PMULL) and stays portable across OpenHarmony
+  # arm64 devices.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-redistributable-arm64-build.patch"
+  grep -q '"enable_native_tuning%": 0' binding.gyp
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$native_addon"
+
+  "$llvm_bin/llvm-strip" --strip-all "$native_addon"
+  chmod 0644 "$native_addon"
+
+  # Exercise the freshly compiled OpenHarmony addon with upstream's encoder,
+  # decoder, and post parser suites plus direct CRC vector checks.
+  node test/testenc.js
+  node test/testdec.js
+  node test/testpostdec.js
+  node - "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const addonPath = path.resolve(process.argv[2]);
+const y = require('./');
+assert.equal(y.crc32(Buffer.from('123456789')).toString('hex'), 'cbf43926');
+assert.equal(y.crc32(Buffer.from('hello')).toString('hex'), '3610a686');
+assert.equal(
+  y.crc32_combine(y.crc32(Buffer.from('hello ')), y.crc32(Buffer.from('openharmony')), 11).toString('hex'),
+  y.crc32(Buffer.from('hello openharmony')).toString('hex'),
+);
+const payload = Buffer.from(Array.from({ length: 256 }, (_, index) => index));
+assert.deepEqual(y.decode(y.encode(payload, 37, 11)), payload);
+assert.equal(y.post('bytes.bin', [0, 1, 2, 3, 4]).toString(), '=ybegin line=128 size=5 name=bytes.bin\r\n*+,-.\r\n=yend size=5 crc32=515ad3cc');
+const post = y.from_post(y.post('file.dat', Buffer.from('hello openharmony'), 32));
+assert.equal(post.data.toString(), 'hello openharmony');
+assert.equal(post.props.begin.name, 'file.dat');
+assert.equal(post.crc32.toString('hex'), y.crc32(Buffer.from('hello openharmony')).toString('hex'));
+const native = require(addonPath);
+for (const name of ['encode', 'encodeTo', 'decode', 'decodeTo', 'crc32']) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+  assert.match(Function.prototype.toString.call(native[name]), /\[native code\]/);
+}
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(addonPath.replaceAll('\\', '/')), `OpenHarmony addon was not loaded: ${shared.join(', ')}`);
+NODE
+
+  # Drop node-gyp intermediates and build dependencies; publish only the addon.
+  find build -mindepth 1 -maxdepth 1 ! -name Release -exec rm -rf {} +
+  find build/Release -mindepth 1 ! -name yencode.node -exec rm -rf {} +
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+
+  cp "$NPMBUILD_DIR/install.js" install.js
+  manifest_remove_script package.json install
+  manifest_set_files package.json \
+    index.js install.js binding.gyp src crcutil-1.0 "$native_addon"
+  node - <<'NODE'
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...pkg.scripts, install: 'node install.js' };
+assert.equal(pkg.gypfile, true);
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  node --check install.js
+  node install.js
+
+  node - "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const addonPath = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = fs.readFileSync(addonPath).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const pkg = require('./package.json');
+assert.equal(pkg.scripts?.install, 'node install.js');
+for (const hook of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+for (const file of [
+  'index.js',
+  'install.js',
+  'binding.gyp',
+  'src',
+  'crcutil-1.0',
+  'build/Release/yencode.node',
+]) {
+  assert.ok(pkg.files.includes(file), `missing published file entry: ${file}`);
+}
+const y = require('./');
+assert.deepEqual(y.decode(y.encode(Buffer.from('OpenHarmony yencode'), 32)), Buffer.from('OpenHarmony yencode'));
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(addonPath.replaceAll('\\', '/')), 'packaged addon was not loaded');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_addon"
+  test -f "$native_addon"
+  test ! -L "$native_addon"
+  test ! -e build/Release/obj.target
+  test ! -e build/Makefile
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s install.js
+  grep -q '"enable_native_tuning%": 0' binding.gyp
+  node --check index.js
+  node --check install.js
+  node install.js
+
+  node - "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const addonPath = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node install.js');
+for (const hook of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'install.js',
+  'binding.gyp',
+  'src',
+  'crcutil-1.0',
+  'build/Release/yencode.node',
+]);
+const packed = JSON.parse(
+  execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }),
+)[0];
+const paths = packed.files.map((entry) => entry.path);
+for (const required of ['package.json', 'index.js', 'install.js', 'binding.gyp', 'build/Release/yencode.node']) {
+  assert.ok(paths.includes(required), `published tarball is missing ${required}`);
+}
+assert.ok(!paths.some((entry) => entry.startsWith('test/')), 'upstream tests must not be published');
+assert.ok(!paths.some((entry) => entry.startsWith('node_modules/')), 'node_modules must not be published');
+assert.ok(!paths.some((entry) => entry.includes('obj.target')), 'node-gyp intermediates must not be published');
+
+const y = require('./');
+assert.equal(y.crc32(Buffer.from('123456789')).toString('hex'), 'cbf43926');
+const payload = Buffer.from('OpenHarmony packaged yencode addon');
+assert.deepEqual(y.decode(y.encode(payload, 45, 7)), payload);
+const post = y.from_post(y.post('packaged.bin', payload, 45));
+assert.equal(post.data.toString(), payload.toString());
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(shared.includes(addonPath.replaceAll('\\', '/')), `packaged addon was not loaded: ${shared.join(', ')}`);
+NODE
+}
