@@ -1,0 +1,11 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,8 @@
+ const isWindows = process.platform === 'win32';
+ if (isWindows) {
+     module.exports = require('bindings')('CreateMutex');
++} else if (process.platform === 'openharmony') {
++    module.exports = require('./build/Release/CreateMutex.node');
+ } else {
+     function platformThrow(functionName) {
+         throw new Error(`The node-windows-mutex function ${functionName} has only been implemented on Windows.`);

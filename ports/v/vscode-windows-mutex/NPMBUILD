@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+pkgname="vscode-windows-mutex"
+upstream="@vscode/windows-mutex"
+version="0.5.3"
+revision=1
+source="https://registry.npmjs.org/@vscode/windows-mutex/-/windows-mutex-${version}.tgz"
+sha256="9ef3f4010e01e01f7f313ea3c154fc547c1cf418174c2d615693fbe0151e1a20"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+port_dir="$NPMBUILD_DIR"
+native_binary="build/Release/CreateMutex.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+  local smoke_dir
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Normalize upstream CRLF line endings before applying the loader patch.
+  node - <<'NODE'
+const fs = require('node:fs');
+const file = 'index.js';
+fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
+NODE
+
+  # Keep the upstream Windows branch and add a package-local OpenHarmony
+  # branch for the source-built addon.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq './build/Release/CreateMutex.node' index.js
+  node --check index.js
+
+  # Build the N-API addon from source for the OpenHarmony arm64 host.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${native_binary%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$native_binary" "$port_dir/ohos-mutex.cc"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  cp "$port_dir/README.md" README.md
+  rm -rf src binding.gyp .vscode
+
+  smoke_dir="$build_dir/smoke"
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir"
+  OHOS_WINDOWS_MUTEX_DIR="$smoke_dir" node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [root, nativeRelative] = process.argv.slice(2);
+const nativePath = path.resolve(root, nativeRelative);
+const stat = fs.lstatSync(nativePath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativePath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const binary = fs.readFileSync(nativePath);
+for (const symbol of [
+  'OHOS_WINDOWS_MUTEX_DIR',
+  'Provide a mutex name',
+  'Error mutex already exists',
+  'Error creating mutex',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+
+const api = require(root);
+assert.equal(typeof api.isActive, 'function');
+assert.equal(typeof api.Mutex, 'function');
+const name = 'ohos-build-smoke-mutex';
+assert.equal(api.isActive(name), false);
+const mutex = new api.Mutex(name);
+assert.equal(mutex.isActive(), true);
+assert.equal(api.isActive(name), true);
+const digest = crypto.createHash('sha256').update(name).digest('hex');
+const lockFile = path.join(process.env.OHOS_WINDOWS_MUTEX_DIR, `mutex-${digest}.lock`);
+assert.ok(fs.lstatSync(lockFile).isFile(), 'expected regular mutex lock file');
+assert.throws(
+  () => new api.Mutex(name),
+  (error) => error.message === 'Error mutex already exists',
+);
+mutex.release();
+assert.equal(mutex.isActive(), false);
+assert.equal(api.isActive(name), false);
+assert.equal(fs.existsSync(lockFile), false, 'release must remove the lock file');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === nativePath),
+  'loader must select the OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  local smoke_dir
+
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e .vscode
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s index.js
+  test -s index.d.ts
+  test -s README.md
+  test -s LICENSE
+  test -s SECURITY.md
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq './build/Release/CreateMutex.node' index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json bindings node-addon-api
+  manifest_remove_dependency devDependencies package.json mocha
+  manifest_set_files package.json \
+    index.js index.d.ts "$native_binary" LICENSE README.md SECURITY.md
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+if (pkg.dependencies && Object.keys(pkg.dependencies).length === 0) delete pkg.dependencies;
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) delete pkg.devDependencies;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+NODE
+
+  smoke_dir="$build_dir/package-smoke"
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir"
+  OHOS_WINDOWS_MUTEX_DIR="$smoke_dir" node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [root, version, nativeRelative] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.dependencies, undefined, 'build-only dependencies must be removed');
+assert.equal(pkg.devDependencies, undefined, 'development dependencies must be removed');
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'index.d.ts',
+  nativeRelative,
+  'LICENSE',
+  'README.md',
+  'SECURITY.md',
+]);
+for (const file of pkg.files) {
+  assert.ok(fs.existsSync(path.join(root, file)), `${file} must exist in the published tree`);
+}
+assert.match(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), /OpenHarmony/);
+
+const nativePath = path.resolve(root, nativeRelative);
+const stat = fs.lstatSync(nativePath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativePath, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+const binary = fs.readFileSync(nativePath);
+for (const symbol of [
+  'OHOS_WINDOWS_MUTEX_DIR',
+  'Provide a mutex name',
+  'Error mutex already exists',
+  'Error creating mutex',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+
+const api = require(root);
+assert.equal(typeof api.isActive, 'function');
+assert.equal(typeof api.Mutex, 'function');
+const name = 'ohos-package-smoke-mutex';
+assert.equal(api.isActive(name), false);
+const mutex = new api.Mutex(name);
+assert.equal(mutex.isActive(), true);
+assert.equal(api.isActive(name), true);
+assert.throws(
+  () => new api.Mutex(name),
+  (error) => error.message === 'Error mutex already exists',
+);
+mutex.release();
+assert.equal(mutex.isActive(), false);
+assert.equal(api.isActive(name), false);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === nativePath),
+  'loader must select the OpenHarmony addon',
+);
+NODE
+}
