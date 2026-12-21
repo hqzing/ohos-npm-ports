@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="rtinternal-java"
+upstream="@rtinternal/java"
+version="0.18.0-rtinternal-jdk11-r4"
+revision=1
+source="https://registry.npmjs.org/@rtinternal/java/-/java-${version}.tgz"
+sha256="60be0bedc7fbacb23456e82d242087d22b5b0db5ce12bc5cf9d0c56fdebee9c1"
+resource "source_archive" \
+  "https://codeload.github.com/joeferner/node-java/tar.gz/refs/tags/v${version%%-*}" \
+  "dd45304dbdb7755857dc574aac854d50817f6fd6f3cc3a461786acce8a89fafe"
+# Harmonybrew is the maintained OpenHarmony OpenJDK 17 build; the bottle
+# supplies the JNI headers used for compilation and the runtime loaded by the
+# ported bridge. Its version is a fixed toolchain input, not the npm version.
+resource "ohos_jdk" \
+  "https://harmonybrew.atomgit.com/bottles/openjdk%4017-17.0.21.1_1.arm64_ohos.bottle.1.tar.gz" \
+  "67e830f95f2ac8062fadee71bf43f9f1dedd0ac7e8a0553d92120e8f6dc69450"
+dist_tag="latest"
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="${work_dir}/${pkgname}-${version}"
+source_dir="${work_dir}/source"
+jdk_dir="${work_dir}/ohos-jdk"
+native_binding="build/Release/nodejavabridge_bindings.node"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+  extract_resource "ohos_jdk" "$jdk_dir" --strip-components=3 --wildcards '*/libexec/*'
+  test -x "${jdk_dir}/bin/java"
+  test -s "${jdk_dir}/include/jni.h"
+  test -s "${jdk_dir}/include/linux/jni_md.h"
+  test -s "${jdk_dir}/lib/server/libjvm.so"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The fork's npm tarball ships the Java classes and bridge JS but no
+  # src-cpp directory, so restore the matching upstream v0.18.0 C++ sources.
+  cp -R "${source_dir}/src-cpp" .
+  patch -p1 <"${NPMBUILD_DIR}/patches/0001-openharmony-jvm-runtime.patch"
+  grep -q "JNI_CreateJavaVM_fn" src-cpp/java.cpp
+  grep -q "findJavaHome" src-node/nodeJavaBridge.js
+  ! grep -q "jvm_dll_path.json" src-node/nodeJavaBridge.js
+
+  # The container's clang 15 cannot compile Node 26's C++20 V8 headers. Use
+  # the LLVM 22 toolchain matching the Node runtime, as other ports do.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="${llvm_bin}/clang"
+  export CXX="${llvm_bin}/clang++"
+  export JAVA_HOME="$jdk_dir"
+  export PATH="${package_dir}/node_modules/.bin:${llvm_bin}:$(brew --prefix)/opt/lld@22/bin:${PATH}"
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  node-gyp rebuild --jobs="${PARALLEL_JOBS:-max}" --nodedir="$(brew --prefix)"
+
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  "${llvm_bin}/llvm-strip" --strip-all "$native_binding"
+  chmod 0644 "$native_binding"
+  node - "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [bindingPath] = process.argv.slice(2);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+NODE
+
+  # Keep only the built addon in the package; node-gyp intermediates and
+  # build-time node_modules must never enter the published tree.
+  mv "$native_binding" "${work_dir}/nodejavabridge_bindings.node"
+  rm -rf build node_modules package-lock.json
+  mkdir -p build/Release
+  mv "${work_dir}/nodejavabridge_bindings.node" "$native_binding"
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json \
+    @mapbox/node-pre-gyp find-java-home glob nan node-gyp
+  manifest_remove_dependency optionalDependencies package.json \
+    @rollup/rollup-darwin-arm64 @rollup/rollup-darwin-x64 \
+    @rollup/rollup-linux-arm64-gnu @rollup/rollup-linux-x64-gnu
+  manifest_set_files package.json \
+    index.js src-node src-java java.d.ts "$native_binding"
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+delete pkg.binary;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  node --check index.js
+  node --check src-node/nodeJavaBridge.js
+  grep -q "JNI_CreateJavaVM_fn" src-cpp/java.cpp
+  grep -q "findJavaHome" src-node/nodeJavaBridge.js
+
+  node - "${native_binding}" <<'NODE'
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const [bindingRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['index.js', 'src-node', 'src-java', 'java.d.ts', bindingRel]) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'install-time scripts must be removed');
+assert.equal(pkg.binary, undefined, 'node-pre-gyp metadata must be removed');
+assert.deepEqual(Object.keys(pkg.dependencies ?? {}), [], 'runtime dependencies must not remain');
+assert.deepEqual(Object.keys(pkg.optionalDependencies ?? {}), [], 'unused optional dependencies must not remain');
+const bindingPath = path.resolve(bindingRel);
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const dryRun = JSON.parse(
+  execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { encoding: 'utf8' }),
+)[0];
+const packed = new Set(dryRun.files.map((entry) => entry.path));
+for (const needed of [
+  'package.json',
+  'index.js',
+  'java.d.ts',
+  'src-node/nodeJavaBridge.js',
+  'src-java/commons-lang3-node-java.jar',
+  'src-java/node/NodeDynamicProxyClass.class',
+  bindingRel,
+]) {
+  assert.ok(packed.has(needed), `packed tarball is missing ${needed}`);
+}
+for (const forbidden of ['binding.gyp', 'src-cpp/java.cpp', 'node_modules', 'docker', 'scripts/postInstall.js']) {
+  for (const entry of packed) {
+    assert.ok(entry !== forbidden && !entry.startsWith(`${forbidden}/`), `packed tarball must not include ${forbidden}`);
+  }
+}
+console.log('OpenHarmony JNI bridge packaging OK');
+NODE
+}
