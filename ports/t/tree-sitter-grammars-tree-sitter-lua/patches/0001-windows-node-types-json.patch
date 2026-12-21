@@ -1,0 +1,15 @@
+--- a/bindings/node/index.js
++++ b/bindings/node/index.js
+@@ -8,10 +8,10 @@ const binding = typeof process.versions.bun === "string"
+   ? await import(`${root}/prebuilds/${process.platform}-${process.arch}/tree-sitter-lua.node`)
+   : (await import("node-gyp-build")).default(root);
+ 
+ try {
+-  const nodeTypes = await import(`${root}/src/node-types.json`, { with: { type: "json" } });
+-  binding.nodeTypeInfo = nodeTypes.default;
++  const nodeTypes = JSON.parse(readFileSync(new URL("../../src/node-types.json", import.meta.url), "utf8"));
++  binding.nodeTypeInfo = nodeTypes;
+ } catch { }
+ 
+ const queries = [
+   ["HIGHLIGHTS_QUERY", `${root}/queries/highlights.scm`],
