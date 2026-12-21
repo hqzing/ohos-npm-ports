@@ -1,0 +1,710 @@
+diff --git a/src/os.h b/src/os.h
+--- a/src/os.h
++++ b/src/os.h
+@@ -18,10 +18,14 @@
+ 	#define IS_WINDOWS
+ #endif /* IS_WINDOWS */
+-
+-#if !defined(USE_X11) && !defined(NUSE_X11) && !defined(IS_MACOSX) && !defined(IS_WINDOWS)
++
++#if !defined(IS_OHOS) && defined(__OHOS__)
++	#define IS_OHOS
++#endif /* IS_OHOS */
++
++#if !defined(USE_X11) && !defined(NUSE_X11) && !defined(IS_MACOSX) && !defined(IS_WINDOWS) && !defined(IS_OHOS)
+ 	#define USE_X11
+ #endif /* USE_X11 */
+-
++
+ #if defined(IS_WINDOWS)
+ 	#define STRICT /* Require use of exact types. */
+ 	#define WIN32_LEAN_AND_MEAN 1 /* Speed up compilation. */
+@@ -26,10 +30,10 @@
+ 	#define STRICT /* Require use of exact types. */
+ 	#define WIN32_LEAN_AND_MEAN 1 /* Speed up compilation. */
+ 	#include <windows.h>
+-#elif !defined(IS_MACOSX) && !defined(USE_X11)
++#elif !defined(IS_MACOSX) && !defined(USE_X11) && !defined(IS_OHOS)
+ 	#error "Sorry, this platform isn't supported yet!"
+ #endif
+-
++
+ /* Interval to align by for large buffers (e.g. bitmaps). */
+ /* Must be a power of 2. */
+ #ifndef BYTE_ALIGN
+diff --git a/src/mouse.h b/src/mouse.h
+--- a/src/mouse.h
++++ b/src/mouse.h
+@@ -34,7 +34,16 @@
+ 	typedef unsigned int MMMouseButton;
+-
++
+ #elif defined(IS_WINDOWS)
+-
++
++	enum _MMMouseButton {
++		LEFT_BUTTON = 1,
++		CENTER_BUTTON = 2,
++		RIGHT_BUTTON = 3
++	};
++	typedef unsigned int MMMouseButton;
++
++#elif defined(IS_OHOS)
++
+ 	enum _MMMouseButton {
+ 		LEFT_BUTTON = 1,
+ 		CENTER_BUTTON = 2,
+diff --git a/src/keypress.h b/src/keypress.h
+--- a/src/keypress.h
++++ b/src/keypress.h
+@@ -49,8 +49,20 @@
+-
++
+ 	typedef unsigned int MMKeyFlags;
+-
++
++#elif defined(IS_OHOS)
++
++	enum _MMKeyFlags {
++		MOD_NONE = 0,
++		MOD_META = 1,
++		MOD_ALT = 2,
++		MOD_CONTROL = 4,
++		MOD_SHIFT = 8
++	};
++
++	typedef unsigned int MMKeyFlags;
++
+ #endif
+-
++
+ #if defined(IS_WINDOWS)
+ /* Send win32 key event for given key. */
+ void win32KeyEvent(int key, MMKeyFlags flags);
+@@ -69,6 +81,11 @@
+ /* Sends a Unicode character without modifiers. */
+ void unicodeTap(const unsigned value);
+-
++
++#if defined(IS_OHOS)
++/* Returns whether the OpenHarmony backend can inject the Unicode character. */
++bool unicodeTapSupported(const unsigned value);
++#endif
++
+ /* Macro to convert WPM to CPM integers.
+  * (the average English word length is 5.1 characters.) */
+ #define WPM_TO_CPM(WPM) (unsigned)(5.1 * WPM)
+diff --git a/src/keycode.h b/src/keycode.h
+--- a/src/keycode.h
++++ b/src/keycode.h
+@@ -106,12 +106,115 @@
+ };
+-
++
+ typedef CGKeyCode MMKeyCode;
+-
++
++#elif defined(IS_OHOS)
++
++/* oh_key_code.h declares a KEYCODE_H enumerator, so hide the upstream
++ * include guard while parsing the OpenHarmony key code header. */
++#undef KEYCODE_H
++#include <multimodalinput/oh_key_code.h>
++#define KEYCODE_H
++
++#define MM_KEY_CODE_SHIFT_FLAG 0x10000
++#define MM_KEY_CODE_VALUE_MASK 0xFFFF
++
++enum _MMKeyCode {
++	K_NOT_A_KEY = 9999,
++	K_BACKSPACE = KEYCODE_DEL,
++	K_DELETE = KEYCODE_FORWARD_DEL,
++	K_RETURN = KEYCODE_ENTER,
++	K_TAB = KEYCODE_TAB,
++	K_ESCAPE = KEYCODE_ESCAPE,
++	K_UP = KEYCODE_DPAD_UP,
++	K_DOWN = KEYCODE_DPAD_DOWN,
++	K_RIGHT = KEYCODE_DPAD_RIGHT,
++	K_LEFT = KEYCODE_DPAD_LEFT,
++	K_HOME = KEYCODE_MOVE_HOME,
++	K_END = KEYCODE_MOVE_END,
++	K_PAGEUP = KEYCODE_PAGE_UP,
++	K_PAGEDOWN = KEYCODE_PAGE_DOWN,
++	K_F1 = KEYCODE_F1,
++	K_F2 = KEYCODE_F2,
++	K_F3 = KEYCODE_F3,
++	K_F4 = KEYCODE_F4,
++	K_F5 = KEYCODE_F5,
++	K_F6 = KEYCODE_F6,
++	K_F7 = KEYCODE_F7,
++	K_F8 = KEYCODE_F8,
++	K_F9 = KEYCODE_F9,
++	K_F10 = KEYCODE_F10,
++	K_F11 = KEYCODE_F11,
++	K_F12 = KEYCODE_F12,
++	K_F13 = KEYCODE_F13,
++	K_F14 = KEYCODE_F14,
++	K_F15 = KEYCODE_F15,
++	K_F16 = KEYCODE_F16,
++	K_F17 = KEYCODE_F17,
++	K_F18 = KEYCODE_F18,
++	K_F19 = KEYCODE_F19,
++	K_F20 = KEYCODE_F20,
++	K_F21 = KEYCODE_F21,
++	K_F22 = KEYCODE_F22,
++	K_F23 = KEYCODE_F23,
++	K_F24 = KEYCODE_F24,
++	K_META = KEYCODE_META_LEFT,
++	K_ALT = KEYCODE_ALT_LEFT,
++	K_RIGHT_ALT = KEYCODE_ALT_RIGHT,
++	K_CONTROL = KEYCODE_CTRL_LEFT,
++	K_LEFT_CONTROL = KEYCODE_CTRL_LEFT,
++	K_RIGHT_CONTROL = KEYCODE_CTRL_RIGHT,
++	K_SHIFT = KEYCODE_SHIFT_LEFT,
++	K_RIGHTSHIFT = KEYCODE_SHIFT_RIGHT,
++	K_CAPSLOCK = KEYCODE_CAPS_LOCK,
++	K_SPACE = KEYCODE_SPACE,
++	K_INSERT = KEYCODE_INSERT,
++	K_PRINTSCREEN = KEYCODE_SYSRQ,
++	K_MENU = KEYCODE_MENU,
++
++	K_NUMPAD_LOCK = KEYCODE_NUM_LOCK,
++	K_NUMPAD_0 = KEYCODE_NUMPAD_0,
++	K_NUMPAD_1 = KEYCODE_NUMPAD_1,
++	K_NUMPAD_2 = KEYCODE_NUMPAD_2,
++	K_NUMPAD_3 = KEYCODE_NUMPAD_3,
++	K_NUMPAD_4 = KEYCODE_NUMPAD_4,
++	K_NUMPAD_5 = KEYCODE_NUMPAD_5,
++	K_NUMPAD_6 = KEYCODE_NUMPAD_6,
++	K_NUMPAD_7 = KEYCODE_NUMPAD_7,
++	K_NUMPAD_8 = KEYCODE_NUMPAD_8,
++	K_NUMPAD_9 = KEYCODE_NUMPAD_9,
++	K_NUMPAD_PLUS = KEYCODE_NUMPAD_ADD,
++	K_NUMPAD_MINUS = KEYCODE_NUMPAD_SUBTRACT,
++	K_NUMPAD_MULTIPLY = KEYCODE_NUMPAD_MULTIPLY,
++	K_NUMPAD_DIVIDE = KEYCODE_NUMPAD_DIVIDE,
++	K_NUMPAD_DECIMAL = KEYCODE_NUMPAD_DOT,
++
++	K_AUDIO_VOLUME_MUTE = KEYCODE_VOLUME_MUTE,
++	K_AUDIO_VOLUME_DOWN = KEYCODE_VOLUME_DOWN,
++	K_AUDIO_VOLUME_UP = KEYCODE_VOLUME_UP,
++	K_AUDIO_PLAY = KEYCODE_MEDIA_PLAY,
++	K_AUDIO_STOP = KEYCODE_MEDIA_STOP,
++	K_AUDIO_PAUSE = KEYCODE_MEDIA_PAUSE,
++	K_AUDIO_PREV = KEYCODE_MEDIA_PREVIOUS,
++	K_AUDIO_NEXT = KEYCODE_MEDIA_NEXT,
++	K_AUDIO_REWIND = KEYCODE_MEDIA_REWIND,
++	K_AUDIO_FORWARD = KEYCODE_MEDIA_FAST_FORWARD,
++	K_AUDIO_REPEAT = KEYCODE_MEDIA_REPEAT,
++	K_AUDIO_RANDOM = K_NOT_A_KEY,
++
++	K_LIGHTS_MON_UP = KEYCODE_BRIGHTNESS_UP,
++	K_LIGHTS_MON_DOWN = KEYCODE_BRIGHTNESS_DOWN,
++	K_LIGHTS_KBD_TOGGLE = KEYCODE_KBDILLUM_TOGGLE,
++	K_LIGHTS_KBD_UP = KEYCODE_KBDILLUM_UP,
++	K_LIGHTS_KBD_DOWN = KEYCODE_KBDILLUM_DOWN
++};
++
++typedef int MMKeyCode;
++
+ #elif defined(USE_X11)
+-
++
+ #include <X11/Xutil.h>
+ #include <X11/XF86keysym.h>
+-
++
+ enum _MMKeyCode {
+ 	K_NOT_A_KEY = 9999,
+ 	K_BACKSPACE = XK_BackSpace,
+diff --git a/src/keycode.c b/src/keycode.c
+--- a/src/keycode.c
++++ b/src/keycode.c
+@@ -127,11 +127,101 @@
+ 	}
+-
++
+ 	return code;
++#elif defined(IS_OHOS)
++	if (c >= 'a' && c <= 'z') {
++		return KEYCODE_A + (c - 'a');
++	}
++	if (c >= 'A' && c <= 'Z') {
++		return MM_KEY_CODE_SHIFT_FLAG | (KEYCODE_A + (c - 'A'));
++	}
++	if (c >= '0' && c <= '9') {
++		return KEYCODE_0 + (c - '0');
++	}
++
++	switch (c) {
++		case ' ':
++			return KEYCODE_SPACE;
++		case '\t':
++			return KEYCODE_TAB;
++		case '\n':
++		case '\r':
++			return KEYCODE_ENTER;
++		case '\b':
++			return KEYCODE_DEL;
++		case 0x7f:
++			return KEYCODE_FORWARD_DEL;
++		case '`':
++			return KEYCODE_GRAVE;
++		case '~':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_GRAVE;
++		case '-':
++			return KEYCODE_MINUS;
++		case '_':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_MINUS;
++		case '=':
++			return KEYCODE_EQUALS;
++		case '+':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_EQUALS;
++		case '[':
++			return KEYCODE_LEFT_BRACKET;
++		case '{':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_LEFT_BRACKET;
++		case ']':
++			return KEYCODE_RIGHT_BRACKET;
++		case '}':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_RIGHT_BRACKET;
++		case '\\':
++			return KEYCODE_BACKSLASH;
++		case '|':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_BACKSLASH;
++		case ';':
++			return KEYCODE_SEMICOLON;
++		case ':':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_SEMICOLON;
++		case '\'':
++			return KEYCODE_APOSTROPHE;
++		case '"':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_APOSTROPHE;
++		case ',':
++			return KEYCODE_COMMA;
++		case '<':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_COMMA;
++		case '.':
++			return KEYCODE_PERIOD;
++		case '>':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_PERIOD;
++		case '/':
++			return KEYCODE_SLASH;
++		case '?':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_SLASH;
++		case '!':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_1;
++		case '@':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_2;
++		case '#':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_3;
++		case '$':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_4;
++		case '%':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_5;
++		case '^':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_6;
++		case '&':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_7;
++		case '*':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_8;
++		case '(':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_9;
++		case ')':
++			return MM_KEY_CODE_SHIFT_FLAG | KEYCODE_0;
++		default:
++			return K_NOT_A_KEY;
++	}
+ #endif
+ }
+-
++
+ #if defined(IS_MACOSX)
+-
++
+ CFStringRef createStringForKey(CGKeyCode keyCode)
+ {
+ 	TISInputSourceRef currentKeyboard = TISCopyCurrentASCIICapableKeyboardInputSource();
+diff --git a/src/keypress.c b/src/keypress.c
+--- a/src/keypress.c
++++ b/src/keypress.c
+@@ -11,8 +11,10 @@
+ #elif defined(USE_X11)
+ 	#include <X11/extensions/XTest.h>
+ 	#include "xdisplay.h"
++#elif defined(IS_OHOS)
++	#include "ohos_backend.h"
+ #endif
+-
++
+ /* Convenience wrappers around ugly APIs. */
+ #if defined(IS_WINDOWS)
+ 	#define WIN32_KEY_EVENT_WAIT(key, flags) \
+@@ -160,6 +162,32 @@
+ 		if (flags & MOD_CONTROL) win32KeyEvent(K_CONTROL, dwFlags);
+ 		if (flags & MOD_SHIFT) win32KeyEvent(K_SHIFT, dwFlags);
+ 	}
++#elif defined(IS_OHOS)
++	int32_t key = (int32_t)code;
++
++	if (key & MM_KEY_CODE_SHIFT_FLAG) {
++		flags |= MOD_SHIFT;
++		key &= MM_KEY_CODE_VALUE_MASK;
++	}
++
++	if (down) {
++		/* Parse modifier keys. */
++		if (flags & MOD_META) ohos_backend_inject_key(K_META, true);
++		if (flags & MOD_ALT) ohos_backend_inject_key(K_ALT, true);
++		if (flags & MOD_CONTROL) ohos_backend_inject_key(K_CONTROL, true);
++		if (flags & MOD_SHIFT) ohos_backend_inject_key(K_SHIFT, true);
++
++		ohos_backend_inject_key(key, true);
++	} else {
++		/* Reverse order for key up */
++		ohos_backend_inject_key(key, false);
++
++		/* Parse modifier keys. */
++		if (flags & MOD_META) ohos_backend_inject_key(K_META, false);
++		if (flags & MOD_ALT) ohos_backend_inject_key(K_ALT, false);
++		if (flags & MOD_CONTROL) ohos_backend_inject_key(K_CONTROL, false);
++		if (flags & MOD_SHIFT) ohos_backend_inject_key(K_SHIFT, false);
++	}
+ #elif defined(USE_X11)
+ 	Display *display = XGetMainDisplay();
+ 	const Bool is_press = down ? True : False; /* Just to be safe. */
+@@ -255,9 +283,17 @@
+-
++
+ void unicodeTap(const unsigned value)
+ {
+-	#if defined(USE_X11)
++	#if defined(IS_OHOS)
++		if (value <= 0x7F) {
++			MMKeyCode code = keyCodeForChar((char)value);
++			if (code != K_NOT_A_KEY) {
++				toggleKeyCode(code, true, MOD_NONE);
++				toggleKeyCode(code, false, MOD_NONE);
++			}
++		}
++	#elif defined(USE_X11)
+ 		char ch = (char)value;
+-
++
+ 		toggleUniKey(ch, true);
+ 		toggleUniKey(ch, false);
+ 	#elif defined(IS_MACOSX)
+@@ -279,7 +315,17 @@
+ 		SendInput(1, &ip, sizeof(INPUT));
+ 	#endif
+ }
+-
++
++#if defined(IS_OHOS)
++bool unicodeTapSupported(const unsigned value)
++{
++	if (value > 0x7F) {
++		return false;
++	}
++	return keyCodeForChar((char)value) != K_NOT_A_KEY;
++}
++#endif
++
+ void typeStringDelayed(const char *str, const unsigned cpm)
+ {
+ 	unsigned long n;
+diff --git a/src/mouse.c b/src/mouse.c
+--- a/src/mouse.c
++++ b/src/mouse.c
+@@ -12,8 +12,10 @@
+ 	#include <X11/extensions/XTest.h>
+ 	#include <stdlib.h>
+ 	#include "xdisplay.h"
++#elif defined(IS_OHOS)
++	#include "ohos_backend.h"
+ #endif
+-
++
+ #if !defined(M_SQRT2)
+ 	#define M_SQRT2 1.4142135623730950488016887 /* Fix for MSVC. */
+ #endif
+@@ -124,17 +126,19 @@
+ 	XWarpPointer(display, None, DefaultRootWindow(display),
+ 	             0, 0, 0, 0, point.x, point.y);
+ 	XSync(display, false);
++#elif defined(IS_OHOS)
++	ohos_backend_move_mouse(point.x, point.y);
+ #elif defined(IS_WINDOWS)
+-
++
+ 	if(vscreenWidth<0 || vscreenHeight<0)
+ 		updateScreenMetrics();
+-
++
+ 	//Mouse motion is now done using SendInput with MOUSEINPUT. We use Absolute mouse positioning
+ 	#define MOUSE_COORD_TO_ABS(coord, width_or_height) ((65536 * (coord) / width_or_height) + ((coord) < 0 ? -1 : 1))
+-
++
+ 	size_t x = MOUSE_COORD_TO_ABS(point.x-vscreenMinX, vscreenWidth);
+ 	size_t y = MOUSE_COORD_TO_ABS(point.y-vscreenMinY, vscreenHeight);
+-
++
+ 	INPUT mouseInput = {0};
+ 	mouseInput.type = INPUT_MOUSE;
+ 	mouseInput.mi.dx = x;
+@@ -181,6 +185,14 @@
+ 	              &x, &y, &garb_x, &garb_y, &more_garbage);
+-
++
+ 	return MMPointMake(x, y);
++#elif defined(IS_OHOS)
++	int32_t x = 0;
++	int32_t y = 0;
++
++	ohos_backend_get_mouse_pos(&x, &y);
++	if (x < 0) x = 0;
++	if (y < 0) y = 0;
++	return MMPointMake((size_t)x, (size_t)y);
+ #elif defined(IS_WINDOWS)
+ 	POINT point;
+ 	GetCursorPos(&point);
+@@ -209,6 +221,8 @@
+ 	Display *display = XGetMainDisplay();
+ 	XTestFakeButtonEvent(display, button, down ? True : False, CurrentTime);
+ 	XSync(display, false);
++#elif defined(IS_OHOS)
++	ohos_backend_toggle_mouse(down, (int32_t)button);
+ #elif defined(IS_WINDOWS)
+ 	INPUT mouseInput;
+ 	mouseInput.type = INPUT_MOUSE;
+@@ -323,8 +337,12 @@
+-
++
+ 	XSync(display, false);
+-
++
++#elif defined(IS_OHOS)
++
++	ohos_backend_scroll_mouse(x, y);
++
+ #elif defined(IS_WINDOWS)
+-
++
+ 	// Must send y first, otherwise we get stuck when scrolling on y axis
+ 	mouseScrollInputs[0].type = INPUT_MOUSE;
+ 	mouseScrollInputs[0].mi.dx = 0;
+diff --git a/src/screen.c b/src/screen.c
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -6,8 +6,10 @@
+ #elif defined(USE_X11)
+ 	#include <X11/Xlib.h>
+ 	#include "xdisplay.h"
++#elif defined(IS_OHOS)
++	#include "ohos_backend.h"
+ #endif
+-
++
+ MMSize getMainDisplaySize(void)
+ {
+ #if defined(IS_MACOSX)
+@@ -20,6 +22,14 @@
+-
++
+ 	return MMSizeMake((size_t)DisplayWidth(display, screen),
+ 	                  (size_t)DisplayHeight(display, screen));
++#elif defined(IS_OHOS)
++	size_t width = 0;
++	size_t height = 0;
++
++	if (!ohos_backend_get_display_size(&width, &height)) {
++		return MMSizeMake(0, 0);
++	}
++	return MMSizeMake(width, height);
+ #elif defined(IS_WINDOWS)
+ 	return MMSizeMake((size_t)GetSystemMetrics(SM_CXSCREEN),
+ 	                  (size_t)GetSystemMetrics(SM_CYSCREEN));
+diff --git a/src/screengrab.c b/src/screengrab.c
+--- a/src/screengrab.c
++++ b/src/screengrab.c
+@@ -11,6 +11,8 @@
+ 	#include <X11/Xlib.h>
+ 	#include <X11/Xutil.h>
+ 	#include "xdisplay.h"
++#elif defined(IS_OHOS)
++	#include "ohos_backend.h"
+ #elif defined(IS_WINDOWS)
+ 	#include <string.h>
+ #endif
+@@ -80,6 +82,8 @@
+ 	XDestroyImage(image);
+-
++
+ 	return bitmap;
++#elif defined(IS_OHOS)
++	return ohos_backend_capture_screen(rect);
+ #elif defined(IS_WINDOWS)
+ 	MMBitmapRef bitmap;
+ 	void *data;
+diff --git a/src/pasteboard.c b/src/pasteboard.c
+--- a/src/pasteboard.c
++++ b/src/pasteboard.c
+@@ -81,7 +81,7 @@
+ 	CloseClipboard();
+ 	GlobalFree(handle);
+ 	return ret;
+-#elif defined(USE_X11)
++#elif defined(USE_X11) || defined(IS_OHOS)
+ 	/* TODO (X11's clipboard is _weird_.) */
+ 	return kMMPasteUnsupportedError;
+ #endif
+diff --git a/src/robotjs.cc b/src/robotjs.cc
+--- a/src/robotjs.cc
++++ b/src/robotjs.cc
+@@ -10,8 +10,19 @@
+ #include "microsleep.h"
+ #if defined(USE_X11)
+ 	#include "xdisplay.h"
++#endif
++#if defined(IS_OHOS)
++static bool StringSupportedOnOpenHarmony(const std::string &value)
++{
++	for (unsigned char c : value) {
++		if (c > 0x7F) {
++			return false;
++		}
++	}
++	return true;
++}
+ #endif
+-
++
+ //Global delays.
+ int mouseDelay = 10;
+ int keyboardDelay = 10;
+@@ -414,11 +425,14 @@
+ 	if (strlen(k) == 1)
+ 	{
+ 		*key = keyCodeForChar(*k);
++		if (*key == K_NOT_A_KEY) {
++			return -2;
++		}
+ 		return 0;
+ 	}
+-
++
+ 	*key = K_NOT_A_KEY;
+-
++
+ 	KeyNames* kn = key_names;
+ 	while (kn->name)
+ 	{
+@@ -646,8 +660,14 @@
+ 	size_t value = info[0].As<Napi::Number>().Int32Value();
+-
++
+ 	if (value != 0) {
++#if defined(IS_OHOS)
++		if (!unicodeTapSupported((unsigned)value)) {
++			Napi::Error::New(env, "Unsupported Unicode character on OpenHarmony.").ThrowAsJavaScriptException();
++			return env.Null();
++		}
++#endif
+ 		unicodeTap(value);
+-
++
+ 		return Napi::Number::New(env, 1);
+ 	} else {
+ 		Napi::Error::New(env, "Invalid character typed.").ThrowAsJavaScriptException();
+@@ -665,8 +685,15 @@
+-
++
+ 		s = str.c_str();
+-
++
++#if defined(IS_OHOS)
++		if (!StringSupportedOnOpenHarmony(str)) {
++			Napi::Error::New(env, "Only ASCII strings are supported on OpenHarmony.").ThrowAsJavaScriptException();
++			return env.Null();
++		}
++#endif
++
+ 		typeStringDelayed(s, 0);
+-
++
+ 		return Napi::Number::New(env, 1);
+ 	} else {
+ 		Napi::Error::New(env, "Invalid number of arguments.").ThrowAsJavaScriptException();
+@@ -683,11 +710,18 @@
+ 		std::string str = info[0].As<Napi::String>();
+-
++
+ 		s = str.c_str();
+-
++
++#if defined(IS_OHOS)
++		if (!StringSupportedOnOpenHarmony(str)) {
++			Napi::Error::New(env, "Only ASCII strings are supported on OpenHarmony.").ThrowAsJavaScriptException();
++			return env.Null();
++		}
++#endif
++
+ 	size_t cpm = info[1].As<Napi::Number>().Int32Value();
+-
++
+ 		typeStringDelayed(s, cpm);
+-
++
+ 		return Napi::Number::New(env, 1);
+ 	} else {
+ 		Napi::Error::New(env, "Invalid number of arguments.").ThrowAsJavaScriptException();
+@@ -754,18 +788,23 @@
+ 	}
+-
++
+ 	bitmap = copyMMBitmapFromDisplayInRect(MMRectMake(x, y, 1, 1));
+-
++
++	if (bitmap == NULL) {
++		Napi::Error::New(env, "Failed to capture screen.").ThrowAsJavaScriptException();
++		return env.Null();
++	}
++
+ 	color = MMRGBHexAtPoint(bitmap, 0, 0);
+-
++
+ 	char hex[7];
+-
++
+ 	padHex(color, hex);
+-
++
+ 	destroyMMBitmap(bitmap);
+-
++
+ 	return Napi::String::New(env, hex);
+ }
+-
++
+ Napi::Value getScreenSizeWrapper(const Napi::CallbackInfo& info)
+ {
+ 	Napi::Env env = info.Env();
+@@ -841,10 +880,15 @@
+ 	}
+-
++
+ 	MMBitmapRef bitmap = copyMMBitmapFromDisplayInRect(MMRectMake(x, y, w, h));
+-
++
++	if (bitmap == NULL) {
++		Napi::Error::New(env, "Failed to capture screen.").ThrowAsJavaScriptException();
++		return env.Null();
++	}
++
+ 	uint32_t bufferSize = bitmap->bytewidth * bitmap->height;
+ 	Napi::Object buffer = Napi::Buffer<char>::Copy(env, (char*)bitmap->imageBuffer, bufferSize);
+-
++
+ 	Napi::Object obj = Napi::Object::New(env);
+ 	obj.Set("width", Napi::Number::New(env, bitmap->width));
+ 	obj.Set("height", Napi::Number::New(env, bitmap->height));

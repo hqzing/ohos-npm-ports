@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+pkgname="jitsi-robotjs"
+upstream="@jitsi/robotjs"
+version="0.6.24"
+revision=1
+source="https://registry.npmjs.org/@jitsi/robotjs/-/robotjs-${version}.tgz"
+sha256="d9437ee1f3a892774ab812dca22204c576701dbaf4ca6eb6c3fe3c836f53e9bd"
+dist_tag="latest"
+node_gyp_version="12.3.0"
+node_gyp_build_version="4.8.4"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+tools_dir="$build_dir/tools"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="prebuilds/openharmony-arm64/@jitsi+robotjs.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patch >/dev/null
+
+  cd "$package_dir"
+
+  # Upstream builds the Linux binding against X11/XTest and only ships desktop
+  # prebuilds. Add the OpenHarmony Input Kit/Display Manager/PixelMap backend
+  # and compile it into the node-gyp-build prebuild slot for OpenHarmony.
+  cp "$NPMBUILD_DIR/files/ohos_backend.c" src/ohos_backend.c
+  cp "$NPMBUILD_DIR/files/ohos_backend.h" src/ohos_backend.h
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-backend.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-build-config.patch"
+
+  grep -q '#define IS_OHOS' src/os.h
+  grep -q 'ohos_backend_inject_key' src/keypress.c
+  grep -q 'ohos_backend_move_mouse' src/mouse.c
+  grep -q 'ohos_backend_capture_screen' src/screengrab.c
+  grep -q 'OH_Input_InjectKeyEvent' src/ohos_backend.c
+  grep -q 'OH_NativeDisplayManager_CaptureScreenPixelmap' src/ohos_backend.c
+  grep -q 'OH_PixelmapNative_ReadPixels' src/ohos_backend.c
+  grep -q 'oh_key_code.h' src/keycode.h
+  grep -q 'OS == "openharmony"' binding.gyp
+  grep -q 'src/ohos_backend.c' binding.gyp
+  node --check index.js
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund \
+    "node-gyp@${node_gyp_version}" "node-gyp-build@${node_gyp_build_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/robotjs.node
+
+  mkdir -p "${native_binary%/*}"
+  cp build/Release/robotjs.node "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -rf build node_modules package-lock.json
+
+  export NODE_PATH="$tools_dir/node_modules"
+  node - "$package_dir" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDirArg, nativeBinaryArg, version] = process.argv.slice(2);
+const packageDir = path.resolve(packageDirArg);
+const nativeBinary = path.resolve(packageDir, nativeBinaryArg);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const binary = fs.readFileSync(nativeBinary);
+for (const symbol of [
+  'OH_Input_InjectKeyEvent',
+  'OH_Input_InjectMouseEvent',
+  'OH_Input_GetPointerLocation',
+  'OH_NativeDisplayManager_GetDefaultDisplayWidth',
+  'OH_NativeDisplayManager_CaptureScreenPixelmap',
+  'OH_PixelmapNative_GetImageInfo',
+  'OH_PixelmapNative_ReadPixels',
+  'libohinput.so',
+  'libnative_display_manager.so',
+  'libpixelmap.so',
+  'napi_register_module_v1',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `OpenHarmony prebuild must contain ${symbol}`);
+}
+for (const symbol of ['XTestFakeKeyEvent', 'libX11.so', 'libXtst.so']) {
+  assert.ok(!binary.includes(Buffer.from(symbol)), `OpenHarmony prebuild must not reference ${symbol}`);
+}
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, nativeBinary, 'node-gyp-build must resolve the OpenHarmony prebuild');
+const api = require(packageDir);
+for (const name of [
+  'dragMouse', 'updateScreenMetrics', 'moveMouse', 'moveMouseSmooth', 'getMousePos',
+  'mouseClick', 'mouseToggle', 'scrollMouse', 'setMouseDelay', 'keyTap', 'keyToggle',
+  'unicodeTap', 'typeString', 'typeStringDelayed', 'setKeyboardDelay', 'getPixelColor',
+  'getScreenSize', 'captureScreen', 'getColor', 'getXDisplayName', 'setXDisplayName',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+assert.equal(typeof api.screen.capture, 'function');
+assert.equal(api.setMouseDelay(0), 1);
+assert.equal(api.setKeyboardDelay(0), 1);
+assert.equal(api.getColor({
+  width: 2, height: 2, byteWidth: 8, bitsPerPixel: 32, bytesPerPixel: 4,
+  image: Buffer.from([0x33, 0x66, 0x99, 0xff, 0xaa, 0xbb, 0xcc, 0xff]),
+}, 0, 0), '996633');
+assert.throws(() => api.getXDisplayName(), /only supported on Linux/);
+assert.throws(() => api.mouseClick('party'), /Invalid mouse/);
+assert.throws(() => api.keyTap('not-a-key'), /Invalid key code/);
+assert.throws(() => api.unicodeTap(0x03ac), /Unsupported Unicode character/);
+assert.throws(() => api.typeString('non-ascii-\u00e9'), /Only ASCII strings/);
+const size = api.getScreenSize();
+assert.equal(typeof size.width, 'number');
+assert.equal(typeof size.height, 'number');
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(loaded.includes(fs.realpathSync(nativeBinary)), 'OpenHarmony prebuild was not loaded');
+NODE
+
+  unset NODE_PATH
+}
+
+package() {
+  cd "$package_dir"
+  cp "$NPMBUILD_DIR/README.md" README.md
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for prebuild in \
+    prebuilds/darwin-x64+arm64/@jitsi+robotjs.node \
+    prebuilds/linux-arm64/@jitsi+robotjs.node \
+    prebuilds/linux-x64/@jitsi+robotjs.node \
+    prebuilds/win32-arm64/@jitsi+robotjs.node \
+    prebuilds/win32-ia32/@jitsi+robotjs.node \
+    prebuilds/win32-x64/@jitsi+robotjs.node; do
+    test -s "$prebuild"
+    test ! -L "$prebuild"
+  done
+
+  rm -rf src test binding.gyp
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_set_files package.json index.js index.d.ts README.md LICENSE.md prebuilds
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  grep -q "require('node-gyp-build')" index.js
+  grep -q 'OpenHarmony' README.md
+
+  export NODE_PATH="$tools_dir/node_modules"
+  node - "$package_dir" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDirArg, nativeBinaryArg, version] = process.argv.slice(2);
+const packageDir = path.resolve(packageDirArg);
+const nativeBinary = path.resolve(packageDir, nativeBinaryArg);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version, 'package must keep the bare upstream version until normalize');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string', 'runtime loader dependency is required');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'build-only node-addon-api must be removed');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', 'README.md', 'LICENSE.md', 'prebuilds']);
+for (const removed of ['src', 'test', 'binding.gyp', 'node_modules']) {
+  assert.equal(fs.existsSync(path.join(packageDir, removed)), false, `${removed} must not be published`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const binary = fs.readFileSync(nativeBinary);
+for (const symbol of [
+  'OH_Input_InjectKeyEvent',
+  'OH_Input_InjectMouseEvent',
+  'OH_NativeDisplayManager_CaptureScreenPixelmap',
+  'OH_PixelmapNative_ReadPixels',
+  'libohinput.so',
+  'libnative_display_manager.so',
+  'libpixelmap.so',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `OpenHarmony prebuild must contain ${symbol}`);
+}
+for (const desktop of [
+  'prebuilds/darwin-x64+arm64/@jitsi+robotjs.node',
+  'prebuilds/linux-arm64/@jitsi+robotjs.node',
+  'prebuilds/linux-x64/@jitsi+robotjs.node',
+  'prebuilds/win32-arm64/@jitsi+robotjs.node',
+  'prebuilds/win32-ia32/@jitsi+robotjs.node',
+  'prebuilds/win32-x64/@jitsi+robotjs.node',
+]) {
+  const desktopStat = fs.lstatSync(path.join(packageDir, desktop));
+  assert.ok(desktopStat.isFile() && !desktopStat.isSymbolicLink(), `${desktop} must remain a regular file`);
+  assert.ok(desktopStat.size > 0, `${desktop} must remain packaged`);
+}
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, nativeBinary, 'node-gyp-build must resolve the packaged OpenHarmony prebuild');
+const api = require(packageDir);
+assert.equal(typeof api.screen.capture, 'function');
+for (const name of ['moveMouse', 'getScreenSize', 'keyTap', 'typeString', 'getPixelColor', 'getColor']) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+assert.equal(api.setMouseDelay(0), 1);
+assert.equal(api.setKeyboardDelay(0), 1);
+assert.throws(() => api.mouseClick('party'), /Invalid mouse/);
+assert.throws(() => api.keyTap('not-a-key'), /Invalid key code/);
+assert.throws(() => api.unicodeTap(0x03ac), /Unsupported Unicode character/);
+assert.throws(() => api.typeString('non-ascii-\u00e9'), /Only ASCII strings/);
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(loaded.includes(fs.realpathSync(nativeBinary)), 'OpenHarmony loader did not select the packaged binding');
+NODE
+
+  unset NODE_PATH
+}
