@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+pkgname="interruptor"
+upstream="interruptor"
+version="2.0.1"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="7b83a83a66141232153bb7d89b2905c96d087b752d1ad61771c398351d2e7d9b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local llvm_bin tool_bin
+  cd "$package_dir"
+
+  # Node 26 headers require C++20 <source_location>, which the OHOS SDK
+  # clang lacks. Use llvm@22 to match the libc++ ABI of the Node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$(brew --prefix)/opt/lld@22/bin:$PATH"
+
+  # Install build and verification tools outside the package directory so the
+  # published tree contains no build dependencies.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save node-gyp mocha@11.8.2 gen-esm-wrapper@1.1.3
+  tool_bin="$tools_dir/node_modules/.bin"
+
+  "$tool_bin/node-gyp" rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/interruptor.node
+
+  # Ship the source-built binding in the loader's platform prebuild slot.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/interruptor.node prebuilds/openharmony-arm64/interruptor.node
+  chmod 0644 prebuilds/openharmony-arm64/interruptor.node
+
+  # Prefer packaged platform prebuilds while retaining upstream local-build
+  # fallbacks for source checkouts and other platforms.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q 'prebuilds/${process.platform}-${process.arch}/interruptor.node' lib/index.js
+  node --check lib/index.js
+
+  # Remove node-gyp output so the upstream suite and later checks exercise the
+  # packaged prebuild layout that consumers actually receive.
+  rm -rf build
+  "$tool_bin/mocha" --colors test/index.ts
+
+  # Upstream's published tarball omits the ESM wrapper referenced by exports.
+  "$tool_bin/gen-esm-wrapper" . ./.esm-wrapper.mjs
+  node --check .esm-wrapper.mjs
+
+  # Drop source and build inputs so npm cannot run an install-time node-gyp
+  # rebuild and only runtime files are published.
+  rm -rf node_modules src test binding.gyp tsconfig.json .eslintrc .mocharc.cjs .github CODE_OF_CONDUCT.md
+  manifest_set_files package.json 'lib' 'prebuilds' '.esm-wrapper.mjs'
+  manifest_clear_scripts package.json
+
+  # Verify the published layout loads the OpenHarmony prebuild, not a fallback.
+  node -e '
+    const assert = require("node:assert/strict");
+    const path = require("node:path");
+    const pkg = require("./");
+    assert.equal(typeof pkg.runInterruptible, "function");
+    assert.equal(typeof pkg.interrupt, "function");
+    const prebuild = path.join(process.cwd(), "prebuilds", "openharmony-arm64", "interruptor.node");
+    assert.ok(
+      Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+      "loader did not select the OpenHarmony prebuild",
+    );
+    let steps = 0;
+    const value = pkg.runInterruptible((handle) => {
+      assert.equal(typeof handle.__id, "bigint");
+      steps += 1;
+      pkg.interrupt(handle);
+      steps += 100;
+      return 42;
+    });
+    assert.equal(steps, 1);
+    assert.equal(value, undefined);
+    assert.equal(pkg.runInterruptible(() => 42), 42);
+  '
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f lib/index.js
+  test -f lib/index.d.ts
+  test -f .esm-wrapper.mjs
+  test ! -L .esm-wrapper.mjs
+  test -s prebuilds/openharmony-arm64/interruptor.node
+  test ! -L prebuilds/openharmony-arm64/interruptor.node
+  test ! -e build
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+
+  node --check lib/index.js
+  node --check .esm-wrapper.mjs
+  grep -q 'prebuilds/${process.platform}-${process.arch}/interruptor.node' lib/index.js
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const pkg = require("./package.json");
+    assert.equal(pkg.main, "lib/index.js");
+    assert.equal(pkg.exports.require, "./lib/index.js");
+    assert.equal(pkg.exports.import, "./.esm-wrapper.mjs");
+    assert.deepEqual(pkg.files, ["lib", "prebuilds", ".esm-wrapper.mjs"]);
+    assert.equal(pkg.scripts, undefined);
+    assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not trigger install-time node-gyp rebuild");
+
+    const binary = path.join(process.cwd(), "prebuilds", "openharmony-arm64", "interruptor.node");
+    const header = Buffer.alloc(20);
+    const fd = fs.openSync(binary, "r");
+    try {
+      fs.readSync(fd, header, 0, header.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.equal(header[0], 0x7f);
+    assert.equal(header[1], 0x45);
+    assert.equal(header[2], 0x4c);
+    assert.equal(header[3], 0x46);
+    assert.equal(header[4], 2);
+    assert.equal(header[5], 1);
+    assert.equal(header.readUInt16LE(18), 183);
+    assert.equal(fs.statSync(binary).mode & 0o111, 0);
+
+    const port = require("./");
+    assert.equal(typeof port.runInterruptible, "function");
+    assert.equal(typeof port.interrupt, "function");
+    assert.ok(
+      Object.keys(require.cache).some((file) => path.resolve(file) === binary),
+      "loader did not select the OpenHarmony prebuild",
+    );
+    let steps = 0;
+    port.runInterruptible((handle) => {
+      assert.equal(typeof handle.__id, "bigint");
+      steps += 1;
+      port.interrupt(handle);
+      steps += 100;
+    });
+    assert.equal(steps, 1);
+    assert.equal(port.runInterruptible(() => 7), 7);
+  '
+}

@@ -1,0 +1,54 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -4,15 +4,20 @@
+ exports.interrupt = interrupt;
+ function load() {
+     try {
+-        return require('../build/Release/interruptor.node');
++        return require(`../prebuilds/${process.platform}-${process.arch}/interruptor.node`);
+     }
+     catch {
+         try {
+-            return require('../build/Debug/interruptor.node');
++            return require('../build/Release/interruptor.node');
++        }
++        catch {
++            try {
++                return require('../build/Debug/interruptor.node');
++            }
++            catch (error) {
++                throw error;
++            }
+         }
+-        catch (error) {
+-            throw error;
+-        }
+     }
+ }
+ const native = load();
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -1,13 +1,17 @@
+ function load() {
+   try {
+-    return require('../build/Release/interruptor.node');
++    return require(`../prebuilds/${process.platform}-${process.arch}/interruptor.node`);
+   } catch {
+-    // Webpack will fail when just returning the require, so we need to wrap in a try/catch and rethrow.
+-    /* eslint no-useless-catch: 0 */
+     try {
+-      return require('../build/Debug/interruptor.node');
+-    } catch (error) {
+-      throw error;
++      return require('../build/Release/interruptor.node');
++    } catch {
++      // Webpack will fail when just returning the require, so we need to wrap in a try/catch and rethrow.
++      /* eslint no-useless-catch: 0 */
++      try {
++        return require('../build/Debug/interruptor.node');
++      } catch (error) {
++        throw error;
++      }
+     }
+   }
+ }
