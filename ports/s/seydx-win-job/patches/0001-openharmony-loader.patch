@@ -1,0 +1,19 @@
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,6 @@
+ 'use strict';
+
+-if (process.platform === 'win32') {
++if (process.platform === 'win32' || process.platform === 'openharmony') {
+   exports.supported = true;
+   exports.Job = require('./binding.js').Job;
+ } else {
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -1,5 +1,5 @@
+ export { Job } from './binding';
+ export type { JobOptions } from './binding';
+
+-/** `false` outside Windows, where `Job` does nothing. */
++/** `false` outside Windows and OpenHarmony, where `Job` does nothing. */
+ export declare const supported: boolean;

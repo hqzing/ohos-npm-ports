@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+pkgname="seydx-win-job"
+upstream="@seydx/win-job"
+version="0.1.0"
+revision=1
+source="https://registry.npmjs.org/@seydx/win-job/-/win-job-${version}.tgz"
+sha256="54c789a9a913d75e4897d253dc4c3217f71f201ce732493777c664dad6c5dff7"
+resource "upstream_source" \
+  "https://codeload.github.com/seydx/win-job/tar.gz/refs/tags/v${version}" \
+  "a7780386b3ada48315552cdee9910b4fde6f3dd9b213a917674d093c2dc79da6"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="win-job.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" index.js
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-rust-backend.patch"
+  cp "$NPMBUILD_DIR/ohos.rs" src/ohos.rs
+
+  grep -q 'path = "ohos.rs"' src/lib.rs
+  grep -q 'winjob-keeper' src/ohos.rs
+
+  # The container provides Harmonybrew's Rust directly; the upstream rustup
+  # toolchain pin would otherwise request unavailable Windows targets.
+  rm -f rust-toolchain.toml
+
+  # Upstream ships Windows-only Win32 job object code. The OpenHarmony backend
+  # tracks process trees through procfs and kills them with POSIX signals, and
+  # uses a forked keeper process so killOnClose also fires when this process
+  # exits or crashes.
+  CARGO_TARGET_DIR="$build_dir/cargo-target" \
+    cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/cargo-target/release/libseydx_win_job.so"
+
+  cd "$package_dir"
+  cp "$build_dir/cargo-target/release/libseydx_win_job.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test "$(stat -c '%a' "$native_binary")" = "644"
+  grep -a -q 'winjob-keeper' "$native_binary"
+
+  node --check index.js
+  node --check binding.js
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" binding.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e node_modules
+
+  manifest_set_files package.json \
+    index.js index.d.ts binding.js binding.d.ts README.md LICENSE.md "$native_binary"
+  manifest_clear_scripts package.json
+
+  node --check index.js
+  node --check binding.js
+  grep -q "process.platform === 'win32' || process.platform === 'openharmony'" index.js
+  grep -q "require('./${native_binary}')" binding.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['index.js', 'index.d.ts', 'binding.js', 'binding.d.ts', 'README.md', 'LICENSE.md', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed');
+assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream Windows optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@seydx/win-job-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at upstream ${version}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(fs.readFileSync(nativeBinary).includes(Buffer.from('winjob-keeper')), 'binding must contain the OpenHarmony keeper implementation');
+
+const loader = fs.readFileSync('binding.js', 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'generated loader must keep the OpenHarmony branch');
+assert.ok(loader.includes(`require('./${nativeBinary}')`), 'generated loader must probe the packaged OpenHarmony binding');
+
+const api = require(process.cwd());
+assert.equal(api.supported, true);
+assert.equal(typeof api.Job, 'function');
+assert.equal(typeof api.Job.prototype.assign, 'function');
+assert.equal(typeof api.Job.prototype.terminate, 'function');
+assert.equal(typeof api.Job.prototype.pids, 'function');
+assert.equal(typeof api.Job.prototype.close, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === path.resolve(nativeBinary)),
+  'OpenHarmony loader did not select the packaged native binding',
+);
+const job = new api.Job({ killOnClose: false, allowBreakaway: true });
+assert.deepEqual(job.pids(), []);
+job.close();
+assert.throws(() => job.pids(), /job is closed/);
+NODE
+}
