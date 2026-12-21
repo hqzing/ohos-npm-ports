@@ -1,0 +1,29 @@
+--- a/index.js
++++ b/index.js
+@@ -163,6 +163,26 @@
+       loadError = e
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'parse-css-to-stylesheet.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./parse-css-to-stylesheet.openharmony-arm64.node')
++          } else {
++            nativeBinding = require('@ohos-npm-ports/tarojs-parse-css-to-stylesheet-openharmony-arm64')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'linux':
+     switch (arch) {
+       case 'x64':

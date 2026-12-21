@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+pkgname="tarojs-parse-css-to-stylesheet"
+upstream="@tarojs/parse-css-to-stylesheet"
+version="2.0.2"
+revision=1
+source="https://registry.npmjs.org/@tarojs/parse-css-to-stylesheet/-/parse-css-to-stylesheet-${version}.tgz"
+sha256="f3492f8dceb541773ba39d8d23d092245aa4a3c3d5f8cd42c427f95a00b2e66c"
+resource "upstream_source" \
+  "https://codeload.github.com/NervJS/parse-css-to-stylesheet/tar.gz/refs/tags/v${version}" \
+  "36f5414289e66b5f5b4ba4f99f454126b41e59263a451aff3ffdc9e1fd9dfcf6"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+root_dir="$NPMBUILD_WORK_DIR"
+package_dir="$root_dir/${pkgname}-${version}"
+slot_package_dir="$root_dir/${slot_name}-${version}"
+native_file="parse-css-to-stylesheet.openharmony-arm64.node"
+
+prepare() {
+  # The published npm tarball carries the generated loader and type definitions.
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+
+  # pnpm has no OpenHarmony release; the field is build tooling only.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(process.argv[2], `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+
+  grep -q "case 'openharmony':" index.js
+  grep -qF "'${slot_package}'" index.js
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  test -f index.js
+  test -f index.d.ts
+  test -f package.json
+  ! grep -q '"packageManager"' package.json
+  grep -q "case 'openharmony':" index.js
+  grep -qF "'${slot_package}'" index.js
+  node --check index.js
+  node - package.json "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert.equal('packageManager' in pkg, false, 'packageManager pin must be removed');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts']);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  assert.equal(range, version, `${name} must track upstream version`);
+}
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "upstream_source" "$root_dir/source"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  cd "$root_dir/source"
+  export CARGO_TARGET_DIR="$root_dir/target"
+  cargo build --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$CARGO_TARGET_DIR/release/libparse_css_to_stylesheet.so"
+  cargo test --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$root_dir/target/release/libparse_css_to_stylesheet.so" "$slot_package_dir/$native_file"
+  chmod 0644 "$slot_package_dir/$native_file"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "description": "OpenHarmony arm64 native binding for ${upstream}",
+  "license": "MIT",
+  "main": "${native_file}",
+  "files": [
+    "${native_file}"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">= 10"
+  }
+}
+EOF
+
+  test -s "$slot_package_dir/$native_file"
+  test -s "$slot_package_dir/package.json"
+  node - "$slot_package_dir/$native_file" <<'NODE'
+const assert = require('node:assert/strict');
+const binding = require(process.argv[2]);
+assert.equal(typeof binding.parse, 'function');
+const result = binding.parse(['.probe { width: 20px; color: #ff0000; }'], {
+  platformString: 'Harmony',
+  designWidth: 750,
+});
+assert.equal(typeof result.code, 'string');
+const parsed = JSON.parse(result.code);
+assert.equal(parsed.styles.length, 1);
+assert.deepEqual(parsed.styles[0].selector, ['probe']);
+assert.deepEqual(parsed.styles[0].declarations, [[22, 20], [41, 4294901760]]);
+const bin = binding.parse(['.probe { width: 20px; }'], {
+  platformString: 'Harmony',
+  output: { isBin: true, version: 'v2' },
+});
+assert.ok(Buffer.isBuffer(bin.buffer));
+assert.ok(bin.buffer.length > 0);
+NODE
+}
