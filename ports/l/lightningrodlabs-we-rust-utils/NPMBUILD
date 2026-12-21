@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+pkgname="lightningrodlabs-we-rust-utils"
+upstream="@lightningrodlabs/we-rust-utils"
+version="0.700.1"
+revision=1
+source="https://registry.npmjs.org/@lightningrodlabs/we-rust-utils/-/we-rust-utils-${version}.tgz"
+sha256="5be6905e7be6b7d3116734ffb67676b9a728e7447c48e66ecf2dca388c13cd52"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="we-rust-utils.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+}
+
+build() {
+  # The npm tarball carries the full Rust crate and NAPI-RS loader. Build the
+  # N-API addon for OpenHarmony Arm64 with the container's OHOS Rust toolchain.
+  cd "$package_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/liblightningrodlabs_we_rust_utils.so"
+  rm -f Cargo.lock
+
+  cp "$cargo_target_dir/release/liblightningrodlabs_we_rust_utils.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./we-rust-utils.openharmony-arm64.node')" index.js
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e Cargo.lock
+
+  manifest_set_files package.json \
+    'index.js' \
+    'index.d.ts' \
+    'README.md' \
+    'LICENSE' \
+    "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./we-rust-utils.openharmony-arm64.node')" index.js
+  node --check index.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { closeSync, lstatSync, openSync, readFileSync, readSync } = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'README.md', 'LICENSE', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'desktop platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@lightningrodlabs/we-rust-utils-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track upstream ${version}`);
+}
+
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(nativeBinary, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = require(process.cwd());
+for (const name of [
+  'WeRustHandler',
+  'happBytesWithCustomProperties',
+  'legacyHappSha256FromBytes',
+  'legacyHappSha256FromPath',
+  'saveHappOrWebhapp',
+  'validateHappOrWebhapp',
+]) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+JS
+}
