@@ -1,0 +1,27 @@
+--- a/index.js
++++ b/index.js
+@@ -299,6 +299,24 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'zerobus-ingest-sdk.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./zerobus-ingest-sdk.openharmony-arm64.node')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }

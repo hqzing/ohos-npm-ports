@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+pkgname="databricks-zerobus-ingest-sdk"
+upstream="@databricks/zerobus-ingest-sdk"
+version="1.6.0"
+revision=1
+source="https://registry.npmjs.org/@databricks/zerobus-ingest-sdk/-/zerobus-ingest-sdk-${version}.tgz"
+sha256="d53672854bdc15884de2306e3dbd34b713f7391b41ce5fdbceb96a117896f4a6"
+resource "upstream" \
+  "https://codeload.github.com/databricks/zerobus-sdk/tar.gz/refs/tags/typescript/v${version}" \
+  "7bca05857236ec68513dc64f4e14d3f41b8fb6e1617bca44cb33c6146d0b8f42"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+port_dir="$NPMBUILD_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binding="zerobus-ingest-sdk.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball carries the generated N-API loader and type declarations.
+  extract_source "$package_dir"
+  # The npm tarball omits the sibling rust/sdk workspace crate, so compile the
+  # N-API binding from the matching upstream source tag.
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local make_jobs
+  make_jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+
+  cd "$source_dir/typescript"
+  # This container's rustc host triple is already aarch64-unknown-linux-ohos,
+  # so cargo builds the N-API cdylib directly for OpenHarmony. Enable the same
+  # optional features as upstream's build:all release (Arrow Flight, Avro,
+  # VARIANT, PAT authentication) to preserve the published API surface.
+  cargo build --locked --release \
+    --features arrow-flight,avro,pat-auth,variant \
+    -j "$make_jobs"
+  test -s "target/release/libzerobus_sdk_ts.so"
+
+  cd "$package_dir"
+  # Upstream's generated N-API loader has no openharmony branch. Teach it to
+  # load the bundled openharmony-arm64 binding while desktop platforms keep
+  # using the upstream platform packages.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -qF "$native_binding" index.js
+  node --check index.js
+
+  cp "$source_dir/typescript/target/release/libzerobus_sdk_ts.so" "$native_binding"
+  llvm-strip --strip-all "$native_binding"
+  chmod 0644 "$native_binding"
+  test -s "$native_binding"
+  manifest_add_files package.json "$native_binding"
+
+  # Verify the freshly built binding loads through the patched loader and exposes
+  # the full feature-built native surface before publish packaging.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(process.argv[2]);
+const native = require(path.join(root, 'index.js'));
+for (const name of [
+  'RecordType',
+  'ZerobusError',
+  'ZerobusStream',
+  'UnaryClient',
+  'getToken',
+  'ZerobusSdk',
+  'IpcCompressionType',
+  'ArrowDataType',
+  'ZerobusArrowStream',
+  'encodeVariantJson',
+]) {
+  assert.ok(native[name] !== undefined, `missing native export: ${name}`);
+}
+const wrapper = require(path.join(root, 'wrapper.js'));
+for (const name of [
+  'RecordType',
+  'ZerobusError',
+  'IpcCompressionType',
+  'ArrowDataType',
+  'ZerobusArrowStream',
+  'UnaryClient',
+  'ZerobusSdk',
+  'ZerobusStream',
+  'OAuthToken',
+  'getToken',
+  'encodeVariantJson',
+  'variantStructType',
+  'buildVariantColumn',
+]) {
+  assert.ok(wrapper[name] !== undefined, `missing wrapper export: ${name}`);
+}
+assert.equal(typeof wrapper.ZerobusSdk.prototype.createArrowStream, 'function');
+assert.equal(typeof wrapper.ZerobusSdk.prototype.createStreamWithPersonalAccessToken, 'function');
+const sdk = new wrapper.ZerobusSdk(
+  'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+  'https://test.cloud.databricks.com'
+);
+assert.ok(sdk instanceof wrapper.ZerobusSdk);
+const encoding = wrapper.encodeVariantJson(['{"a":1}', null]);
+assert.equal(encoding.nullCount, 1);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binding"
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check wrapper.js
+  node --check avro.js
+  node --check utils/descriptor.js
+  grep -q "case 'openharmony':" index.js
+  grep -qF "$native_binding" index.js
+
+  node - "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = process.argv[2];
+const header = Buffer.alloc(20);
+const fd = fs.openSync(path, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header[0], 0x7f, `${path} is not ELF`);
+assert.equal(header[1], 0x45);
+assert.equal(header[2], 0x4c);
+assert.equal(header[3], 0x46);
+assert.equal(header[4], 2, `${path} must be a 64-bit ELF`);
+assert.equal(header[5], 1, `${path} must be little-endian`);
+assert.equal(header.readUInt16LE(18), 183, `${path} must be an AArch64 ELF`);
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'wrapper.js');
+assert.equal(pkg.types, 'wrapper.d.ts');
+assert.ok(pkg.files.includes('zerobus-ingest-sdk.openharmony-arm64.node'));
+assert.ok(pkg.files.includes('wrapper.js'));
+for (const hook of ['preinstall', 'install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+NODE
+
+  # Verify the published layout resolves its bundled native binding through the
+  # patched loader without relying on the build tree or workspace artifacts.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(process.argv[2]);
+const requireFromPackage = require('node:module').createRequire(path.join(root, 'package.json'));
+const sdk = requireFromPackage(root);
+assert.equal(typeof sdk.ZerobusSdk, 'function');
+assert.equal(typeof sdk.getToken, 'function');
+assert.equal(typeof sdk.encodeVariantJson, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/zerobus-ingest-sdk.openharmony-arm64.node')),
+  `OpenHarmony loader did not select the bundled binding: ${loaded.join(', ')}`
+);
+NODE
+}
