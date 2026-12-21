@@ -1,0 +1,5 @@
+--- a/index.js
++++ b/index.js
+@@ -5,1 +5,2 @@
+ const packages = {
++	'openharmony-arm64': '@ohos-npm-ports/vscode-os-proxy-resolver-openharmony-arm64',
