@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter-bynk"
+upstream="tree-sitter-bynk"
+version="0.940.0"
+revision=1
+source="https://registry.npmjs.org/tree-sitter-bynk/-/tree-sitter-bynk-${version}.tgz"
+sha256="c6da7614814abec3162df4b9e111c6d78f675f4adfd3d37af1a20ce78bf331a0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/${pkgname}.node"
+  local resolved_path
+
+  cd "$package_dir"
+
+  # Upstream ships no prebuilds in the npm tarball. Build the N-API grammar
+  # binding from source with the container's OpenHarmony arm64 toolchain and
+  # place it in the prebuilds slot resolved by node-gyp-build.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+  test -s build/Release/tree_sitter_bynk_binding.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_bynk_binding.node "$prebuild"
+  llvm-strip --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  # Remove the local build tree so loader checks exercise the packaged prebuild
+  # layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').path(process.cwd())")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/${pkgname}.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  # Verify the packaged layout: AArch64 ELF addon, loader resolution, and the
+  # exported grammar metadata used by tree-sitter consumers.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/**'));
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tree-sitter-bynk.node');
+const stat = fs.lstatSync(expected);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const addon = require('./');
+assert.equal(addon, require(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(addon.name, 'bynk');
+assert.equal(typeof addon.language, 'object');
+assert.ok(Array.isArray(addon.nodeTypeInfo));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'source_file'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'fn_decl'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'context_decl'));
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/${pkgname}.node"
+
+  cd "$package_dir"
+
+  test -f "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  test -s grammar.js
+  test -s src/parser.c
+  test -s src/scanner.c
+  test -s src/node-types.json
+  test -s queries/highlights.scm
+  test -s queries/injections.scm
+  test -s tree-sitter.json
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['grammar.js', 'tree-sitter.json', 'binding.gyp', 'prebuilds/**', 'bindings/node/*', 'queries/*', 'src/**']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.peerDependencies?.['tree-sitter']);
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+const prebuild = 'prebuilds/openharmony-arm64/tree-sitter-bynk.node';
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const expected = path.join(process.cwd(), prebuild);
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const addon = require('./');
+assert.equal(addon, require(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(addon.name, 'bynk');
+assert.equal(typeof addon.language, 'object');
+assert.ok(Array.isArray(addon.nodeTypeInfo));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'source_file'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'fn_decl'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'context_decl'));
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
