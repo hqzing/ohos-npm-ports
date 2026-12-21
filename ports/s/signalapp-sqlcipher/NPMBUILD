@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+pkgname="signalapp-sqlcipher"
+upstream="@signalapp/sqlcipher"
+version="4.2.0"
+revision=1
+source="https://registry.npmjs.org/@signalapp/sqlcipher/-/sqlcipher-${version}.tgz"
+sha256="357ace2a47ec546327c1245963b136f3c9e99296e9db64910ad38e8461558a48"
+resource "upstream" \
+  "https://codeload.github.com/signalapp/node-sqlcipher/tar.gz/refs/tags/v${version}" \
+  "295c402265a156d34b7ea8915109836faec5fe0343a55f03b41fc1c7fada44dc"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball ships only dist/ and desktop prebuilds; fetch the matching
+  # source tag as a verified resource to build OpenHarmony and run its tests.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+  cd "$source_dir"
+
+  cp "$upstream_dir/binding.gyp" "$upstream_dir/tsconfig.json" .
+  cp -R "$upstream_dir/deps" "$upstream_dir/src" "$upstream_dir/lib" "$upstream_dir/test" .
+
+  # OpenHarmony provides clang and the aarch64-unknown-linux-ohos Rust target:
+  # target that Rust triple for the extension and drop GCC-only LTO flags.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build.patch"
+  grep -q "aarch64-unknown-linux-ohos" deps/extension/extension.gyp
+  if grep -q -- "-flto=4" deps/common.gypi deps/sqlcipher/sqlcipher.gyp; then
+    echo "GCC-only LTO flags were not removed" >&2
+    exit 1
+  fi
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:${PATH}"
+  # The extension target runs cargo as a gyp action; a serial build avoids a
+  # parallel make race between the cargo output and its copy rule.
+  node-gyp rebuild --jobs=1
+
+  test -s build/Release/node_sqlcipher.node
+  llvm-strip --strip-all build/Release/node_sqlcipher.node
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/node_sqlcipher.node prebuilds/openharmony-arm64/@signalapp+sqlcipher.node
+  chmod 0644 prebuilds/openharmony-arm64/@signalapp+sqlcipher.node
+
+  # Remove local build output so loader checks and tests use the shipped prebuild.
+  rm -rf build deps/extension/target
+
+  # Run the complete upstream test suite against the OpenHarmony addon.
+  vitest run --pool threads
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local resolved_path
+
+  cd "$source_dir"
+
+  test -s prebuilds/openharmony-arm64/@signalapp+sqlcipher.node
+  test ! -L prebuilds/openharmony-arm64/@signalapp+sqlcipher.node
+  test ! -e build
+
+  # Keep all upstream desktop prebuilds for other platforms.
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+    test -s "prebuilds/${platform}/@signalapp+sqlcipher.node"
+  done
+
+  # Confirm the OpenHarmony prebuild is a 64-bit AArch64 ELF shared object.
+  node -e '
+  const fs = require("node:fs");
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync("prebuilds/openharmony-arm64/@signalapp+sqlcipher.node", "r");
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+    throw new Error("OpenHarmony prebuild is not ELF");
+  }
+  if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+    throw new Error("OpenHarmony prebuild is not a 64-bit AArch64 ELF");
+  }
+  '
+
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+
+  node - <<'NODE'
+const assert = require("node:assert/strict");
+const pkg = require("./package.json");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.main, "dist/index.cjs");
+assert.equal(pkg.module, "dist/index.mjs");
+assert.equal(pkg.exports.require, "./dist/index.cjs");
+assert.equal(pkg.exports.import, "./dist/index.mjs");
+for (const entry of [
+  "dist/index.cjs",
+  "dist/index.mjs",
+  "dist/lib/index.d.ts",
+  "prebuilds",
+  "!prebuilds/**/*.sym",
+  "README.md",
+]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(pkg.dependencies?.["node-gyp-build"], "node-gyp-build dependency missing");
+assert.equal(pkg.scripts?.install, "node-gyp-build");
+NODE
+
+  resolved_path=$(node -p "require('./node_modules/node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */prebuilds/openharmony-arm64/@signalapp+sqlcipher.node) ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  node --input-type=module - <<'NODE'
+import assert from "node:assert/strict";
+import Database, { setLogger } from "./dist/index.mjs";
+assert.equal(typeof Database, "function");
+assert.equal(typeof setLogger, "function");
+const db = new Database(":memory:");
+try {
+  assert.match(db.prepare("SELECT sqlite_version() AS version", { pluck: true }).get(), /^3\.\d+\.\d+$/);
+  assert.deepEqual(db.signalTokenize("OpenHarmony port"), ["openharmony", "port"]);
+} finally {
+  db.close();
+}
+NODE
+
+  rm -rf node_modules
+}

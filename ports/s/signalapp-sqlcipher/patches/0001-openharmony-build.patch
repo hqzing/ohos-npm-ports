@@ -1,0 +1,40 @@
+diff --git a/deps/common.gypi b/deps/common.gypi
+--- a/deps/common.gypi
++++ b/deps/common.gypi
+@@ -53,8 +53,8 @@
+         'conditions': [
+           ['OS == "linux"', {
+             # GCC only for now
+-            'cflags': ['-flto=4', '-fuse-linker-plugin', '-ffat-lto-objects'],
+-            'ldflags': ['-flto=4', '-fuse-linker-plugin', '-ffat-lto-objects'],
++            # OpenHarmony uses clang, so omit these GCC-only LTO flags.
++            # Release optimization remains enabled above.
+           }],
+         ],
+         'xcode_settings': {
+diff --git a/deps/extension/extension.gyp b/deps/extension/extension.gyp
+--- a/deps/extension/extension.gyp
++++ b/deps/extension/extension.gyp
+@@ -17,7 +17,7 @@
+         'rust_ext': 'a',
+       }],
+       ['OS == "linux" and target_arch == "arm64"', {
+-        'rust_arch': 'aarch64-unknown-linux-gnu',
++        'rust_arch': 'aarch64-unknown-linux-ohos',
+         'rust_prefix': 'lib',
+         'rust_ext': 'a',
+       }],
+diff --git a/deps/sqlcipher/sqlcipher.gyp b/deps/sqlcipher/sqlcipher.gyp
+--- a/deps/sqlcipher/sqlcipher.gyp
++++ b/deps/sqlcipher/sqlcipher.gyp
+@@ -104,8 +104,7 @@
+         # LTO on Linux
+         ['OS == "linux"', {
+-          # GCC only for now
+-          'cflags': ['-flto=4', '-fuse-linker-plugin', '-ffat-lto-objects'],
+-          'ldflags': ['-flto=4', '-fuse-linker-plugin', '-ffat-lto-objects'],
++          # OpenHarmony uses clang, so omit these GCC-only LTO flags.
++          # Release optimization remains enabled by the Release configuration.
+         }],
+
+         # Profiling
