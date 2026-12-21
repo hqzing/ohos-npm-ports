@@ -1,0 +1,16 @@
+--- a/src/native/tun_backend_linux.cc
++++ b/src/native/tun_backend_linux.cc
+@@ -1,5 +1,13 @@
+ #ifdef __linux__
+
++// OpenHarmony uses musl, but its clang toolchain does not predefine __MUSL__.
++// sys/socket.h then defines sockaddr_storage itself while linux/socket.h
++// (pulled in by the netlink headers below) defines it again. Select the musl
++// header path explicitly when targeting OpenHarmony.
++#if defined(__OHOS__) && !defined(__MUSL__)
++#define __MUSL__ 1
++#endif
++
+ #include "tun_backend.h"
+
+ #include <cerrno>

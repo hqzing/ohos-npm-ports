@@ -1,0 +1,11 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -58,7 +58,7 @@
+         "NAPI_VERSION=8"
+       ],
+       "conditions": [
+-        ["OS=='linux'", {
++        ["OS=='linux' or OS=='openharmony'", {
+           "sources": [
+             "src/native/file_descriptor.cc",
+             "src/native/debug_log.cc",

@@ -1,0 +1,64 @@
+--- a/src/platform/create-platform.ts
++++ b/src/platform/create-platform.ts
+@@ -5,11 +5,12 @@
+ import {WindowsTunTapPlatform} from './windows.js';
+
+ /** @internal Built-in {@link TunTapPlatform} for a Node `process.platform` value. */
+-export function createTunTapPlatform(platform: NodeJS.Platform): TunTapPlatform {
++export function createTunTapPlatform(platform: NodeJS.Platform | 'openharmony'): TunTapPlatform {
+   switch (platform) {
+     case 'darwin':
+       return new DarwinTunTapPlatform();
+     case 'linux':
++    case 'openharmony':
+       return new LinuxTunTapPlatform();
+     case 'win32':
+       return new WindowsTunTapPlatform();
+--- a/lib/src/platform/create-platform.js
++++ b/lib/src/platform/create-platform.js
+@@ -8,6 +8,7 @@
+         case 'darwin':
+             return new DarwinTunTapPlatform();
+         case 'linux':
++        case 'openharmony':
+             return new LinuxTunTapPlatform();
+         case 'win32':
+             return new WindowsTunTapPlatform();
+--- a/src/pkg-root.ts
++++ b/src/pkg-root.ts
+@@ -3,12 +3,15 @@
+ import {node, util} from '@appium/support';
+
+ const PACKAGE_NAME = 'appium-ios-tuntap';
++const PORT_PACKAGE_NAME = `@ohos-npm-ports/${PACKAGE_NAME}`;
+
+ /** Package root (contains binding.gyp, prebuilds/, or build/ after compile). */
+ export const getPkgRoot = util.memoize(function resolvePkgRoot(): string {
+-  const root = node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url));
++  const root =
++    node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url)) ??
++    node.getModuleRootSync(PORT_PACKAGE_NAME, fileURLToPath(import.meta.url));
+   if (!root) {
+-    throw new Error(`Could not locate the root of the '${PACKAGE_NAME}' package`);
++    throw new Error(`Could not locate the root of the '${PACKAGE_NAME}' or '${PORT_PACKAGE_NAME}' package`);
+   }
+   return root;
+ });
+--- a/lib/src/pkg-root.js
++++ b/lib/src/pkg-root.js
+@@ -1,11 +1,13 @@
+ import { fileURLToPath } from 'node:url';
+ import { node, util } from '@appium/support';
+ const PACKAGE_NAME = 'appium-ios-tuntap';
++const PORT_PACKAGE_NAME = `@ohos-npm-ports/${PACKAGE_NAME}`;
+ /** Package root (contains binding.gyp, prebuilds/, or build/ after compile). */
+ export const getPkgRoot = util.memoize(function resolvePkgRoot() {
+-    const root = node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url));
++    const root = node.getModuleRootSync(PACKAGE_NAME, fileURLToPath(import.meta.url)) ??
++        node.getModuleRootSync(PORT_PACKAGE_NAME, fileURLToPath(import.meta.url));
+     if (!root) {
+-        throw new Error(`Could not locate the root of the '${PACKAGE_NAME}' package`);
++        throw new Error(`Could not locate the root of the '${PACKAGE_NAME}' or '${PORT_PACKAGE_NAME}' package`);
+     }
+     return root;
+ });
