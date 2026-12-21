@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+pkgname="restatedev-sessions"
+upstream="@restatedev/sessions"
+version="0.14.1"
+revision=1
+source="https://registry.npmjs.org/@restatedev/sessions/-/sessions-0.14.1.tgz"
+sha256="b92780314d62a8b654377cad38dcdfd266798fdbc3a37f8677063a7b05d65d67"
+resource "upstream_source" \
+  "https://codeload.github.com/restatedev/sdk-sessions/tar.gz/refs/tags/v${version}" \
+  "ac2bb87f508c4b68b0b5b30d690d04f4ffb283974f78b7030799a5f6f8e40f79"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+native_binary="sessions.node"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/upstream-source"
+package_dir="$work_dir/${pkgname}-${version}"
+slot_package_dir="$work_dir/${slot_name}-${version}"
+cargo_target_dir="$work_dir/cargo-target"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # The npm tarball ships only the compiled JavaScript. Teach its addon loader
+  # to resolve the OpenHarmony arm64 slot package before the desktop packages.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "@ohos-npm-ports/${slot_name}" dist/addon.js
+  grep -q "@ohos-npm-ports/${slot_name}" src/addon.ts
+  node --check dist/addon.js
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  manifest_clear_scripts package.json
+  node --check dist/index.js
+  node --check dist/internal.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -L dist/addon.js
+  test ! -L src/addon.ts
+  grep -q "@ohos-npm-ports/${slot_name}" dist/addon.js
+  grep -q "@ohos-npm-ports/${slot_name}" src/addon.ts
+  node --check dist/index.js
+  node --check dist/internal.js
+  node --check dist/addon.js
+
+  node - "$version" "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'].default, './dist/index.js');
+assert.equal(pkg.exports['.'].types, './dist/index.d.ts');
+assert.equal(pkg.exports['./internal'].default, './dist/internal.js');
+assert.equal(pkg.exports['./internal'].types, './dist/internal.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of ['dist', 'src']) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotPackage], version, 'OpenHarmony slot dependency must track the upstream version');
+for (const [name, range] of Object.entries(optional)) {
+  if (name.startsWith('@restatedev/sessions-') && name !== slotPackage) {
+    assert.equal(range, version, `${name} must retain the upstream version`);
+  }
+}
+for (const entry of ['dist/index.js', 'dist/internal.js', 'dist/addon.js', 'dist/platform.js', 'dist/object.js']) {
+  assert.ok(fs.existsSync(entry) && fs.lstatSync(path.resolve(entry)).isFile(), `${entry} must be a regular file`);
+  assert.equal(fs.lstatSync(path.resolve(entry)).isSymbolicLink(), false, `${entry} must not be a symlink`);
+}
+const loader = fs.readFileSync('dist/addon.js', 'utf8');
+assert.ok(loader.includes("machine === 'openharmony-arm64'"), 'loader must branch on the OpenHarmony platform');
+assert.ok(loader.includes(slotPackage), 'loader must resolve the OpenHarmony slot package');
+const source = fs.readFileSync('src/addon.ts', 'utf8');
+assert.ok(source.includes("machine === 'openharmony-arm64'"), 'source loader must branch on the OpenHarmony platform');
+assert.ok(source.includes(slotPackage), 'source loader must resolve the OpenHarmony slot package');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir/packages/sessions/native"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/librestate_sessions.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$cargo_target_dir/release/librestate_sessions.so" "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE"]
+}
+EOF
+
+  test -s "$slot_package_dir/$native_binary"
+  test ! -L "$slot_package_dir/$native_binary"
+  node - "$slot_package_dir" "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [directory, binaryName, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binaryName);
+assert.ok(Array.isArray(pkg.files), 'slot files must be an array');
+assert.ok(pkg.files.includes(binaryName), 'slot files must include the native binding');
+assert.ok(pkg.files.includes('LICENSE'), 'slot files must include the license');
+assert.equal(pkg.name, undefined, 'published package names are injected during normalize');
+assert.equal(pkg.repository, undefined, 'repository metadata is injected during normalize');
+
+const binaryPath = path.join(directory, binaryName);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const binding = require(binaryPath);
+for (const name of ['open', 'openOnVm', 'Vm', 'Identity', 'explicitRecoveryProtocolRange']) {
+  assert.equal(typeof binding[name], 'function', `missing native binding export ${name}`);
+}
+const range = binding.explicitRecoveryProtocolRange();
+assert.ok(Number.isInteger(range.minVersion) && Number.isInteger(range.maxVersion));
+assert.ok(range.minVersion <= range.maxVersion);
+console.log('OpenHarmony native database and VM binding OK');
+JS
+}

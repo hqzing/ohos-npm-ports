@@ -1,0 +1,27 @@
+--- a/dist/addon.js
++++ b/dist/addon.js
+@@ -5,7 +5,9 @@
+ /** The addon of this machine's platform, from its package (see platform.ts). */
+ function load() {
+     const machine = platform();
+-    const name = `@restatedev/sessions-${machine}`;
++    const name = machine === 'openharmony-arm64'
++        ? '@ohos-npm-ports/restatedev-sessions-openharmony-arm64'
++        : `@restatedev/sessions-${machine}`;
+     try {
+         return createRequire(import.meta.url)(name);
+     }
+--- a/src/addon.ts
++++ b/src/addon.ts
+@@ -14,7 +14,10 @@
+ /** The addon of this machine's platform, from its package (see platform.ts). */
+ function load(): Addon {
+   const machine = platform();
+-  const name = `@restatedev/sessions-${machine}`;
++  const name =
++    machine === 'openharmony-arm64'
++      ? '@ohos-npm-ports/restatedev-sessions-openharmony-arm64'
++      : `@restatedev/sessions-${machine}`;
+   try {
+     return createRequire(import.meta.url)(name) as Addon;
+   } catch (error) {
