@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+pkgname="oxvg-napi"
+upstream="@oxvg/napi"
+version="0.0.11"
+revision=1
+source="https://registry.npmjs.org/@oxvg/napi/-/napi-${version}.tgz"
+sha256="4c641612fcfeedeca3bc4d95edc9973bc8059fa4fcee237aa681fad774145c27"
+resource "upstream_source" \
+  "https://codeload.github.com/noahbald/oxvg/tar.gz/refs/tags/v${version}" \
+  "7f4c1c65fc7e4db82b66cc9960afc7df0b3e0a1eb26bfc6870683756462bfbda"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="oxvg.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  # The published npm tarball contains only the generated loader, types, tests,
+  # and crate manifest. Build the matching napi-rs cdylib from the tagged
+  # upstream workspace against the OpenHarmony host triple.
+  cargo build --locked --release -p oxvg_napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/liboxvg_napi.so
+
+  cp target/release/liboxvg_napi.so "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream has no files whitelist, so declaring the published files keeps the
+  # OpenHarmony addon in the tarball and drops workspace-only build inputs.
+  manifest_set_files package.json 'index.js' 'index.d.ts' 'test.js' 'test.js.snapshot' "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "$version"
+
+  # The upstream pnpm pin has no OpenHarmony distribution; consumers use npm.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check index.js
+  node --check test.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./oxvg.openharmony-arm64.node')" index.js
+}
+
+package() {
+  cd "$package_dir"
+  node - "$package_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, lstatSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const [root, version] = process.argv.slice(2);
+const binary = 'oxvg.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@oxvg/napi');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'test.js', 'test.js.snapshot', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const binaryPath = join(root, binary);
+assert.ok(existsSync(binaryPath), 'OpenHarmony binding is missing');
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+const header = Buffer.alloc(20);
+const fd = require('node:fs').openSync(binaryPath, 'r');
+try {
+  require('node:fs').readSync(fd, header, 0, header.length, 0);
+} finally {
+  require('node:fs').closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must be AArch64');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optionalDependencies["${name}"] = ${range}, expected ${version}`);
+}
+const loader = readFileSync(join(root, 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+assert.ok(loader.includes("require('./oxvg.openharmony-arm64.node')"), 'loader must select the packaged OpenHarmony binding');
+JS
+
+  # Run the upstream suite against the built native binding in the staged package.
+  node ./test.js
+}
