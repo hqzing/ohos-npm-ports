@@ -1,0 +1,9 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,3 +28,6 @@
+ [profile.release]
+ lto = true
+ strip = "symbols"
++
++[patch.crates-io]
++nix = { path = "vendor/nix-0.29.0" }

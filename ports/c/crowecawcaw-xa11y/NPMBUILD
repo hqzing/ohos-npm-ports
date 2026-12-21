@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+pkgname="crowecawcaw-xa11y"
+upstream="@crowecawcaw/xa11y"
+version="0.17.0"
+revision=1
+source="https://registry.npmjs.org/@crowecawcaw/xa11y/-/xa11y-${version}.tgz"
+sha256="a3fdec5bfad9f20d2c78a50b4c9ac187739d39192e43bfc01f068ee971760e9c"
+resource "upstream_source" \
+  "https://codeload.github.com/xa11y/xa11y/tar.gz/refs/tags/v${version}" \
+  "e5952b1e84df6fc7758ef9234c1230457644ee3392f036f17913f82f66aba0e7"
+resource "nix_crate" \
+  "https://static.crates.io/crates/nix/nix-0.29.0.crate" \
+  "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+vendor_nix_dir="$source_dir/xa11y-js/vendor/nix-0.29.0"
+native_binary="xa11y.openharmony-arm64.node"
+runtime_library="libxkbcommon.so.0"
+
+prepare() {
+  # The N-API binding links libxkbcommon for the Linux/Wayland input paths and
+  # patchelf rewrites the bundled library search path to $ORIGIN.
+  brew install -y libxkbcommon patchelf
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "nix_crate" "$vendor_nix_dir"
+}
+
+build() {
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  # nix 0.29 assumes non-musl Linux uses c_ulong ioctl request codes, but
+  # OpenHarmony's musl-based libc declares them as c_int. Adapt the crate and
+  # wire it in with [patch.crates-io] so evdev and xa11y-linux compile.
+  (cd "$vendor_nix_dir" && patch -p1 <"$port_dir/patches/0001-nix-0.29.0-ohos-ioctl.patch")
+  grep -q 'target_env = "ohos"' "$vendor_nix_dir/src/sys/ioctl/linux.rs"
+
+  cd "$source_dir/xa11y-js"
+  patch -p1 <"$port_dir/patches/0002-cargo-ohos-vendor.patch"
+  patch -p1 <"$port_dir/patches/0003-cargo-lock-ohos-vendor.patch"
+  grep -q '\[patch.crates-io\]' Cargo.toml
+  grep -q 'nix = { path = "vendor/nix-0.29.0" }' Cargo.toml
+
+  # Upstream's npm tarball ships only desktop prebuilt addons. Build the napi-rs
+  # cdylib from the matching source tag with the OpenHarmony host toolchain.
+  xkbcommon_prefix="$(brew --prefix libxkbcommon)"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-L native=$xkbcommon_prefix/lib"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libxa11y_js.so"
+
+  cp "$CARGO_TARGET_DIR/release/libxa11y_js.so" "$package_dir/$native_binary"
+  cp -L "$xkbcommon_prefix/lib/libxkbcommon.so.0" "$package_dir/$runtime_library"
+  llvm-strip --strip-all "$package_dir/$native_binary" "$package_dir/$runtime_library"
+  patchelf --set-rpath '$ORIGIN' "$package_dir/$native_binary"
+  patchelf --set-rpath '$ORIGIN' "$package_dir/$runtime_library"
+  chmod 0644 "$package_dir/$native_binary" "$package_dir/$runtime_library"
+
+  test "$(patchelf --print-rpath "$package_dir/$native_binary")" = '$ORIGIN'
+  test "$(patchelf --print-rpath "$package_dir/$runtime_library")" = '$ORIGIN'
+  patchelf --print-needed "$package_dir/$native_binary" >"$build_dir/native-needed.txt"
+  grep -qx 'libxkbcommon.so.0' "$build_dir/native-needed.txt"
+  grep -qx 'libc.so' "$build_dir/native-needed.txt"
+  ! grep -qE '^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1)$' "$build_dir/native-needed.txt"
+  rm -f "$build_dir/native-needed.txt"
+
+  cd "$package_dir"
+  # The generated napi-rs loader already probes ./xa11y.openharmony-arm64.node
+  # before the optional platform package, so ship the addon in the main package.
+  manifest_add_files package.json "$native_binary" "$runtime_library"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json prepublishOnly
+
+  # Local registry publishing must not target npmjs or request provenance.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, writeFileSync } = require('node:fs');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.registry;
+  delete pkg.publishConfig.provenance;
+}
+writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(pkg.files.includes('xa11y.openharmony-arm64.node'));
+assert.ok(pkg.files.includes('libxkbcommon.so.0'));
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false);
+assert.equal(pkg.publishConfig?.registry, undefined);
+assert.equal(pkg.publishConfig?.provenance, undefined);
+NODE
+
+  node --check index.js
+  node --check native.js
+  node --check bin/xa11y.js
+  grep -q "process.platform === 'openharmony'" native.js
+  grep -qF "./${native_binary}" native.js
+
+  node - "$package_dir" "$native_binary" "$runtime_library" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, nativeBinary, runtimeLibrary] = process.argv.slice(2);
+process.chdir(root);
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} must be ELF`);
+  assert.equal(header[4], 2, `${file} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian ELF`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+assertAarch64Elf(nativeBinary);
+assertAarch64Elf(runtimeLibrary);
+
+const api = require('./index.js');
+for (const name of [
+  'App', 'Element', 'Event', 'InputSim', 'Locator', 'Screenshot', 'ShellSurface', 'Subscription', 'Text',
+  'capabilities', 'getDefaultTimeout', 'inputSim', 'locator', 'screenshot', 'setDefaultTimeout',
+  'XA11yError', 'PermissionDeniedError', 'AccessibilityNotEnabledError', 'SelectorNotMatchedError',
+  'ElementStaleError', 'ActionNotSupportedError', 'TimeoutError', 'InvalidSelectorError',
+  'InvalidActionDataError', 'InvalidTextRangeError', 'PlatformError',
+  '_makeTestLocator', '_makeTestTableLocator', '_makeTestApp', '_makeTestActionProbe',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+const caps = api.capabilities({ platform: 'linux' });
+assert.equal(caps.platform, 'linux');
+assert.equal(caps.support('event:focus_changed'), 'supported');
+(async () => {
+  const buttons = await api._makeTestLocator().descendant('button').elements();
+  assert.deepEqual(buttons.map((button) => button.name).sort(), ['Back', 'Forward']);
+  const table = await api._makeTestTableLocator().descendant('table').element();
+  assert.deepEqual({ ...table.table }, { rowCount: 3, columnCount: 3 });
+  const loaded = process.report.getReport().sharedObjects.map((file) => {
+    try { return fs.realpathSync(file); } catch { return file; }
+  });
+  assert.ok(loaded.includes(fs.realpathSync(nativeBinary)), 'OpenHarmony binding was not loaded');
+  assert.ok(loaded.includes(fs.realpathSync(runtimeLibrary)), 'bundled libxkbcommon.so.0 was not loaded');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test -s "$runtime_library"
+  test ! -L "$native_binary"
+  test ! -L "$runtime_library"
+  test ! -e build
+  test ! -e target
+  test ! -d node_modules
+  test "$(patchelf --print-rpath "$native_binary")" = '$ORIGIN'
+  test "$(patchelf --print-rpath "$runtime_library")" = '$ORIGIN'
+
+  node --check index.js
+  node --check native.js
+  node --check bin/xa11y.js
+  grep -q "process.platform === 'openharmony'" native.js
+  grep -qF "./${native_binary}" native.js
+
+  node - "$package_dir" "$native_binary" "$runtime_library" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, nativeBinary, runtimeLibrary, version] = process.argv.slice(2);
+process.chdir(root);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.bin.xa11y, 'bin/xa11y.js');
+assert.ok(Array.isArray(pkg.files));
+for (const file of [
+  'bin/xa11y.js', 'index.js', 'index.d.ts', 'native.js', 'native.d.ts', 'README.md',
+  nativeBinary, runtimeLibrary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false,
+  'prepublishOnly must not require the upstream NAPI-RS CLI');
+assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
+assert.notEqual(pkg.publishConfig?.provenance, true, 'npm provenance must stay disabled for local publishing');
+assert.equal(pkg.publishConfig?.access, 'public');
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 6, 'upstream desktop optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.ok(name.startsWith('@crowecawcaw/xa11y-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track upstream version ${version}`);
+}
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} must be ELF`);
+  assert.equal(header[4], 2, `${file} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian ELF`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+assertAarch64Elf(nativeBinary);
+assertAarch64Elf(runtimeLibrary);
+
+const api = require('./index.js');
+(async () => {
+  const button = await api._makeTestLocator().descendant('button[name="Back"]').element();
+  assert.equal(button.role, 'button');
+  assert.equal(button.name, 'Back');
+  assert.equal(await button.sameAs(button), true);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
