@@ -1,0 +1,37 @@
+--- a/lib/odbc.js
++++ b/lib/odbc.js
+@@ -19,6 +19,7 @@
+
+ // Setting SQLLIB bin path to the path env before load for windows
+ var os = require('os'),
++    fs = require('fs'),
+     path = require('path');
+ var platform = os.platform();
+
+@@ -37,7 +38,7 @@
+                       path.resolve(clidriver, 'bin/icc64') + ';' +
+                       path.resolve(clidriver, 'lib') + ';' + process.env.LIB;
+ }
+-else if(platform == 'linux') {
++else if(platform == 'linux' || platform == 'openharmony') {
+   process.env.PATH = path.resolve(clidriver, 'bin') + ':' +
+                       path.resolve(clidriver, 'lib') + ':' + process.env.PATH;
+   process.env.LD_LIBRARY_PATH = path.resolve(clidriver, 'lib') + ':' +
+@@ -56,7 +57,16 @@
+                         path.resolve(clidriver, 'lib/icc') + ':' + process.env.LIBPATH;
+ }
+
+-var odbc = require("bindings")("odbc_bindings")
++var prebuildPath = path.resolve(
++  __dirname,
++  '..',
++  'prebuilds',
++  platform + '-' + process.arch,
++  'odbc_bindings.node'
++);
++var odbc = fs.existsSync(prebuildPath)
++  ? require(prebuildPath)
++  : require("bindings")("odbc_bindings")
+   , SimpleQueue = require("./simple-queue")
+   , macro = require("./climacros")
+   , util = require("util")

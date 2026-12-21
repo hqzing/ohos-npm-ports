@@ -1,0 +1,49 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -7,11 +7,12 @@
+         'src/odbc_connection.cpp',
+         'src/odbc_statement.cpp',
+         'src/odbc_result.cpp',
++        'src/unixodbc_compat.cpp',
+       ],
+       'include_dirs': [
+         "<!@(node -p \"require('node-addon-api').include\")"
+       ],
+-      'defines': [ 'NAPI_DISABLE_CPP_EXCEPTIONS' ],
++      'defines': [ 'NAPI_DISABLE_CPP_EXCEPTIONS', 'NAPI_VERSION=8' ],
+       'msvs_disabled_warnings': [ 4996, 4018 ],
+       'conditions' : [
+         [ 'OS != "zos"',
+@@ -21,9 +22,22 @@
+       "variables": {
+         # Set the linker location, no extra linking needed, just link backwards one directory
+         "ORIGIN_LIB_PATH%": "$$ORIGIN/../../installer/clidriver/lib",
++        "IS_DOWNLOADED%": "false",
+       },
+       'conditions' : [
+-        [ '(OS == "linux" and (target_arch =="ia32" or target_arch == "s390" or target_arch == "ppc32")) or (OS == "aix" and target_arch == "ppc")',
++        [ 'OS == "linux" or OS == "openharmony"', {
++            'include_dirs' : [
++              '<!(pkg-config --variable=includedir odbc)'
++            ],
++            'libraries' : [
++              '-L<!(pkg-config --variable=libdir odbc)',
++              '-lodbc'
++            ],
++            'cflags' : ['-g'],
++            'cflags_cc' : ['-std=c++17'],
++          }],
++
++        [ 'OS == "linux" and (target_arch =="ia32" or target_arch == "s390" or target_arch == "ppc32") or (OS == "aix" and target_arch == "ppc")',
+           { 'conditions' : [
+               [ 'IS_DOWNLOADED == "true" and OS != "aix"',
+                 { 'ldflags' : [ "-Wl,-R,'<(ORIGIN_LIB_PATH)' " ] }
+@@ -34,7 +48,7 @@
+             'cflags' : ['-g'],
+           }],
+
+-        [ '(OS == "linux" or OS == "aix") and (target_arch =="x64"  or target_arch == "arm64" or target_arch == "s390x" or target_arch == "ppc64")',
++        [ 'OS == "aix" and (target_arch =="x64" or target_arch == "arm64" or target_arch == "s390x" or target_arch == "ppc64")',
+           { 'conditions' : [
+               [ 'IS_DOWNLOADED == "true" and OS != "aix"',
+                 { 'ldflags' : ["-Wl,-R,'<(ORIGIN_LIB_PATH)',-rpath,'$$ORIGIN:$$ORIGIN/../../installer/clidriver/lib' " ], }

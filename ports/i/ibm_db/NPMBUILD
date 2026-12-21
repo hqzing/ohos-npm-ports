@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+pkgname="ibm_db"
+upstream="ibm_db"
+version="4.1.1"
+revision=1
+source="https://registry.npmjs.org/ibm_db/-/ibm_db-${version}.tgz"
+sha256="35c3d25ab1a2576bc544a83144cc065e21fc765e026fc1ea7ada6234e308fcba"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # Harmonybrew supplies unixODBC headers/runtime and patchelf for the
+  # OpenHarmony addon. IBM publishes no linux-arm64 DB2 clidriver, so the
+  # addon targets the unixODBC driver manager instead.
+  brew install -y unixodbc patchelf
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix
+  local file
+
+  brew_prefix="$(brew --prefix)"
+  cd "$package_dir"
+
+  # Normalize the CRLF upstream files patched below so the portable patches
+  # apply without fuzz and without trailing carriage returns.
+  sed -i 's/\r$//' binding.gyp src/odbc.h src/odbc.cpp lib/odbc.js
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-unixodbc-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-unixodbc-compat.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-loader.patch"
+  grep -q 'unixodbc_compat.cpp' binding.gyp
+  grep -q 'pkg-config --variable=includedir odbc' binding.gyp
+  grep -q 'SQLBindFileToParam' src/unixodbc_compat.cpp
+  grep -q 'prebuilds' lib/odbc.js
+
+  export PKG_CONFIG_PATH="$brew_prefix/opt/unixodbc/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export CC=clang
+  export CXX=clang++
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
+    --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/odbc_bindings.node
+
+  # Ship the OpenHarmony N-API addon with the unixODBC driver manager and its
+  # libltdl dependency co-located so consumers only supply the database driver.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/odbc_bindings.node prebuilds/openharmony-arm64/odbc_bindings.node
+  node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
+    prebuilds/openharmony-arm64/odbc_bindings.node \
+    prebuilds/openharmony-arm64 \
+    "$brew_prefix/opt/unixodbc/lib" \
+    "$brew_prefix/opt/libtool/lib"
+  for file in prebuilds/openharmony-arm64/*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    llvm-strip --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  # Preserve the verified upstream desktop prebuilds in a platform layout that
+  # the patched loader can select without install-time downloads.
+  node - <<'NODE'
+const AdmZip = require('adm-zip');
+const fs = require('node:fs');
+const path = require('node:path');
+const mappings = [
+  ['build/Release/odbc_bindings_linux.node', 'linux-x64'],
+  ['build/Release/odbc_bindings_mac.node', 'darwin-x64'],
+  ['build/Release/odbc_bindings_macarm.node', 'darwin-arm64'],
+  ['build/Release/odbc_bindings_win.node', 'win32-x64'],
+];
+const zip = new AdmZip('build.zip');
+for (const [entry, platform] of mappings) {
+  const data = zip.readFile(entry);
+  if (!data) throw new Error('missing build.zip entry: ' + entry);
+  const directory = path.join('prebuilds', platform);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'odbc_bindings.node'), data);
+}
+NODE
+
+  # Remove local build outputs so loader checks exercise the packaged prebuild.
+  rm -rf build package-lock.json node_modules "$NPMBUILD_WORK_DIR/tools"
+
+  # The package is prebuilt for its supported platforms; no install-time
+  # download or node-gyp rebuild is needed.
+  manifest_remove_script package.json install prepare
+  manifest_remove_dependency dependencies package.json adm-zip axios targz
+  manifest_set_files package.json \
+    'lib/' 'src/' 'prebuilds/' 'typescript/dist/' 'test/' \
+    'APIDocumentation.md' 'LICENSE' 'README.md'
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+delete pkg.binary;
+fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+NODE
+  node --check lib/odbc.js
+  node --check lib/climacros.js
+  node --check lib/simple-queue.js
+}
+
+package() {
+  local platform
+
+  cd "$package_dir"
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+
+  for platform in openharmony-arm64 darwin-arm64 darwin-x64 linux-x64 win32-x64; do
+    test -s "prebuilds/${platform}/odbc_bindings.node"
+    test ! -L "prebuilds/${platform}/odbc_bindings.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+
+  node --check lib/odbc.js
+  node --check lib/climacros.js
+  node --check lib/simple-queue.js
+
+  node - "${version}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const version = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.name, 'ibm_db');
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['lib/', 'src/', 'prebuilds/', 'typescript/dist/', 'test/']) {
+  assert.ok(pkg.files.includes(entry), 'missing published files entry: ' + entry);
+}
+for (const entry of ['binding.gyp', 'build.zip', 'installer/']) {
+  assert.ok(!pkg.files.includes(entry), 'unexpected published files entry: ' + entry);
+}
+for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[name], undefined, 'unexpected lifecycle script: ' + name);
+}
+for (const name of ['adm-zip', 'axios', 'targz']) {
+  assert.equal(pkg.dependencies?.[name], undefined, 'unexpected dependency: ' + name);
+}
+assert.ok(pkg.dependencies?.['fs-extra'], 'fs-extra runtime dependency is required');
+
+const expectedBinding = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'odbc_bindings.node');
+const ibmdb = require('./');
+assert.equal(typeof ibmdb, 'function');
+assert.equal(typeof ibmdb.open, 'function');
+assert.equal(typeof ibmdb.openSync, 'function');
+assert.equal(typeof ibmdb.Database, 'function');
+assert.equal(typeof ibmdb.Pool, 'function');
+assert.equal(typeof ibmdb.ODBC, 'function');
+assert.equal(ibmdb.SQL_ATTR_PARAMSET_SIZE, 22);
+assert.equal(ibmdb.SQL_FILE_OVERWRITE, 16);
+assert.equal(ibmdb.FETCH_OBJECT, 4);
+assert.ok(require.cache[expectedBinding], 'loader did not load the packaged OpenHarmony binding');
+
+const maps = fs.readFileSync('/proc/self/maps', 'utf8');
+const bundled = path.join(path.dirname(expectedBinding), 'libodbc.so.2');
+assert.ok(maps.includes(bundled), 'bundled unixODBC driver manager was not loaded');
+
+const environment = new ibmdb.ODBC();
+assert.equal(typeof environment.createConnection, 'function');
+NODE
+}

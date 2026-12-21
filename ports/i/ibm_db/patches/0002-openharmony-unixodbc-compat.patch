@@ -1,0 +1,185 @@
+--- a/src/odbc.h
++++ b/src/odbc.h
+@@ -26,7 +26,79 @@
+ #include <stdint.h>
+ #include <string.h>
+ #include <string>
+-#include <sqlcli1.h>
++#include <sql.h>
++#include <sqlext.h>
++
++// IBM DB2 CLI constants and entry points used by node-ibm_db that are not
++// defined by the unixODBC headers shipped on OpenHarmony.
++#ifndef SQL_BLOB
++#define SQL_BLOB (-98)
++#endif
++#ifndef SQL_DECFLOAT
++#define SQL_DECFLOAT (-360)
++#endif
++#ifndef SQL_DBCLOB
++#define SQL_DBCLOB (-350)
++#endif
++#ifndef SQL_DATABASE_CODEPAGE
++#define SQL_DATABASE_CODEPAGE 2519
++#endif
++#ifndef SQL_APPLICATION_CODEPAGE
++#define SQL_APPLICATION_CODEPAGE 2520
++#endif
++#ifndef SQL_CONNECT_CODEPAGE
++#define SQL_CONNECT_CODEPAGE 2521
++#endif
++#ifndef SQL_DB2_DRIVER_VER
++#define SQL_DB2_DRIVER_VER 2550
++#endif
++#ifndef SQL_DB2_DRIVER_TYPE
++#define SQL_DB2_DRIVER_TYPE 2567
++#endif
++#ifndef SQL_INPUT_CHAR_CONVFACTOR
++#define SQL_INPUT_CHAR_CONVFACTOR 2581
++#endif
++#ifndef SQL_OUTPUT_CHAR_CONVFACTOR
++#define SQL_OUTPUT_CHAR_CONVFACTOR 2582
++#endif
++#ifndef SQL_MAX_MODULE_NAME_LEN
++#define SQL_MAX_MODULE_NAME_LEN 2603
++#endif
++#ifndef SQL_DRIVER_BLDLEVEL
++#define SQL_DRIVER_BLDLEVEL 2604
++#endif
++#ifndef SQL_ATTR_DBC_SYS_NAMING
++#define SQL_ATTR_DBC_SYS_NAMING 3017
++#endif
++#ifndef SQL_FILE_READ
++#define SQL_FILE_READ 2
++#endif
++#ifndef SQL_FILE_CREATE
++#define SQL_FILE_CREATE 8
++#endif
++#ifndef SQL_FILE_OVERWRITE
++#define SQL_FILE_OVERWRITE 16
++#endif
++#ifndef SQL_FILE_APPEND
++#define SQL_FILE_APPEND 32
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++SQLRETURN SQL_API SQLCreateDb(SQLHDBC, SQLTCHAR *, SQLSMALLINT,
++                              SQLTCHAR *, SQLSMALLINT,
++                              SQLTCHAR *, SQLSMALLINT);
++SQLRETURN SQL_API SQLDropDb(SQLHDBC, SQLTCHAR *, SQLSMALLINT);
++SQLRETURN SQL_API SQLBindFileToCol(SQLHSTMT, SQLUSMALLINT, SQLCHAR *,
++                                      SQLSMALLINT *, SQLUINTEGER *,
++                                      SQLSMALLINT, SQLINTEGER *, SQLINTEGER *);
++SQLRETURN SQL_API SQLBindFileToParam(SQLHSTMT, SQLUSMALLINT, SQLSMALLINT,
++                                        SQLCHAR *, SQLSMALLINT *, SQLUINTEGER *,
++                                        SQLSMALLINT, SQLINTEGER *);
++#ifdef __cplusplus
++}
++#endif
+
+ #define MAX_FIELD_SIZE 1024
+ #define MAX_VALUE_SIZE 1022
+@@ -149,7 +221,7 @@
+   SQLUINTEGER fileOption;
+   SQLINTEGER fileIndicator;
+   int arraySize;
+-  SQLINTEGER *strLenArray;
++  SQLLEN *strLenArray;
+   bool isBuffer;
+   void **chunks;
+   SQLLEN *chunkLens;
+--- a/src/odbc.cpp
++++ b/src/odbc.cpp
+@@ -303,14 +303,19 @@
+     }
+     DEBUG_PRINTF("ODBC::GetColumns index = %i, buflen=%i\n", columns[i].index, buflen);
+
++    SQLLEN numericAttribute = 0;
+     ret = SQLColAttribute(hStmt, columns[i].index, SQL_DESC_DISPLAY_SIZE,
+-                          NULL, 0, NULL, &columns[i].max_display_len);
++                          NULL, 0, NULL, &numericAttribute);
++    columns[i].max_display_len = (SQLSMALLINT)numericAttribute;
+     ret = SQLColAttribute(hStmt, columns[i].index, SQL_DESC_PRECISION,
+-                          NULL, 0, NULL, &columns[i].precision);
++                          NULL, 0, NULL, &numericAttribute);
++    columns[i].precision = (SQLSMALLINT)numericAttribute;
+     ret = SQLColAttribute(hStmt, columns[i].index, SQL_DESC_SCALE,
+-                          NULL, 0, NULL, &columns[i].scale);
++                          NULL, 0, NULL, &numericAttribute);
++    columns[i].scale = (SQLSMALLINT)numericAttribute;
+     ret = SQLColAttribute(hStmt, columns[i].index, SQL_DESC_LENGTH,
+-                          NULL, 0, NULL, &columns[i].field_len);
++                          NULL, 0, NULL, &numericAttribute);
++    columns[i].field_len = (SQLSMALLINT)numericAttribute;
+     ret = SQLColAttribute(hStmt, columns[i].index, SQL_DESC_CONCISE_TYPE,
+                           NULL, 0, NULL, &columns[i].type);
+
+@@ -1064,7 +1069,7 @@
+     return;
+   }
+
+-  param->strLenArray = new SQLINTEGER[arrlen];
++  param->strLenArray = new SQLLEN[arrlen];
+
+   for (int j = 0; j < arrlen; j++)
+   {
+@@ -1134,7 +1139,7 @@
+         }
+         GetBoolParam(env, val, param, num);
+         boolean[i] = *(int64_t *)(param->buffer);
+-        param->strLenArray[i] = (SQLINTEGER)param->length;
++        param->strLenArray[i] = param->length;
+         delete (int64_t *)param->buffer;
+         param->buffer = NULL;
+       }
+@@ -1192,7 +1197,7 @@
+         SQLULEN copyLen = cbValueMax;
+         if (copyLen > (SQLULEN)elemDataLens[i]) copyLen = (SQLULEN)elemDataLens[i];
+         memcpy((char *)buff + (SQLULEN)i * cbValueMax, elemBufs[i], copyLen);
+-        param->strLenArray[i] = (SQLINTEGER)copyLen;
++        param->strLenArray[i] = copyLen;
+         if (!elemIsBuf[i]) FREE(elemBufs[i]);
+       }
+
+--- /dev/null
++++ b/src/unixodbc_compat.cpp
+@@ -0,0 +1,37 @@
++/*
++ * OpenHarmony compatibility shims for IBM DB2 CLI extensions that are not
++ * provided by the unixODBC driver manager.
++ */
++
++#include <sql.h>
++#include <sqlext.h>
++
++extern "C" {
++
++SQLRETURN SQL_API SQLCreateDb(SQLHDBC, SQLTCHAR *, SQLSMALLINT,
++                              SQLTCHAR *, SQLSMALLINT,
++                              SQLTCHAR *, SQLSMALLINT)
++{
++  return SQL_ERROR;
++}
++
++SQLRETURN SQL_API SQLDropDb(SQLHDBC, SQLTCHAR *, SQLSMALLINT)
++{
++  return SQL_ERROR;
++}
++
++SQLRETURN SQL_API SQLBindFileToCol(SQLHSTMT, SQLUSMALLINT, SQLCHAR *,
++                                      SQLSMALLINT *, SQLUINTEGER *,
++                                      SQLSMALLINT, SQLINTEGER *, SQLINTEGER *)
++{
++  return SQL_ERROR;
++}
++
++SQLRETURN SQL_API SQLBindFileToParam(SQLHSTMT, SQLUSMALLINT, SQLSMALLINT,
++                                        SQLCHAR *, SQLSMALLINT *, SQLUINTEGER *,
++                                        SQLSMALLINT, SQLINTEGER *)
++{
++  return SQL_ERROR;
++}
++
++}
