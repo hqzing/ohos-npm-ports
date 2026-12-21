@@ -1,0 +1,30 @@
+--- a/binding.js
++++ b/binding.js
+@@ -52,7 +52,26 @@
+     }
+ };
+ function requireNative() {
+-    if (process.platform === 'android') {
++    if (process.platform === 'openharmony') {
++        if (process.arch === 'arm64') {
++            try {
++                return require('./minifier.openharmony-arm64.node');
++            }
++            catch (e) {
++                loadErrors.push(e);
++            }
++            try {
++                return require('@swc/minifier-openharmony-arm64');
++            }
++            catch (e) {
++                loadErrors.push(e);
++            }
++        }
++        else {
++            loadErrors.push(new Error(`Unsupported architecture on OpenHarmony: ${process.arch}`));
++        }
++    }
++    else if (process.platform === 'android') {
+         if (process.arch === 'arm64') {
+             try {
+                 return require('./minifier.android-arm64.node');
