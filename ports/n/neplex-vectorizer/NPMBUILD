@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+pkgname="neplex-vectorizer"
+upstream="@neplex/vectorizer"
+version="0.1.0"
+revision=1
+source="https://registry.npmjs.org/@neplex/vectorizer/-/vectorizer-${version}.tgz"
+sha256="59f2ed520e885bbca4fc72709bc8a2418776c670e1e3d642e9c14ff5cd515c03"
+resource "upstream_source" \
+  "https://codeload.github.com/neplextech/vectorizer/tar.gz/refs/tags/v${version}" \
+  "0b9b26a3cce519db08144fc2d9ad522018c69f6afc7c5f2714361d3ebd97b8b9"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/upstream-source"
+package_dir="$work_dir/${pkgname}-${version}"
+native_binary="vectorizer.openharmony-arm64.node"
+
+prepare() {
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  # The npm tarball contains only the generated JS loader and declarations.
+  # Build the napi-rs cdylib from the matching upstream release tag for the
+  # OpenHarmony host and pin the dependency graph with the upstream Cargo.lock.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-add-cargo-lock.patch"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libvectrace.so
+
+  cp target/release/libvectrace.so "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # js-bindings.js already probes ./vectorizer.openharmony-arm64.node before
+  # optional platform packages, so ship the OpenHarmony binding in the main
+  # package instead of an unavailable optional OpenHarmony slot package.
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+delete pkg.publishConfig;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check index.js
+  node --check js-bindings.js
+  node --check cli/index.mjs
+  grep -q "process.platform === 'openharmony'" js-bindings.js
+  grep -q "./${native_binary}" js-bindings.js
+  grep -q "\"${native_binary}\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const api = require(process.argv[2]);
+const redPixel = Buffer.from([255, 0, 0, 255]);
+const rawArgs = { width: 1, height: 1 };
+const config = {
+  colorMode: api.ColorMode.Color,
+  hierarchical: api.Hierarchical.Stacked,
+  filterSpeckle: 0,
+  colorPrecision: 8,
+  layerDifference: 16,
+  mode: api.PathSimplifyMode.Spline,
+  cornerThreshold: 60,
+  lengthThreshold: 4,
+  maxIterations: 2,
+  spliceThreshold: 45,
+  pathPrecision: 2,
+  unusedColorIterations: 1,
+  keyingThreshold: 0.5,
+  smallCircle: 12,
+};
+const svg = api.vectorizeRawSync(redPixel, rawArgs, config);
+assert.ok(svg.includes('<svg'), 'vectorizeRawSync must emit SVG');
+assert.equal(api.vectorizeRawSync(redPixel, rawArgs, api.Preset.Poster), svg);
+const optimized = api.optimizeSync('<svg xmlns="http://www.w3.org/2000/svg"><!-- drop --><path d="M0 0"/></svg>');
+assert.ok(optimized.includes('<svg') && !optimized.includes('drop'));
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check index.js
+  node --check js-bindings.js
+  node --check cli/index.mjs
+  grep -q "process.platform === 'openharmony'" js-bindings.js
+  grep -q "./${native_binary}" js-bindings.js
+  grep -q "\"${native_binary}\"" package.json
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = 'vectorizer.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.bin, 'cli/index.mjs');
+assert.equal(pkg.browser, 'browser.js');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'js-bindings.js', 'js-bindings.d.ts', 'browser.js', 'cli/index.mjs', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed from the published manifest');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed from the published manifest');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@neplex/vectorizer-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, pkg.version, `optionalDependencies["${name}"] must be ${pkg.version}`);
+}
+const binaryPath = join(root, binary);
+assert.ok(existsSync(binaryPath), 'OpenHarmony binding is missing');
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+const header = Buffer.alloc(20);
+const fd = openSync(binaryPath, 'r');
+try {
+  assert.equal(readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const api = require(root);
+assert.equal(typeof api.vectorizeSync, 'function');
+assert.equal(typeof api.vectorizeRawToCallback, 'function');
+JS
+}
