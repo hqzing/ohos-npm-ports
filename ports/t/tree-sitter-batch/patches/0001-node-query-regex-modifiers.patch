@@ -1,0 +1,7 @@
+--- a/queries/highlights.scm
++++ b/queries/highlights.scm
+@@ -34,3 +34,3 @@
+ ; CMD pseudo/dynamic environment variables
+ ((variable_reference) @variable.builtin
+-  (#match? @variable.builtin "(?i)^[%!](CD|ERRORLEVEL|DATE|TIME|RANDOM|CMDCMDLINE|CMDEXTVERSION|HIGHESTNUMANODENUMBER|__APPDIR__|__CD__)[%!]$"))
++  (#match? @variable.builtin "^[%!]([cC][dD]|[eE][rR][rR][oO][rR][lL][eE][vV][eE][lL]|[dD][aA][tT][eE]|[tT][iI][mM][eE]|[rR][aA][nN][dD][oO][mM]|[cC][mM][dD][cC][mM][dD][lL][iI][nN][eE]|[cC][mM][dD][eE][xX][tT][vV][eE][rR][sS][iI][oO][nN]|[hH][iI][gG][hH][eE][sS][tT][nN][uU][mM][aA][nN][oO][dD][eE][nN][uU][mM][bB][eE][rR]|__[aA][pP][pP][dD][iI][rR]__|__[cC][dD]__)[%!]$"))
