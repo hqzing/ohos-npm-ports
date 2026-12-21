@@ -1,0 +1,7 @@
+# decibri on OpenHarmony
+
+- Builds the upstream `decibri-node` Rust cdylib from the source commit matching the published npm package and bundles it as `decibri.openharmony-arm64.node`; the generated NAPI-RS loader already probes this local OpenHarmony filename first.
+- Builds ONNX Runtime 1.28.1 from source for OpenHarmony and bundles `libonnxruntime.so`; the wrapper's bundled-runtime lookup points OpenHarmony at this library so Silero VAD and FastEnhancer denoise load without environment variables.
+- Replaces cpal on OpenHarmony with an OHAudio backend loaded dynamically from `libohaudio.so`. Devices are enumerated and selected from OHAudio routing descriptors, and capture/playback streams use OHAudio capturer/renderer callbacks in interleaved f32 layout. On hosts without an OHAudio runtime (such as headless CI containers), device listings are empty and opening a default device returns the normal no-device error.
+- Streams currently open the system default OHAudio device; selecting a different device among multiple devices resolves its descriptor but does not reroute the OHAudio stream. Live microphone permission and routing behavior must be verified on a real OpenHarmony device.
+- The installed-package tests exercise File decoding/resampling/conditioning, WAV/FLAC saving and AudioWriter parity, energy and Silero VAD, denoise, API/error validation, and the bundled native loader.

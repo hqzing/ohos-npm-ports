@@ -1,0 +1,12 @@
+--- a/package.json
++++ b/package.json
+@@ -26,7 +26,8 @@
+   "os": [
+     "win32",
+     "darwin",
+-    "linux"
++    "linux",
++    "openharmony"
+   ],
+   "cpu": [
+     "x64",

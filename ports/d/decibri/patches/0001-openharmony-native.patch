@@ -1,0 +1,927 @@
+--- a/crates/decibri/Cargo.toml
++++ b/crates/decibri/Cargo.toml
+@@ -82,7 +82,6 @@
+ rocm = ["ort?/rocm"]
+
+ [dependencies]
+-cpal = { workspace = true, optional = true }
+ thiserror = { workspace = true }
+ ort = { workspace = true, optional = true }
+ # Capture-path resampler: converts a device's native sample rate to the
+@@ -112,3 +111,6 @@
+ [[example]]
+ name = "bench_vad"
+ required-features = ["vad"]
++
++[target.'cfg(not(target_env = "ohos"))'.dependencies]
++cpal = { workspace = true, optional = true }
+--- a/crates/decibri/src/backend.rs
++++ b/crates/decibri/src/backend.rs
+@@ -9,17 +9,27 @@
+ //! decibri-owned types ([`DecibriError`], [`DeviceSelector`], [`MicrophoneInfo`],
+ //! [`SpeakerInfo`], and the small support types defined below).
+
++#[cfg(not(target_env = "ohos"))]
+ use std::sync::{Mutex, PoisonError};
+
++#[cfg(not(target_env = "ohos"))]
+ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+-use crate::device::{compute_is_default, ComputedRow, DeviceSelector, MicrophoneInfo, SpeakerInfo};
++use crate::device::{DeviceSelector, MicrophoneInfo, SpeakerInfo};
++#[cfg(not(target_env = "ohos"))]
++use crate::device::{compute_is_default, ComputedRow};
+ use crate::error::DecibriError;
+
++#[cfg(target_env = "ohos")]
++mod ohos;
++#[cfg(target_env = "ohos")]
++pub(crate) use ohos::{BackendDevice, BackendStream, CpalBackend};
++
+ // ── Decibri-owned support types ────────────────────────────────────────────
+
+ /// A resolved platform audio device: an opaque, decibri-owned handle around the
+ /// backend's native device so the platform type does not cross the seam.
++#[cfg(not(target_env = "ohos"))]
+ pub(crate) struct BackendDevice {
+     inner: cpal::Device,
+ }
+@@ -33,10 +43,12 @@
+ /// `py.detach` both need it). The lock is uncontended: only `stop()` and drop
+ /// ever touch it. The `Option` also lets the test seam build a handle with no
+ /// real stream.
++#[cfg(not(target_env = "ohos"))]
+ pub(crate) struct BackendStream {
+     inner: Mutex<Option<cpal::Stream>>,
+ }
+
++#[cfg(not(target_env = "ohos"))]
+ impl BackendStream {
+     /// Drop the held stream now, releasing the OS device, rather than only on
+     /// drop. Idempotent and poison-tolerant: a poisoned lock still clears the
+@@ -129,7 +141,7 @@
+ /// [`DecibriError::StreamOpenFailed`], as does any open that failed at or below
+ /// the figure: the channel count is only named where it is the one thing known
+ /// to be beyond what the device states.
+-#[cfg(feature = "playback")]
++#[cfg(all(feature = "playback", not(target_env = "ohos")))]
+ fn output_open_error(device: &BackendDevice, requested: u16, reason: String) -> DecibriError {
+     let (available, _) = Output::default_config(&device.inner);
+     if available > 0 && requested > available {
+@@ -217,8 +229,10 @@
+
+ /// The cpal-backed [`AudioBackend`]: the crate's sole backend implementation and
+ /// the only place a cpal type is named.
++#[cfg(not(target_env = "ohos"))]
+ pub(crate) struct CpalBackend;
+
++#[cfg(not(target_env = "ohos"))]
+ impl AudioBackend for CpalBackend {
+     fn input_devices(&self) -> Result<Vec<MicrophoneInfo>, DecibriError> {
+         enumerate_devices::<Input>()
+@@ -355,6 +369,7 @@
+ /// The platform host that enumeration, default-device lookup and selector
+ /// resolution start from. A [`BackendDevice`] comes only from resolution, so
+ /// every later call on a device follows a call to this function.
++#[cfg(not(target_env = "ohos"))]
+ fn platform_host() -> cpal::Host {
+     #[cfg(windows)]
+     com::keep_com_in_use();
+@@ -363,6 +378,7 @@
+
+ /// COM state the Windows device layer relies on.
+ #[cfg(windows)]
++#[cfg(not(target_env = "ohos"))]
+ mod com {
+     use std::ffi::c_void;
+     use std::sync::Once;
+@@ -395,6 +411,7 @@
+ }
+
+ /// Build a cpal stream config from decibri-owned [`StreamParams`].
++#[cfg(not(target_env = "ohos"))]
+ fn stream_config(params: &StreamParams) -> cpal::StreamConfig {
+     cpal::StreamConfig {
+         channels: params.channels,
+@@ -416,6 +433,7 @@
+ /// Internal trait abstracting the input vs output differences in cpal's device
+ /// enumeration and resolution APIs. Each `impl` is a small table of function
+ /// pointers into cpal.
++#[cfg(not(target_env = "ohos"))]
+ trait DeviceDirection {
+     type Info;
+
+@@ -433,10 +451,13 @@
+     fn not_found_error(query: String) -> DecibriError;
+ }
+
++#[cfg(not(target_env = "ohos"))]
+ struct Input;
+
++#[cfg(not(target_env = "ohos"))]
+ struct Output;
+
++#[cfg(not(target_env = "ohos"))]
+ impl DeviceDirection for Input {
+     type Info = MicrophoneInfo;
+
+@@ -477,6 +498,7 @@
+     }
+ }
+
++#[cfg(not(target_env = "ohos"))]
+ impl DeviceDirection for Output {
+     type Info = SpeakerInfo;
+
+@@ -519,6 +541,7 @@
+
+ /// Shared implementation behind [`AudioBackend::input_devices`] /
+ /// [`AudioBackend::output_devices`]. Direction-generic via [`DeviceDirection`].
++#[cfg(not(target_env = "ohos"))]
+ fn enumerate_devices<D: DeviceDirection>() -> Result<Vec<D::Info>, DecibriError> {
+     let host = platform_host();
+
+@@ -552,6 +575,7 @@
+ /// Shared implementation behind [`AudioBackend::resolve_input_device`] /
+ /// [`AudioBackend::resolve_output_device`]. Direction-generic via
+ /// [`DeviceDirection`].
++#[cfg(not(target_env = "ohos"))]
+ fn resolve_device_generic<D: DeviceDirection>(
+     selector: &DeviceSelector,
+ ) -> Result<cpal::Device, DecibriError> {
+@@ -619,7 +643,7 @@
+     }
+ }
+
+-#[cfg(test)]
++#[cfg(all(test, not(target_env = "ohos")))]
+ mod tests {
+     use super::*;
+
+--- /dev/null
++++ b/crates/decibri/src/backend/ohos.rs
+@@ -0,0 +1,764 @@
++//! OpenHarmony audio backend built on the OHAudio native C API.
++//!
++//! The upstream crate uses cpal, whose Linux host requires ALSA at build time.
++//! OpenHarmony exposes audio through `libohaudio.so` instead, and its native
++//! library is loaded dynamically here so the addon still loads on systems
++//! without an audio server (CI containers, headless hosts) and simply reports
++//! no devices. The OHAudio stream builder and callbacks run in the same
++//! interleaved f32 layout the capture/playback chains already use.
++
++use std::ffi::{c_char, c_void, CStr};
++use std::ptr::null_mut;
++use std::sync::{Arc, Mutex, OnceLock};
++
++use libloading::Library;
++
++use super::{AudioBackend, InputDataCallback, OutputDataCallback, StreamErrorCallback, StreamParams};
++use crate::device::{DeviceSelector, MicrophoneInfo, SpeakerInfo};
++use crate::error::DecibriError;
++
++const AUDIOSTREAM_TYPE_RENDERER: i32 = 1;
++const AUDIOSTREAM_TYPE_CAPTURER: i32 = 2;
++const AUDIOSTREAM_SAMPLE_F32LE: i32 = 4;
++const AUDIOSTREAM_ENCODING_TYPE_RAW: i32 = 0;
++const AUDIOSTREAM_LATENCY_MODE_NORMAL: i32 = 0;
++const AUDIOSTREAM_SOURCE_TYPE_MIC: i32 = 0;
++const AUDIOSTREAM_USAGE_MUSIC: i32 = 1;
++const AUDIO_DEVICE_FLAG_OUTPUT: i32 = 1;
++const AUDIO_DEVICE_FLAG_INPUT: i32 = 2;
++
++#[repr(C)]
++struct AudioDeviceDescriptorArray {
++    size: u32,
++    descriptors: *mut *mut c_void,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct AudioCallbacks {
++    on_data: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i32) -> i32>,
++    on_stream_event: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> i32>,
++    on_interrupt_event: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, i32, i32) -> i32>,
++    on_error: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> i32>,
++}
++
++type GetAudioManager = unsafe extern "C" fn(*mut *mut c_void) -> i32;
++type GetAudioRoutingManager = unsafe extern "C" fn(*mut *mut c_void) -> i32;
++type GetDevices = unsafe extern "C" fn(*mut c_void, i32, *mut *mut AudioDeviceDescriptorArray) -> i32;
++type GetPreferredDevice = unsafe extern "C" fn(*mut c_void, i32, *mut *mut AudioDeviceDescriptorArray) -> i32;
++type ReleaseDevices =
++    unsafe extern "C" fn(*mut c_void, *mut AudioDeviceDescriptorArray) -> i32;
++type GetDeviceRole = unsafe extern "C" fn(*mut c_void, *mut i32) -> i32;
++type GetDeviceId = unsafe extern "C" fn(*mut c_void, *mut u32) -> i32;
++type GetDeviceName = unsafe extern "C" fn(*mut c_void, *mut *mut c_char) -> i32;
++type GetDeviceDisplayName = unsafe extern "C" fn(*mut c_void, *mut *mut c_char) -> i32;
++type GetDeviceSampleRates = unsafe extern "C" fn(*mut c_void, *mut *mut u32, *mut u32) -> i32;
++type GetDeviceChannelCounts = unsafe extern "C" fn(*mut c_void, *mut *mut u32, *mut u32) -> i32;
++type BuilderCreate = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
++type BuilderDestroy = unsafe extern "C" fn(*mut c_void) -> i32;
++type BuilderSetSampleRate = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetChannelCount = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetSampleFormat = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetEncodingType = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetLatencyMode = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetCapturerInfo = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetRendererInfo = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderSetCallbacks = unsafe extern "C" fn(*mut c_void, AudioCallbacks, *mut c_void) -> i32;
++type BuilderSetFrameSize = unsafe extern "C" fn(*mut c_void, i32) -> i32;
++type BuilderGenerate = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
++type StreamStart = unsafe extern "C" fn(*mut c_void) -> i32;
++type StreamStop = unsafe extern "C" fn(*mut c_void) -> i32;
++type StreamRelease = unsafe extern "C" fn(*mut c_void) -> i32;
++
++struct OhosApi {
++    _library: Library,
++    get_audio_manager: GetAudioManager,
++    get_audio_routing_manager: GetAudioRoutingManager,
++    get_devices: GetDevices,
++    get_preferred_input_device: GetPreferredDevice,
++    get_preferred_output_device: GetPreferredDevice,
++    release_devices: ReleaseDevices,
++    get_device_role: GetDeviceRole,
++    get_device_id: GetDeviceId,
++    get_device_name: GetDeviceName,
++    get_device_display_name: GetDeviceDisplayName,
++    get_device_sample_rates: GetDeviceSampleRates,
++    get_device_channel_counts: GetDeviceChannelCounts,
++    builder_create: BuilderCreate,
++    builder_destroy: BuilderDestroy,
++    set_sampling_rate: BuilderSetSampleRate,
++    set_channel_count: BuilderSetChannelCount,
++    set_sample_format: BuilderSetSampleFormat,
++    set_encoding_type: BuilderSetEncodingType,
++    set_latency_mode: BuilderSetLatencyMode,
++    set_capturer_info: BuilderSetCapturerInfo,
++    set_renderer_info: BuilderSetRendererInfo,
++    set_capturer_callback: BuilderSetCallbacks,
++    set_renderer_callback: BuilderSetCallbacks,
++    set_frame_size: BuilderSetFrameSize,
++    generate_capturer: BuilderGenerate,
++    generate_renderer: BuilderGenerate,
++    capturer_start: StreamStart,
++    capturer_stop: StreamStop,
++    capturer_release: StreamRelease,
++    renderer_start: StreamStart,
++    renderer_stop: StreamStop,
++    renderer_release: StreamRelease,
++}
++
++unsafe fn load_symbol<T: Copy>(library: &Library, name: &str) -> Result<T, String> {
++    let bytes = format!("{name}\0").into_bytes();
++    let symbol = library
++        .get::<T>(&bytes as &[u8])
++        .map_err(|error| format!("{name}: {error}"))?;
++    Ok(*symbol)
++}
++
++impl OhosApi {
++    unsafe fn load() -> Result<Self, String> {
++        let library = Library::new("libohaudio.so").map_err(|error| error.to_string())?;
++        Ok(Self {
++            get_audio_manager: load_symbol(&library, "OH_GetAudioManager")?,
++            get_audio_routing_manager: load_symbol(&library, "OH_AudioManager_GetAudioRoutingManager")?,
++            get_devices: load_symbol(&library, "OH_AudioRoutingManager_GetDevices")?,
++            get_preferred_input_device: load_symbol(
++                &library,
++                "OH_AudioRoutingManager_GetPreferredInputDevice",
++            )?,
++            get_preferred_output_device: load_symbol(
++                &library,
++                "OH_AudioRoutingManager_GetPreferredOutputDevice",
++            )?,
++            release_devices: load_symbol(&library, "OH_AudioRoutingManager_ReleaseDevices")?,
++            get_device_role: load_symbol(&library, "OH_AudioDeviceDescriptor_GetDeviceRole")?,
++            get_device_id: load_symbol(&library, "OH_AudioDeviceDescriptor_GetDeviceId")?,
++            get_device_name: load_symbol(&library, "OH_AudioDeviceDescriptor_GetDeviceName")?,
++            get_device_display_name: load_symbol(
++                &library,
++                "OH_AudioDeviceDescriptor_GetDeviceDisplayName",
++            )?,
++            get_device_sample_rates: load_symbol(
++                &library,
++                "OH_AudioDeviceDescriptor_GetDeviceSampleRates",
++            )?,
++            get_device_channel_counts: load_symbol(
++                &library,
++                "OH_AudioDeviceDescriptor_GetDeviceChannelCounts",
++            )?,
++            builder_create: load_symbol(&library, "OH_AudioStreamBuilder_Create")?,
++            builder_destroy: load_symbol(&library, "OH_AudioStreamBuilder_Destroy")?,
++            set_sampling_rate: load_symbol(&library, "OH_AudioStreamBuilder_SetSamplingRate")?,
++            set_channel_count: load_symbol(&library, "OH_AudioStreamBuilder_SetChannelCount")?,
++            set_sample_format: load_symbol(&library, "OH_AudioStreamBuilder_SetSampleFormat")?,
++            set_encoding_type: load_symbol(&library, "OH_AudioStreamBuilder_SetEncodingType")?,
++            set_latency_mode: load_symbol(&library, "OH_AudioStreamBuilder_SetLatencyMode")?,
++            set_capturer_info: load_symbol(&library, "OH_AudioStreamBuilder_SetCapturerInfo")?,
++            set_renderer_info: load_symbol(&library, "OH_AudioStreamBuilder_SetRendererInfo")?,
++            set_capturer_callback: load_symbol(
++                &library,
++                "OH_AudioStreamBuilder_SetCapturerCallback",
++            )?,
++            set_renderer_callback: load_symbol(
++                &library,
++                "OH_AudioStreamBuilder_SetRendererCallback",
++            )?,
++            set_frame_size: load_symbol(&library, "OH_AudioStreamBuilder_SetFrameSizeInCallback")?,
++            generate_capturer: load_symbol(&library, "OH_AudioStreamBuilder_GenerateCapturer")?,
++            generate_renderer: load_symbol(&library, "OH_AudioStreamBuilder_GenerateRenderer")?,
++            capturer_start: load_symbol(&library, "OH_AudioCapturer_Start")?,
++            capturer_stop: load_symbol(&library, "OH_AudioCapturer_Stop")?,
++            capturer_release: load_symbol(&library, "OH_AudioCapturer_Release")?,
++            renderer_start: load_symbol(&library, "OH_AudioRenderer_Start")?,
++            renderer_stop: load_symbol(&library, "OH_AudioRenderer_Stop")?,
++            renderer_release: load_symbol(&library, "OH_AudioRenderer_Release")?,
++            _library: library,
++        })
++    }
++}
++
++fn api() -> Option<Arc<OhosApi>> {
++    static API: OnceLock<Option<Arc<OhosApi>>> = OnceLock::new();
++    API.get_or_init(|| unsafe { OhosApi::load().ok().map(Arc::new) })
++        .clone()
++}
++
++#[derive(Clone)]
++struct RawDevice {
++    id: u32,
++    id_string: String,
++    name: String,
++    channels: u16,
++    sample_rate: u32,
++    is_default: bool,
++}
++
++pub(crate) struct BackendDevice {
++    channels: u16,
++    sample_rate: u32,
++}
++
++enum DataCallback {
++    Input(InputDataCallback),
++    Output(OutputDataCallback),
++}
++
++struct StreamState {
++    data: DataCallback,
++    on_error: StreamErrorCallback,
++}
++
++struct OhosStream {
++    capture: bool,
++    handle: *mut c_void,
++    state: *mut StreamState,
++    api: Arc<OhosApi>,
++}
++
++unsafe impl Send for OhosStream {}
++
++impl Drop for OhosStream {
++    fn drop(&mut self) {
++        unsafe {
++            if self.capture {
++                let _ = (self.api.capturer_stop)(self.handle);
++                let _ = (self.api.capturer_release)(self.handle);
++            } else {
++                let _ = (self.api.renderer_stop)(self.handle);
++                let _ = (self.api.renderer_release)(self.handle);
++            }
++            drop(Box::from_raw(self.state));
++        }
++    }
++}
++
++pub(crate) struct BackendStream {
++    inner: Mutex<Option<OhosStream>>,
++}
++
++impl BackendStream {
++    pub(crate) fn stop(&self) {
++        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
++        *guard = None;
++    }
++
++    #[cfg(test)]
++    pub(crate) fn is_active(&self) -> bool {
++        self.inner.lock().map(|g| g.is_some()).unwrap_or(false)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn empty() -> Self {
++        Self {
++            inner: Mutex::new(None),
++        }
++    }
++}
++
++pub(crate) struct CpalBackend;
++
++fn descriptor_string(
++    descriptor: *mut c_void,
++    getter: unsafe extern "C" fn(*mut c_void, *mut *mut c_char) -> i32,
++) -> Option<String> {
++    unsafe {
++        let mut pointer: *mut c_char = null_mut();
++        if getter(descriptor, &mut pointer) == 0 && !pointer.is_null() {
++            Some(CStr::from_ptr(pointer).to_string_lossy().into_owned())
++        } else {
++            None
++        }
++    }
++}
++
++unsafe fn descriptor_default(api: &OhosApi, descriptor: *mut c_void) -> (u16, u32) {
++    let mut channels = 0_u16;
++    let mut rate = 0_u32;
++    let mut counts: *mut u32 = null_mut();
++    let mut count_size = 0_u32;
++    if (api.get_device_channel_counts)(descriptor, &mut counts, &mut count_size) == 0
++        && !counts.is_null()
++        && count_size > 0
++    {
++        let value = *counts;
++        if value > 0 {
++            channels = value.min(u16::MAX as u32) as u16;
++        }
++    }
++    let mut rates: *mut u32 = null_mut();
++    let mut rate_size = 0_u32;
++    if (api.get_device_sample_rates)(descriptor, &mut rates, &mut rate_size) == 0
++        && !rates.is_null()
++        && rate_size > 0
++    {
++        let value = *rates;
++        if value > 0 {
++            rate = value;
++        }
++    }
++    (channels, rate)
++}
++
++fn list_devices_for(input: bool) -> Result<Vec<RawDevice>, DecibriError> {
++    let Some(api) = api() else {
++        return Ok(Vec::new());
++    };
++    unsafe {
++        let mut manager: *mut c_void = null_mut();
++        let mut routing: *mut c_void = null_mut();
++        let manager_result = (api.get_audio_manager)(&mut manager);
++        if manager_result != 0 || manager.is_null() {
++            return Err(DecibriError::DeviceEnumerationFailed(format!(
++                "OHAudio manager unavailable: {manager_result}"
++            )));
++        }
++        let routing_result = (api.get_audio_routing_manager)(&mut routing);
++        if routing_result != 0 || routing.is_null() {
++            return Err(DecibriError::DeviceEnumerationFailed(format!(
++                "OHAudio routing manager unavailable: {routing_result}"
++            )));
++        }
++
++        let flag = if input {
++            AUDIO_DEVICE_FLAG_INPUT
++        } else {
++            AUDIO_DEVICE_FLAG_OUTPUT
++        };
++        let mut array: *mut AudioDeviceDescriptorArray = null_mut();
++        let result = (api.get_devices)(routing, flag, &mut array);
++        if result != 0 || array.is_null() {
++            return Err(DecibriError::DeviceEnumerationFailed(format!(
++                "OHAudio device enumeration failed: {result}"
++            )));
++        }
++
++        let mut preferred: *mut AudioDeviceDescriptorArray = null_mut();
++        let preferred_result = if input {
++            (api.get_preferred_input_device)(routing, AUDIOSTREAM_SOURCE_TYPE_MIC, &mut preferred)
++        } else {
++            (api.get_preferred_output_device)(routing, AUDIOSTREAM_USAGE_MUSIC, &mut preferred)
++        };
++        let default_descriptor = if preferred_result == 0
++            && !preferred.is_null()
++            && (*preferred).size > 0
++            && !(*preferred).descriptors.is_null()
++        {
++            Some(*(*preferred).descriptors)
++        } else {
++            None
++        };
++
++        let count = (*array).size as usize;
++        let mut devices = Vec::with_capacity(count);
++        if !(*array).descriptors.is_null() {
++            for index in 0..count {
++                let descriptor = *(*array).descriptors.add(index);
++                if descriptor.is_null() {
++                    continue;
++                }
++                let mut role = 0_i32;
++                if (api.get_device_role)(descriptor, &mut role) == 0
++                    && role != 0
++                    && ((input && role != 1) || (!input && role != 2))
++                {
++                    continue;
++                }
++                let mut id = index as u32;
++                let _ = (api.get_device_id)(descriptor, &mut id);
++                let name = descriptor_string(descriptor, api.get_device_display_name)
++                    .or_else(|| descriptor_string(descriptor, api.get_device_name))
++                    .filter(|value| !value.is_empty())
++                    .unwrap_or_else(|| format!("OpenHarmony Audio Device {id}"));
++                let (channels, rate) = descriptor_default(&api, descriptor);
++                let channels = if channels == 0 { 2 } else { channels };
++                let sample_rate = if rate == 0 { 48_000 } else { rate };
++                let is_default = default_descriptor
++                    .map(|preferred_descriptor| {
++                        let mut preferred_id = u32::MAX;
++                        (api.get_device_id)(preferred_descriptor, &mut preferred_id) == 0
++                            && preferred_id == id
++                    })
++                    .unwrap_or(false);
++                devices.push(RawDevice {
++                    id,
++                    id_string: format!("ohos:{id}"),
++                    name,
++                    channels,
++                    sample_rate,
++                    is_default,
++                });
++            }
++        }
++        let _ = (api.release_devices)(routing, array);
++        if !preferred.is_null() {
++            let _ = (api.release_devices)(routing, preferred);
++        }
++        if !devices.is_empty() && !devices.iter().any(|device| device.is_default) {
++            devices[0].is_default = true;
++        }
++        Ok(devices)
++    }
++}
++
++fn resolve_device(
++    selector: &DeviceSelector,
++    input: bool,
++) -> Result<BackendDevice, DecibriError> {
++    let devices = list_devices_for(input)?;
++    let no_device = || {
++        if input {
++            DecibriError::NoMicrophoneFound
++        } else {
++            DecibriError::NoSpeakerFound
++        }
++    };
++    let not_found = |query: String| {
++        if input {
++            DecibriError::MicrophoneNotFound(query)
++        } else {
++            DecibriError::SpeakerNotFound(query)
++        }
++    };
++
++    let selected = match selector {
++        DeviceSelector::Default => devices
++            .iter()
++            .find(|device| device.is_default)
++            .cloned()
++            .ok_or_else(no_device)?,
++        DeviceSelector::Index(index) => devices
++            .get(*index)
++            .cloned()
++            .ok_or(DecibriError::DeviceIndexOutOfRange)?,
++        DeviceSelector::Name(query) => {
++            let query_lower = query.to_lowercase();
++            let matches: Vec<&RawDevice> = devices
++                .iter()
++                .filter(|device| device.name.to_lowercase().contains(&query_lower))
++                .collect();
++            if matches.len() > 1 {
++                let match_list = matches
++                    .iter()
++                    .map(|device| {
++                        let index = devices
++                            .iter()
++                            .position(|candidate| candidate.id == device.id)
++                            .unwrap_or(0);
++                        format!("  [{index}] {}", device.name)
++                    })
++                    .collect::<Vec<_>>()
++                    .join("\n");
++                return Err(DecibriError::MultipleDevicesMatch {
++                    name: query.clone(),
++                    matches: format!(
++                        "{match_list}\nUse a more specific name or pass the device index directly."
++                    ),
++                });
++            }
++            matches.first().cloned().cloned().ok_or_else(|| not_found(query.clone()))?
++        }
++        DeviceSelector::Id(query) => devices
++            .iter()
++            .find(|device| device.id_string == *query)
++            .cloned()
++            .ok_or_else(|| not_found(query.clone()))?,
++    };
++    Ok(BackendDevice {
++        channels: selected.channels,
++        sample_rate: selected.sample_rate,
++    })
++}
++
++unsafe extern "C" fn capturer_on_read(
++    _capturer: *mut c_void,
++    user_data: *mut c_void,
++    buffer: *mut c_void,
++    length: i32,
++) -> i32 {
++    if user_data.is_null() || buffer.is_null() || length <= 0 {
++        return 0;
++    }
++    let state = &mut *(user_data as *mut StreamState);
++    if let DataCallback::Input(callback) = &mut state.data {
++        let samples = std::slice::from_raw_parts(buffer as *const f32, length as usize / 4);
++        callback(samples);
++    }
++    0
++}
++
++unsafe extern "C" fn renderer_on_write(
++    _renderer: *mut c_void,
++    user_data: *mut c_void,
++    buffer: *mut c_void,
++    length: i32,
++) -> i32 {
++    if user_data.is_null() || buffer.is_null() || length <= 0 {
++        return 0;
++    }
++    let state = &mut *(user_data as *mut StreamState);
++    if let DataCallback::Output(callback) = &mut state.data {
++        let samples = std::slice::from_raw_parts_mut(buffer as *mut f32, length as usize / 4);
++        callback(samples);
++    }
++    0
++}
++
++unsafe extern "C" fn stream_on_event(
++    _stream: *mut c_void,
++    _user_data: *mut c_void,
++    _event: i32,
++) -> i32 {
++    0
++}
++
++unsafe extern "C" fn stream_on_interrupt(
++    _stream: *mut c_void,
++    _user_data: *mut c_void,
++    _force_type: i32,
++    _hint: i32,
++) -> i32 {
++    0
++}
++
++unsafe extern "C" fn stream_on_error(
++    _stream: *mut c_void,
++    user_data: *mut c_void,
++    error: i32,
++) -> i32 {
++    if !user_data.is_null() {
++        let state = &mut *(user_data as *mut StreamState);
++        (state.on_error)(DecibriError::DeviceFailed {
++            source: Box::new(std::io::Error::other(format!(
++                "OHAudio stream error {error}"
++            ))),
++        });
++    }
++    0
++}
++
++fn set_builder_result(result: i32, operation: &str) -> Result<(), DecibriError> {
++    if result == 0 {
++        Ok(())
++    } else {
++        Err(DecibriError::StreamOpenFailed(format!(
++            "OHAudio {operation} failed: {result}"
++        )))
++    }
++}
++
++impl AudioBackend for CpalBackend {
++    fn input_devices(&self) -> Result<Vec<MicrophoneInfo>, DecibriError> {
++        Ok(list_devices_for(true)?
++            .into_iter()
++            .enumerate()
++            .map(|(index, device)| MicrophoneInfo {
++                index,
++                name: device.name,
++                id: device.id_string,
++                max_input_channels: device.channels,
++                default_sample_rate: device.sample_rate,
++                is_default: device.is_default,
++            })
++            .collect())
++    }
++
++    fn output_devices(&self) -> Result<Vec<SpeakerInfo>, DecibriError> {
++        Ok(list_devices_for(false)?
++            .into_iter()
++            .enumerate()
++            .map(|(index, device)| SpeakerInfo {
++                index,
++                name: device.name,
++                id: device.id_string,
++                max_output_channels: device.channels,
++                default_sample_rate: device.sample_rate,
++                is_default: device.is_default,
++            })
++            .collect())
++    }
++
++    fn resolve_input_device(
++        &self,
++        selector: &DeviceSelector,
++    ) -> Result<BackendDevice, DecibriError> {
++        resolve_device(selector, true)
++    }
++
++    fn native_input_rate(&self, device: &BackendDevice) -> Result<u32, DecibriError> {
++        Ok(device.sample_rate)
++    }
++
++    fn native_input_channels(&self, device: &BackendDevice) -> Result<u16, DecibriError> {
++        Ok(device.channels)
++    }
++
++    fn resolve_output_device(
++        &self,
++        selector: &DeviceSelector,
++    ) -> Result<BackendDevice, DecibriError> {
++        resolve_device(selector, false)
++    }
++
++    fn open_input_stream(
++        &self,
++        _device: &BackendDevice,
++        params: &StreamParams,
++        on_data: InputDataCallback,
++        on_error: StreamErrorCallback,
++    ) -> Result<BackendStream, DecibriError> {
++        #[cfg(feature = "capture")]
++        super::check_input_stream_channels(params.channels)?;
++        let Some(api) = api() else {
++            return Err(DecibriError::NoMicrophoneFound);
++        };
++        unsafe { open_ohos_stream(api, true, params, DataCallback::Input(on_data), on_error) }
++    }
++
++    fn open_output_stream(
++        &self,
++        _device: &BackendDevice,
++        params: &StreamParams,
++        on_data: OutputDataCallback,
++        on_error: StreamErrorCallback,
++    ) -> Result<BackendStream, DecibriError> {
++        #[cfg(feature = "playback")]
++        super::check_output_stream_channels(params.channels)?;
++        let Some(api) = api() else {
++            return Err(DecibriError::NoSpeakerFound);
++        };
++        unsafe { open_ohos_stream(api, false, params, DataCallback::Output(on_data), on_error) }
++    }
++}
++
++unsafe fn open_ohos_stream(
++    api: Arc<OhosApi>,
++    capture: bool,
++    params: &StreamParams,
++    data: DataCallback,
++    on_error: StreamErrorCallback,
++) -> Result<BackendStream, DecibriError> {
++    let mut builder: *mut c_void = null_mut();
++    let stream_type = if capture {
++        AUDIOSTREAM_TYPE_CAPTURER
++    } else {
++        AUDIOSTREAM_TYPE_RENDERER
++    };
++    set_builder_result((api.builder_create)(&mut builder, stream_type), "builder create")?;
++    if builder.is_null() {
++        return Err(DecibriError::StreamOpenFailed(
++            "OHAudio builder create returned null".to_string(),
++        ));
++    }
++
++    let setup = (|| -> Result<(), DecibriError> {
++        set_builder_result(
++            (api.set_sampling_rate)(builder, params.sample_rate as i32),
++            "set sampling rate",
++        )?;
++        set_builder_result(
++            (api.set_channel_count)(builder, params.channels as i32),
++            "set channel count",
++        )?;
++        set_builder_result(
++            (api.set_sample_format)(builder, AUDIOSTREAM_SAMPLE_F32LE),
++            "set sample format",
++        )?;
++        set_builder_result(
++            (api.set_encoding_type)(builder, AUDIOSTREAM_ENCODING_TYPE_RAW),
++            "set encoding type",
++        )?;
++        set_builder_result(
++            (api.set_latency_mode)(builder, AUDIOSTREAM_LATENCY_MODE_NORMAL),
++            "set latency mode",
++        )?;
++        if capture {
++            set_builder_result(
++                (api.set_capturer_info)(builder, AUDIOSTREAM_SOURCE_TYPE_MIC),
++                "set capturer info",
++            )?;
++        } else {
++            set_builder_result(
++                (api.set_renderer_info)(builder, AUDIOSTREAM_USAGE_MUSIC),
++                "set renderer info",
++            )?;
++        }
++        if let Some(frames) = params.frames_per_buffer {
++            set_builder_result((api.set_frame_size)(builder, frames as i32), "set frame size")?;
++        }
++        Ok(())
++    })();
++    if let Err(error) = setup {
++        let _ = (api.builder_destroy)(builder);
++        return Err(error);
++    }
++
++    let state = Box::into_raw(Box::new(StreamState { data, on_error }));
++    let callbacks = if capture {
++        AudioCallbacks {
++            on_data: Some(capturer_on_read),
++            on_stream_event: Some(stream_on_event),
++            on_interrupt_event: Some(stream_on_interrupt),
++            on_error: Some(stream_on_error),
++        }
++    } else {
++        AudioCallbacks {
++            on_data: Some(renderer_on_write),
++            on_stream_event: Some(stream_on_event),
++            on_interrupt_event: Some(stream_on_interrupt),
++            on_error: Some(stream_on_error),
++        }
++    };
++    let callback_result = if capture {
++        (api.set_capturer_callback)(builder, callbacks, state as *mut c_void)
++    } else {
++        (api.set_renderer_callback)(builder, callbacks, state as *mut c_void)
++    };
++    if let Err(error) = set_builder_result(callback_result, "set callback") {
++        let _ = (api.builder_destroy)(builder);
++        drop(Box::from_raw(state));
++        return Err(error);
++    }
++
++    let mut handle: *mut c_void = null_mut();
++    let generate_result = if capture {
++        (api.generate_capturer)(builder, &mut handle)
++    } else {
++        (api.generate_renderer)(builder, &mut handle)
++    };
++    let _ = (api.builder_destroy)(builder);
++    if let Err(error) = set_builder_result(generate_result, "generate stream") {
++        drop(Box::from_raw(state));
++        return Err(error);
++    }
++    if handle.is_null() {
++        drop(Box::from_raw(state));
++        return Err(DecibriError::StreamOpenFailed(
++            "OHAudio returned a null stream".to_string(),
++        ));
++    }
++
++    let start_result = if capture {
++        (api.capturer_start)(handle)
++    } else {
++        (api.renderer_start)(handle)
++    };
++    if start_result != 0 {
++        if capture {
++            let _ = (api.capturer_release)(handle);
++        } else {
++            let _ = (api.renderer_release)(handle);
++        }
++        drop(Box::from_raw(state));
++        return Err(DecibriError::StreamStartFailed(format!(
++            "OHAudio stream start failed: {start_result}"
++        )));
++    }
++
++    Ok(BackendStream {
++        inner: Mutex::new(Some(OhosStream {
++            capture,
++            handle,
++            state,
++            api,
++        })),
++    })
++}

@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+pkgname="decibri"
+upstream="decibri"
+version="5.8.0"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/decibri/-/decibri-${version}.tgz"
+sha256="5b16961b690fabfc004d8b2bb0de29e2fb51f93938029d1676b06f718d09f972"
+# The npm package is published from this commit; there is no v5.8.0 tag.
+source_commit="2c97031f1028ae687037e2b5f6587ed64eb61f8d"
+bump=false
+ort_version="1.28.1"
+packages=("build/${pkgname}-${version}")
+
+resource "upstream" \
+  "https://codeload.github.com/decibri/decibri/tar.gz/${source_commit}" \
+  "74073c9fbe7f03dd6b0305f9362a56222ce760a0bbd911241d62cf2b1169407e"
+resource "onnxruntime" \
+  "https://github.com/microsoft/onnxruntime/archive/refs/tags/v${ort_version}.tar.gz" \
+  "7ef45c6a7ad085783e33d753a0b2dd65aa5e454a9191a92a6fd36353ab09f0da"
+# CMake's bundled libcurl has no TLS support in this environment, so every
+# ONNX Runtime source dependency is declared here and staged into its mirror.
+resource "ort_abseil" \
+  "https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip" \
+  "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff"
+resource "ort_re2" \
+  "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip" \
+  "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e"
+resource "ort_protobuf" \
+  "https://github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.zip" \
+  "6a31b662deaeb0ac35e6287bda2f3369b19836e6c9f8828d4da444346f420298"
+resource "ort_date" \
+  "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip" \
+  "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f"
+resource "ort_json" \
+  "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip" \
+  "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069"
+resource "ort_gsl" \
+  "https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip" \
+  "c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076"
+resource "ort_flatbuffers" \
+  "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip" \
+  "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1"
+resource "ort_onnx" \
+  "https://github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip" \
+  "8dc1181d33529a1249e031226126d0699ac9bdfc571ee530ee3a12f4656f2be3"
+resource "ort_eigen" \
+  "https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip" \
+  "6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0"
+resource "ort_safeint" \
+  "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip" \
+  "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f"
+resource "ort_mp11" \
+  "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip" \
+  "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899"
+resource "ort_cpuinfo" \
+  "https://github.com/pytorch/cpuinfo/archive/4628dc060ce4e82345dc166bbac875609db4ff69.zip" \
+  "2ed3ebc6c2656cc0aafc7af319e5cb0f97cc9b415eae180f566def84f1ca6a29"
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream"
+ort_source_dir="$build_dir/onnxruntime-${ort_version}"
+ort_build_dir="$build_dir/ort-build"
+ort_mirror_dir="$build_dir/ort-mirror"
+native_binary="decibri.openharmony-arm64.node"
+ort_library="libonnxruntime.so"
+ort_providers_library="libonnxruntime_providers_shared.so"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v patch >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v python3 >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    test -x "${ohos_cmake_bin}/cmake"
+    test -x "${ohos_cmake_bin}/ninja"
+    export PATH="${ohos_cmake_bin}:${PATH}"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+  extract_resource "onnxruntime" "$ort_source_dir"
+
+  fetch_resource "ort_abseil" \
+    "$ort_mirror_dir/github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip"
+  fetch_resource "ort_re2" \
+    "$ort_mirror_dir/github.com/google/re2/archive/refs/tags/2024-07-02.zip"
+  fetch_resource "ort_protobuf" \
+    "$ort_mirror_dir/github.com/protocolbuffers/protobuf/archive/refs/tags/v21.12.zip"
+  fetch_resource "ort_date" \
+    "$ort_mirror_dir/github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip"
+  fetch_resource "ort_json" \
+    "$ort_mirror_dir/github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip"
+  fetch_resource "ort_gsl" \
+    "$ort_mirror_dir/github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip"
+  fetch_resource "ort_flatbuffers" \
+    "$ort_mirror_dir/github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip"
+  fetch_resource "ort_onnx" \
+    "$ort_mirror_dir/github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip"
+  fetch_resource "ort_eigen" \
+    "$ort_mirror_dir/github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip"
+  fetch_resource "ort_safeint" \
+    "$ort_mirror_dir/github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip"
+  fetch_resource "ort_mp11" \
+    "$ort_mirror_dir/github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip"
+  fetch_resource "ort_cpuinfo" \
+    "$ort_mirror_dir/github.com/pytorch/cpuinfo/archive/4628dc060ce4e82345dc166bbac875609db4ff69.zip"
+}
+
+build() {
+  local jobs
+  local ort_lib
+  jobs="${CARGO_BUILD_JOBS:-2}"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native.patch"
+  grep -q 'cfg(target_env = "ohos")' crates/decibri/src/backend.rs
+  test -s crates/decibri/src/backend/ohos.rs
+  grep -q 'libohaudio.so' crates/decibri/src/backend/ohos.rs
+  grep -q "cfg(not(target_env = \"ohos\"))'.dependencies" crates/decibri/Cargo.toml
+
+  cd "$ort_source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0004-onnxruntime-ohos-affinity.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0005-onnxruntime-ohos-mlas.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0006-onnxruntime-ohos-clang15.patch"
+  grep -q 'sched_setaffinity' onnxruntime/core/platform/posix/env.cc
+  grep -q 'typedef uint16_t bfloat16_t' onnxruntime/core/mlas/lib/mlasi.h
+
+  python3 "$ort_source_dir/tools/ci_build/build.py" \
+    --update --build \
+    --compile_no_warning_as_error \
+    --build_dir "$ort_build_dir" \
+    --config Release \
+    --allow_running_as_root \
+    --skip_submodule_sync \
+    --skip_tests \
+    --skip_pip_install \
+    --cmake_generator Ninja \
+    --parallel "$jobs" \
+    --build_shared_lib \
+    --disable_ml_ops \
+    --disable_rtti \
+    --no_kleidiai \
+    --no_sve \
+    --cmake_deps_mirror_dir "$ort_mirror_dir" \
+    --cmake_extra_defines \
+      CMAKE_C_COMPILER=clang \
+      CMAKE_CXX_COMPILER=clang++ \
+      CMAKE_C_FLAGS=-Wno-error \
+      "CMAKE_CXX_FLAGS=-Wno-error -march=armv8-a+fp16" \
+      onnxruntime_BUILD_UNIT_TESTS=OFF
+
+  ort_lib="$(find "$ort_build_dir/Release" -maxdepth 2 -name 'libonnxruntime.so*' -type f | sort | head -1)"
+  test -n "$ort_lib"
+  grep -aq 'OrtGetApiBase' "$ort_lib"
+
+  cd "$source_dir"
+  cargo build --locked --release -p decibri-node --target-dir "$build_dir/target" -j "$jobs"
+  test -s "$build_dir/target/release/libdecibri_node.so"
+
+  cd "$package_dir"
+  cp "$build_dir/target/release/libdecibri_node.so" "$native_binary"
+  cp "$ort_lib" "$ort_library"
+  cp "$ort_build_dir/Release/$ort_providers_library" "$ort_providers_library"
+  cp "$source_dir/npm/platform-linux-arm64-gnu/THIRD-PARTY-NOTICES.md" .
+  chmod 0644 "$native_binary" "$ort_library" "$ort_providers_library"
+  llvm-strip --strip-all "$native_binary" "$ort_library" "$ort_providers_library"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-package.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-ort-path.patch"
+  manifest_remove_script package.json build artifacts version
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_add_files package.json "$native_binary" "$ort_library" "$ort_providers_library" 'THIRD-PARTY-NOTICES.md'
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const decibri = require('./src/decibri.js');
+assert.equal(typeof decibri.Microphone, 'function');
+assert.equal(typeof decibri.Speaker, 'function');
+assert.equal(typeof decibri.File, 'function');
+assert.equal(decibri.version().binding, version);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.os.includes('openharmony'));
+assert.equal(pkg.files.filter((entry) => entry === 'decibri.openharmony-arm64.node').length, 1);
+assert.equal(pkg.files.filter((entry) => entry === 'libonnxruntime.so').length, 1);
+assert.equal(pkg.files.filter((entry) => entry === 'libonnxruntime_providers_shared.so').length, 1);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test -s "$ort_library"
+  test -s "$ort_providers_library"
+  test -s 'THIRD-PARTY-NOTICES.md'
+  test ! -L "$native_binary"
+  test ! -L "$ort_library"
+  test ! -L "$ort_providers_library"
+  test ! -L 'THIRD-PARTY-NOTICES.md'
+
+  node --check index.js
+  node --check src/decibri.js
+  node --check src/decibri-output.js
+  node --check src/errors.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./decibri.openharmony-arm64.node')" index.js
+  grep -q "libonnxruntime.so" src/decibri.js
+
+  node - "$version" "$native_binary" "$ort_library" "$ort_providers_library" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary, ortLibrary, ortProvidersLibrary] = process.argv.slice(2);
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit`);
+  assert.equal(header[5], 1, `${file} is not little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64`);
+}
+
+assertAarch64Elf(nativeBinary);
+assertAarch64Elf(ortLibrary);
+const addon = fs.readFileSync(nativeBinary);
+assert.ok(addon.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(!addon.includes(Buffer.from('libasound.so')), 'OpenHarmony addon must not link ALSA');
+assert.ok(!addon.includes(Buffer.from('snd_pcm_open')), 'OpenHarmony addon must not reference ALSA functions');
+assert.ok(addon.includes(Buffer.from('libohaudio.so')) || addon.includes(Buffer.from('OHAudio')), 'OHAudio backend marker is missing');
+assertAarch64Elf(ortProvidersLibrary);
+const ort = fs.readFileSync(ortLibrary);
+assert.ok(ort.includes(Buffer.from('OrtGetApiBase')), 'ONNX Runtime entry point is missing');
+assert.ok(ort.includes(Buffer.from('1.28.1')), 'ONNX Runtime version marker is missing');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'src/decibri.js');
+assert.equal(pkg.types, 'src/decibri.d.ts');
+assert.ok(pkg.os.includes('openharmony'), 'main package must install on OpenHarmony');
+assert.ok(pkg.files.includes('decibri.openharmony-arm64.node'));
+assert.ok(pkg.files.includes('libonnxruntime.so'));
+assert.ok(pkg.files.includes('libonnxruntime_providers_shared.so'));
+assert.ok(pkg.files.includes('THIRD-PARTY-NOTICES.md'));
+assert.ok(pkg.files.includes('models/'));
+for (const script of ['build', 'artifacts', 'version']) {
+  assert.ok(!Object.hasOwn(pkg.scripts ?? {}, script), `script ${script} must be removed`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optional dependency ${name} drifted from ${version}`);
+}
+const indexSource = fs.readFileSync('index.js', 'utf8');
+assert.ok(indexSource.includes("process.platform === 'openharmony'"));
+assert.ok(indexSource.includes("require('./decibri.openharmony-arm64.node')"));
+const wrapperSource = fs.readFileSync('src/decibri.js', 'utf8');
+assert.ok(wrapperSource.includes("process.platform === 'openharmony'"));
+assert.ok(wrapperSource.includes('libonnxruntime.so'));
+
+const decibri = require('./src/decibri.js');
+assert.equal(typeof decibri.Microphone, 'function');
+assert.equal(typeof decibri.Speaker, 'function');
+assert.equal(typeof decibri.File, 'function');
+assert.equal(decibri.version().binding, version);
+assert.deepEqual(decibri.Microphone.devices(), decibri.inputDevices());
+assert.deepEqual(decibri.Speaker.devices(), decibri.outputDevices());
+const file = decibri.File.buffer(new Float32Array(1600), { inputRate: 16000 });
+assert.equal(typeof file.save, 'function');
+file.close();
+JS
+}

@@ -1,0 +1,14 @@
+--- a/src/decibri.js
++++ b/src/decibri.js
+@@ -61,6 +61,11 @@
+  * not be silently masked here.
+  */
+ function resolveBundledOrtPath() {
++  if (process.platform === 'openharmony' && process.arch === 'arm64') {
++    // The OpenHarmony ONNX Runtime library is bundled alongside the native
++    // addon in this package, not in a separate platform subpackage.
++    return path.join(__dirname, '..', 'libonnxruntime.so');
++  }
+   const entry = PLATFORM_DYLIB[`${process.platform}-${process.arch}`];
+   if (!entry) return undefined;
+   try {
