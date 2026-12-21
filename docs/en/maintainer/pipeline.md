@@ -85,6 +85,8 @@ Bump queries the npm registry only through `upstream`. Main ports follow their c
 
 After a bump build fails, a maintainer can add the `request-ai-bump` label to request an AI repair. The workflow accepts only same-repository, bot-authored PRs targeting main with exactly one commit changing one port, and verifies that the label actor has write permission. It removes the trigger label when starting. Check the PR Checks for status; no additional status labels are maintained.
 
+Failed new-port PRs use the same repair flow with a distinct trigger. Adding `request-ai-port-repair` to a bot-authored `automation/port-*` PR repairs the recipe without treating it as an upstream bump. The target version and single-commit rule remain enforced.
+
 AI can modify tracked source files in that port, including `test.mjs`, patches, and helper code, while preserving the target version. New source files must be explicitly written to the report directory using repository-relative paths. The host validates them before adding them to verification and treats other untracked files as build outputs. The workflow reads the latest completed failed CI and its failed job logs for platform and error context. The host independently runs `npm-ports lint`, `npm-ports package`, `npm-ports pack --no-build`, and `npm-ports test --no-build`, then applies the repair patch in a fresh clone, amends the original commit, and pushes with force-with-lease. Functional tests reuse build artifacts, so packing and testing do not compile again. AI containers receive no App or repository credentials, and an AI success claim cannot replace real verification. Failures on other desktop platforms are still validated by full CI after the push.
 
 ## 8. AI porting new packages

@@ -1,4 +1,4 @@
-name: AI bump
+name: AI repair
 
 on:
   pull_request:
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   repair:
     if: >
-      github.event.label.name == 'request-ai-bump' &&
+      (github.event.label.name == 'request-ai-bump' || github.event.label.name == 'request-ai-port-repair') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
@@ -41,7 +41,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
           permission-pull-requests: write
-      - name: Validate the automated bump PR
+      - name: Validate the automated PR
         env:
           GH_TOKEN: ${{ github.token }}
           LABEL_TOKEN: ${{ steps.label-token.outputs.token }}
