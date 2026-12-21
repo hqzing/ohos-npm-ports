@@ -1,0 +1,15 @@
+--- a/native-target.mjs
++++ b/native-target.mjs
+@@ -34,4 +34,5 @@
+       libc: "musl",
+     },
++    { id: "openharmony-arm64", triple: "aarch64-unknown-linux-ohos", os: "openharmony", cpu: "arm64" },
+     { id: "darwin-arm64", triple: "aarch64-apple-darwin", os: "darwin", cpu: "arm64" },
+     { id: "win32-x64-msvc", triple: "x86_64-pc-windows-msvc", os: "win32", cpu: "x64" },
+@@ -90,4 +91,6 @@
+   if (target.startsWith("win32-"))
+     return "Install or repair the Microsoft Visual C++ Redistributable and verify the binary architecture.";
++  if (target.startsWith("openharmony-"))
++    return "Verify that the bundled OpenHarmony native addon matches the runtime architecture.";
+   return "Check the macOS version and binary architecture, and whether quarantine or code-signing policy blocked the addon.";
+ }

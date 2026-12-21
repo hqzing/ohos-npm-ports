@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+pkgname="ferromark"
+upstream="ferromark"
+version="4.1.0"
+revision=1
+source="https://registry.npmjs.org/ferromark/-/ferromark-${version}.tgz"
+sha256="d40f1c478965b22f3f13f902eba72293933cbd83dbe0d756293cddb92a9ebb95"
+resource "upstream_source" \
+  "https://codeload.github.com/sebastian-software/ferromark/tar.gz/refs/tags/v${version}" \
+  "8dc319b9b496b0d49ba84b749b21d96b3ba2401aca14f8ec6b3dc7fc286c91dc"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="ferromark.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --profile release-node -p ferromark-node --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release-node/libferromark_node.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-target.patch"
+  cp "$target_dir/release-node/libferromark_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  node - <<'JS'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+JS
+
+  # Run the upstream Node test files that do not require unpublished workspace
+  # dev dependencies or a desktop-platform matrix against the built addon.
+  cp "$package_dir/native-target.mjs" "$source_dir/node/ferromark/native-target.mjs"
+  cp "$package_dir/$native_binary" "$source_dir/node/ferromark/$native_binary"
+  cd "$source_dir/node/ferromark"
+  node --test \
+    test/abbreviations.test.mjs \
+    test/analysis.test.mjs \
+    test/bytes.test.mjs \
+    test/code-hooks.test.mjs \
+    test/code-renderers.test.mjs \
+    test/default-renderer.test.mjs \
+    test/jsx-module.test.mjs \
+    test/jsx-title.test.mjs \
+    test/jsx.test.mjs \
+    test/markdown-projection.test.mjs \
+    test/native-plugins.test.mjs \
+    test/options.test.mjs \
+    test/preset.test.mjs \
+    test/references.test.mjs \
+    test/text.test.mjs
+  rm -f "$source_dir/node/ferromark/$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_binary"
+  test ! -L "$native_binary"
+  test "$(stat -c %a "$native_binary")" = 644
+  node --check index.mjs
+  node --check native-target.mjs
+  grep -q 'id: "openharmony-arm64"' native-target.mjs
+  grep -q 'aarch64-unknown-linux-ohos' native-target.mjs
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.mjs');
+assert.equal(pkg.types, './index.d.mts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'install'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepare'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false);
+assert.equal(pkg.publishConfig?.provenance, undefined, 'upstream provenance flag must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('ferromark-')) {
+    assert.equal(range, version, `optionalDependencies["${name}"] drifted to ${range}`);
+  }
+}
+const header = fs.readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+JS
+
+  node --input-type=module - "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { availableCodePlugins, compileJsx, prepareDocument, Renderer, toHtml, transform } from './index.mjs';
+import { nativeTarget } from './native-target.mjs';
+
+const [nativeBinary] = process.argv.slice(2);
+assert.equal(nativeTarget('openharmony', 'arm64'), 'openharmony-arm64');
+assert.equal(toHtml('# Hello'), '<h1 id="hello">Hello</h1>\n');
+assert.deepEqual(availableCodePlugins(), []);
+assert.deepEqual(
+  transform('# Alpha\n\n## Beta', { headingIds: true }).headings.map(({ id }) => id),
+  ['alpha', 'beta'],
+);
+assert.match(new Renderer({ tables: true }).toHtml('| A |\n| - |\n| 1 |\n'), /<table>/);
+assert.equal(prepareDocument('[Guide](/guide)').collectReferences()[0].destination, '/guide');
+assert.match(compileJsx('# Title').body, /h1/);
+
+const api = createRequire(import.meta.url)('./');
+assert.equal(api.toHtml('**bold**'), '<p><strong>bold</strong></p>\n');
+const loaded = (process.report?.getReport?.().sharedObjects ?? []).map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.some((file) => file.endsWith(`/${nativeBinary}`)), `the OpenHarmony binding was not loaded: ${loaded.join(', ')}`);
+JS
+}
