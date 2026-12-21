@@ -1,0 +1,14 @@
+--- a/dist/native/index.js
++++ b/dist/native/index.js
+@@ -473,6 +473,11 @@
+   } else if (process.platform === 'openharmony') {
+     if (process.arch === 'arm64') {
+       try {
++        return require('./openharmony-wasm-binding.cjs')
++      } catch (e) {
++        loadErrors.push(e)
++      }
++      try {
+         return require('./geospec-engine.openharmony-arm64.node')
+       } catch (e) {
+         loadErrors.push(e)

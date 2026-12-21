@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+pkgname="geospec-engine"
+upstream="geospec-engine"
+version="0.7.1"
+revision=1
+source="https://registry.npmjs.org/geospec-engine/-/geospec-engine-0.7.1.tgz"
+sha256="19a73b730e579fcf4066ae4068b50ce5a53eb94d784771fdc1205cabc1f4ba7a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream's root and /wasm entries already use the portable mixed-WASM
+  # engine, but /node only ships desktop N-API addons. On OpenHarmony arm64,
+  # route /node to a synchronous CommonJS adapter over the bundled WASM
+  # module; desktop platforms keep loading their upstream native packages.
+  patch -p1 <"$port_dir/patches/0001-openharmony-wasm-node.patch"
+  grep -q "require('./openharmony-wasm-binding.cjs')" dist/native/index.js
+
+  node "$port_dir/generate-sync-wasm.cjs" \
+    dist/bindings/mixed-wasm/geospec_engine_native.mjs \
+    dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  cp "$port_dir/openharmony-wasm-binding.cjs" dist/native/openharmony-wasm-binding.cjs
+
+  # The synchronous glue must not retain ESM or top-level await constructs.
+  test -s dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  ! grep -q "import.meta.url" dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  ! grep -q "await import(" dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  grep -q "module.exports=Module;" dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+
+  node --check dist/native/index.js
+  node --check dist/native/openharmony-wasm-binding.cjs
+  node --check dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'dist must remain published');
+for (const name of [
+  'geospec-engine-darwin-arm64',
+  'geospec-engine-linux-arm64-gnu',
+  'geospec-engine-linux-x64-gnu',
+]) {
+  assert.equal(pkg.optionalDependencies?.[name], version, `missing or drifted optional dependency ${name}`);
+}
+const adapter = require(path.join(root, 'dist/native/openharmony-wasm-binding.cjs'));
+assert.equal(typeof adapter.Engine, 'function');
+assert.equal(typeof adapter.canonicalize, 'function');
+const canonical = Buffer.from(adapter.canonicalize(Buffer.from('{"b":1,"a":2}'))).toString('utf8');
+assert.equal(canonical, '{"a":2,"b":1}');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s dist/native/openharmony-wasm-binding.cjs
+  test -s dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  test -s dist/bindings/mixed-wasm/geospec_engine_native.wasm
+  test ! -L dist/native/openharmony-wasm-binding.cjs
+  test ! -L dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "require('./openharmony-wasm-binding.cjs')" dist/native/index.js
+  grep -q "process.platform === 'openharmony'" dist/native/index.js
+  ! grep -q "import.meta.url" dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  ! grep -q "await import(" dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  node --check dist/native/index.js
+  node --check dist/native/openharmony-wasm-binding.cjs
+  node --check dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs
+  node --check dist/node.mjs
+  node --check dist/index.mjs
+  node --check dist/wasm.mjs
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, statSync } = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, 'geospec-engine');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.exports['./node'].node, './dist/node.mjs');
+assert.ok(pkg.files.includes('dist'), 'dist directory must remain published');
+assert.equal(Object.hasOwn(pkg.exports, './wasm-binary'), true);
+const expectedOptional = {
+  'geospec-engine-darwin-arm64': version,
+  'geospec-engine-linux-arm64-gnu': version,
+  'geospec-engine-linux-x64-gnu': version,
+};
+assert.deepEqual(pkg.optionalDependencies, expectedOptional, 'desktop optional dependencies must remain intact');
+for (const relative of [
+  'dist/native/openharmony-wasm-binding.cjs',
+  'dist/bindings/mixed-wasm/geospec_engine_native.sync.cjs',
+]) {
+  const file = path.join(root, relative);
+  const stat = statSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${relative} must be a non-empty regular file`);
+}
+const adapter = require(path.join(root, 'dist/native/openharmony-wasm-binding.cjs'));
+assert.equal(typeof adapter.Engine, 'function');
+assert.equal(typeof adapter.canonicalize, 'function');
+assert.equal(
+  Buffer.from(adapter.canonicalize(Buffer.from('{"b":1,"a":2}'))).toString('utf8'),
+  '{"a":2,"b":1}',
+);
+NODE
+}
