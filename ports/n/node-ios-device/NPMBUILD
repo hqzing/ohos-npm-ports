@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+pkgname="node-ios-device"
+upstream="node-ios-device"
+version="8.0.0"
+revision=1
+source="https://registry.npmjs.org/node-ios-device/-/node-ios-device-${version}.tgz"
+sha256="0613e6e9ac83433453f5a92f6adbc3f720206afbc8d1821b22530487aee88afe"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+backend_file="openharmony-backend.mjs"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream only builds a macOS addon against Apple's private
+  # MobileDevice.framework and CoreFoundation. OpenHarmony has no such
+  # framework, so route loading to a built-in usbmuxd protocol backend while
+  # preserving the upstream public JavaScript API.
+  patch -p1 <"$port_dir/patches/0001-openharmony-usbmuxd-backend.patch"
+  grep -Fq "process.platform===\`openharmony\`" dist/index.mjs
+  grep -Fq "../openharmony-backend.mjs" dist/index.mjs
+
+  cp "$port_dir/$backend_file" "$backend_file"
+  chmod 0644 "$backend_file"
+  test -s "$backend_file"
+  test ! -L "$backend_file"
+
+  # Drop the macOS-only native build inputs so npm never attempts a node-gyp
+  # rebuild or publishes unusable Apple sources.
+  rm -rf src scripts binding.gyp node_modules package-lock.json
+
+  manifest_set_files package.json "dist" "bin/node-ios-device" "$backend_file" "media"
+  manifest_clear_scripts package.json
+
+  node - package.json "$backend_file" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [manifestPath, backendFile, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.types, './dist/index.d.mts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['dist', 'bin/node-ios-device', backendFile, 'media']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(!pkg.files.some((entry) => entry.startsWith('src')), 'macOS sources must not be published');
+assert.ok(!pkg.files.some((entry) => entry.startsWith('scripts')), 'copy-framework script must not be published');
+assert.equal(typeof pkg.dependencies?.snooplogg, 'string', 'snooplogg runtime dependency must remain');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string', 'upstream dependency metadata must remain');
+NODE
+
+  test ! -e src
+  test ! -e scripts
+  test ! -e binding.gyp
+  grep -Fq '"gypfile": false' package.json
+  ! grep -Fq '"scripts"' package.json
+
+  node --check dist/index.mjs
+  node --check bin/node-ios-device
+  node --check "$backend_file"
+
+  node --input-type=module - "$package_dir" "$backend_file" <<'NODE'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [root, backendFile] = process.argv.slice(2);
+const { default: backend } = await import(pathToFileURL(path.join(root, backendFile)).href);
+for (const name of ['init', 'list', 'install', 'startForward', 'stopForward', 'watch', 'unwatch']) {
+  assert.equal(typeof backend[name], 'function', `missing backend export ${name}`);
+}
+NODE
+
+  USBMUXD_SOCKET_ADDRESS=/nonexistent/openharmony-usbmuxd node --input-type=module - "$package_dir" "$backend_file" <<'NODE'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [root, backendFile] = process.argv.slice(2);
+const { default: backend } = await import(pathToFileURL(path.join(root, backendFile)).href);
+backend.init(() => {});
+assert.deepEqual(backend.list(), []);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s dist/index.mjs
+  test -s dist/index.d.mts
+  test -s bin/node-ios-device
+  test -s "$backend_file"
+  test ! -L "$backend_file"
+  test ! -e src
+  test ! -e scripts
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -Fq "process.platform===\`openharmony\`" dist/index.mjs
+  grep -Fq "../openharmony-backend.mjs" dist/index.mjs
+  grep -Fq "usbmuxd" "$backend_file"
+  grep -Fq "ListDevices" "$backend_file"
+  grep -Fq "Connect" "$backend_file"
+  grep -Fq "PortNumber" "$backend_file"
+  grep -Fq "USBMUXD_SOCKET_ADDRESS" "$backend_file"
+  grep -Fq "NODE_IOS_DEVICE_USBMUXD" "$backend_file"
+  grep -Fq "ERR_IOS_DEVICE_INSTALL_UNSUPPORTED" "$backend_file"
+  node --check dist/index.mjs
+  node --check bin/node-ios-device
+  node --check "$backend_file"
+
+  node - package.json "$backend_file" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, backendFile, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.types, './dist/index.d.mts');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.license, 'Apache-2.0');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist', 'bin/node-ios-device', backendFile, 'media']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'));
+assert.ok(!pkg.files.some((entry) => entry.startsWith('src')));
+assert.ok(!pkg.files.some((entry) => entry.startsWith('scripts')));
+for (const dependency of ['node-gyp-build', 'snooplogg']) {
+  assert.equal(typeof pkg.dependencies?.[dependency], 'string', `missing runtime dependency ${dependency}`);
+}
+assert.equal(fs.existsSync('binding.gyp'), false);
+assert.equal(fs.existsSync('src'), false);
+assert.equal(fs.existsSync('scripts'), false);
+assert.equal(fs.existsSync('node_modules'), false);
+const backend = path.join(process.cwd(), backendFile);
+const stat = fs.lstatSync(backend);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'backend must be a non-empty regular file');
+for (const file of ['dist/index.mjs', 'dist/index.d.mts', 'bin/node-ios-device', backendFile, 'README.md', 'LICENSE']) {
+  assert.ok(fs.existsSync(file), `missing published file ${file}`);
+}
+NODE
+
+  node bin/node-ios-device --version | grep -Fxq "$version"
+
+  USBMUXD_SOCKET_ADDRESS=/nonexistent/openharmony-usbmuxd node --input-type=module - "$package_dir" "$backend_file" <<'NODE'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [root, backendFile] = process.argv.slice(2);
+const { default: backend } = await import(pathToFileURL(path.join(root, backendFile)).href);
+backend.init(() => {});
+assert.deepEqual(backend.list(), []);
+NODE
+}
