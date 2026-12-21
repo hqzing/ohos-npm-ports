@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+pkgname="clerk-electron-passkeys"
+upstream="@clerk/electron-passkeys"
+version="0.0.3"
+revision=1
+source="https://registry.npmjs.org/@clerk/electron-passkeys/-/electron-passkeys-${version}.tgz"
+sha256="b73086aa18e22a36aa63782d103022acf897aad6bd79d221795695624b16a88d"
+resource "upstream_source" \
+  "https://codeload.github.com/clerk/javascript/tar.gz/refs/tags/@clerk/electron-passkeys@${version}" \
+  "10855762a55af6c59baf3f7858c522e3e7164d515fdd20bbdaf6959b434991bc"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+native_binary="electron-passkeys.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Teach the upstream loader about the OpenHarmony slot package while
+  # preserving the desktop platform package selection.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "'openharmony-arm64': '${slot_package}'" index.js
+  node --check index.js
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('index.js') && pkg.files.includes('index.d.ts'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotPackage], version);
+for (const [name, range] of Object.entries(optional)) {
+  if (name.startsWith('@clerk/electron-passkeys-') && range !== version) {
+    throw new Error(`${name}@${range} must track upstream version ${version}`);
+  }
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check index.js
+  grep -q "'openharmony-arm64': '${slot_package}'" index.js
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('index.d.ts'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotPackage], version);
+for (const [name, range] of Object.entries(optional)) {
+  if (name.startsWith('@clerk/electron-passkeys-') && range !== version) {
+    throw new Error(`${name}@${range} must track upstream version ${version}`);
+  }
+}
+
+const source = fs.readFileSync('index.js', 'utf8');
+assert.ok(source.includes("'openharmony-arm64': '" + slotPackage + "'"));
+let selected;
+const module = { exports: {} };
+const native = {
+  isAvailable: () => false,
+  capabilities: () => ({ platformAuthenticator: false, securityKeys: false }),
+  createCredential: async () => '{}',
+  getCredential: async () => '{}',
+};
+vm.runInNewContext(source, {
+  __dirname: process.cwd(),
+  module,
+  exports: module.exports,
+  process: { platform: 'openharmony', arch: 'arm64' },
+  require(id) {
+    if (id === 'node:fs') return { existsSync: () => false };
+    if (id === 'node:path') return path;
+    selected = id;
+    return native;
+  },
+});
+assert.equal(selected, slotPackage);
+for (const name of ['isAvailable', 'capabilities', 'createCredential', 'getCredential']) {
+  assert.equal(typeof module.exports[name], 'function', `missing loader export ${name}`);
+}
+assert.equal(module.exports.isAvailable(), false);
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir/packages/electron-passkeys"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libelectron_passkeys.so"
+  grep -q 'not(any(target_os = "macos", target_os = "windows"))' src/lib.rs
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$build_dir/target/release/libelectron_passkeys.so" "$slot_package_dir/$native_binary"
+  llvm-strip --strip-all "$slot_package_dir/$native_binary"
+  chmod 0644 "$slot_package_dir/$native_binary"
+
+  node - "$slot_package_dir/package.json" "$version" "$native_binary" <<'NODE'
+const { writeFileSync } = require('node:fs');
+const [manifestPath, version, binary] = process.argv.slice(2);
+writeFileSync(manifestPath, `${JSON.stringify({
+  version,
+  license: 'MIT',
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  main: binary,
+  files: [binary],
+}, null, 2)}\n`);
+NODE
+
+  test -s "$slot_package_dir/$native_binary"
+  test ! -L "$slot_package_dir/$native_binary"
+  if find "$slot_package_dir" -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$slot_package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'MIT');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binaryName);
+assert.deepEqual(pkg.files, [binaryName]);
+assert.deepEqual(
+  fs.readdirSync(root).sort(),
+  ['package.json', binaryName].sort(),
+);
+
+const binary = path.join(root, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(binary);
+assert.deepEqual(
+  Reflect.ownKeys(native).filter((key) => typeof key === 'string').sort(),
+  ['capabilities', 'createCredential', 'getCredential', 'isAvailable'].sort(),
+);
+assert.equal(native.isAvailable(), false);
+assert.deepEqual(native.capabilities(), { platformAuthenticator: false, securityKeys: false });
+(async () => {
+  const creationParse = JSON.parse(await native.createCredential(Buffer.alloc(8), '{}'));
+  assert.equal(creationParse.ok, false);
+  assert.equal(creationParse.error.code, 'unknown');
+  assert.match(creationParse.error.message, /Failed to parse creation options/);
+  const requestParse = JSON.parse(await native.getCredential(Buffer.alloc(8), '{}'));
+  assert.equal(requestParse.ok, false);
+  assert.equal(requestParse.error.code, 'unknown');
+  assert.match(requestParse.error.message, /Failed to parse request options/);
+  const invalidHandle = JSON.parse(await native.createCredential(Buffer.alloc(0), '{}'));
+  assert.equal(invalidHandle.ok, false);
+  assert.equal(invalidHandle.error.code, 'unknown');
+  assert.equal(invalidHandle.error.message, 'Invalid window handle buffer');
+  const creation = JSON.parse(await native.createCredential(
+    Buffer.alloc(8),
+    JSON.stringify({ rp: { id: 'example.com' }, user: { id: 'dXNlcg' }, challenge: 'Y2hhbGxlbmdl' }),
+  ));
+  assert.equal(creation.ok, false);
+  assert.equal(creation.error.code, 'not_supported');
+  const request = JSON.parse(await native.getCredential(
+    Buffer.alloc(8),
+    JSON.stringify({ challenge: 'Y2hhbGxlbmdl', rpId: 'example.com' }),
+  ));
+  assert.equal(request.ok, false);
+  assert.equal(request.error.code, 'not_supported');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}

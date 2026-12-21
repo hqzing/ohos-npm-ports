@@ -1,0 +1,6 @@
+--- a/index.js
++++ b/index.js
+@@ -4,2 +4,3 @@
+ const PLATFORM_PACKAGES = {
++  'openharmony-arm64': '@ohos-npm-ports/clerk-electron-passkeys-openharmony-arm64',
+   'darwin-arm64': '@clerk/electron-passkeys-darwin-arm64',
