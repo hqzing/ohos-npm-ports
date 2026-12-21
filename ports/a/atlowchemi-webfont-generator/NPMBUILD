@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+pkgname="atlowchemi-webfont-generator"
+upstream="@atlowchemi/webfont-generator"
+version="0.13.0"
+revision=1
+source="https://registry.npmjs.org/@atlowchemi/webfont-generator/-/webfont-generator-0.13.0.tgz"
+sha256="6acd3130ce04b904a312145512a2280f834dbb488a8cc52d1591430358e218c9"
+resource "source_archive" \
+  "https://codeload.github.com/atlowChemi/vite-svg-2-webfont/tar.gz/refs/tags/webfont-generator-v${version}" \
+  "4b7c982201762001e9c96384e51722746db5f13ea9b7c6acc71691c06b120cce"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="webfont-generator.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  # Remove the unpublished pnpm workspace members and their local patches so the
+  # N-API adapter resolves independently inside the OpenHarmony build container.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-workspace.patch"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --release -p webfont-generator-napi -j "${CARGO_BUILD_JOBS:-2}"
+  cargo test --release -p webfont-generator-napi --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libwebfont_generator_napi.so"
+
+  cd "$package_dir"
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -q "./${native_binary}" binding.js
+  node --check index.js
+  node --check binding.js
+  node --check templates.js
+  node --check validations.js
+
+  # Upstream's napi-rs loader probes the package-local OpenHarmony binding
+  # before its optional platform packages, so bundle the source-built addon.
+  cp "$target_dir/release/libwebfont_generator_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_dependency devDependencies package.json "@atlowchemi/webfont-engine"
+  manifest_clear_scripts package.json
+  # Local registry publishing in CI cannot generate npm provenance.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+}
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_binary"
+  test ! -L "$native_binary"
+  test "$(stat -c %a "$native_binary")" = 644
+
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -q "./${native_binary}" binding.js
+  grep -q "generateWebfonts" index.js
+  node --check index.js
+  node --check binding.js
+  node --check templates.js
+  node --check validations.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary),
+  'published files must include the OpenHarmony binding');
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'install'), false);
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepare'), false);
+assert.equal(pkg.publishConfig?.provenance, undefined, 'upstream provenance flag must be removed');
+assert.equal(Object.hasOwn(pkg.devDependencies ?? {}, '@atlowchemi/webfont-engine'), false,
+  'unpublished workspace devDependency must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@atlowchemi/webfont-generator-')) {
+    assert.equal(range, version, `optionalDependencies["${name}"] drifted to ${range}`);
+  }
+}
+const header = fs.readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+JS
+
+  node --input-type=module - "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { __napiBindingTarget } from './binding.js';
+import { MissingGlyphBehavior, generateWebfonts, templates } from './index.js';
+
+const [nativeBinary] = process.argv.slice(2);
+assert.equal(__napiBindingTarget, 'native');
+assert.deepEqual(MissingGlyphBehavior, { Blank: 'blank', Error: 'error', Fallback: 'fallback' });
+assert.match(templates.css, /css\.hbs$/);
+const fixture = mkdtempSync(join(tmpdir(), 'webfont-build-'));
+try {
+  const icon = join(fixture, 'plus.svg');
+  writeFileSync(icon, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11h16v2H4z"/></svg>');
+  const result = await generateWebfonts({
+    files: [icon],
+    dest: join(fixture, 'out'),
+    fontName: 'build-check',
+    types: ['woff2'],
+    css: false,
+    writeFiles: false,
+  });
+  assert.ok(result.woff2 instanceof Uint8Array && result.woff2.length > 0);
+  assert.equal(Buffer.from(result.woff2.subarray(0, 4)).toString('latin1'), 'wOF2');
+  assert.match(result.generateCss(), /@font-face/);
+} finally {
+  rmSync(fixture, { recursive: true, force: true });
+}
+const loaded = (process.report?.getReport?.().sharedObjects ?? []).map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith(`/${nativeBinary}`)),
+  `the OpenHarmony binding was not loaded: ${loaded.join(', ')}`,
+);
+JS
+}
