@@ -1,0 +1,23 @@
+--- a/package.json
++++ b/package.json
+@@ -31,8 +31,7 @@
+     "build:ts": "tsc",
+     "build:all": "pnpm run build && pnpm run build:ts",
+     "lint": "eslint --fix '*/**/*.{js,ts}'",
+-    "install": "node-gyp rebuild",
+-    "prepare": "pnpm run build:ts",
++    "install": "node install.js",
+     "test": "mocha",
+     "coverage": "nyc pnpm test"
+   },
+@@ -69,8 +68,8 @@
+   "engines": {
+     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+   },
+-  "packageManager": "pnpm@11.21.0",
+   "os": [
+-    "linux"
++    "linux",
++    "openharmony"
+   ]
+ }

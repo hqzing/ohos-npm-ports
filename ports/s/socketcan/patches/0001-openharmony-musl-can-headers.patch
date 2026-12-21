@@ -1,0 +1,15 @@
+--- a/native/can.cc
++++ b/native/can.cc
+@@ -23,4 +23,12 @@
+  */
+
++// OpenHarmony uses musl, but its clang toolchain does not predefine __MUSL__.
++// sys/socket.h then defines sockaddr_storage itself while linux/socket.h
++// (pulled in by the CAN headers below) defines it again. Select the musl
++// header path explicitly when targeting OpenHarmony.
++#if defined(__OHOS__) && !defined(__MUSL__)
++#define __MUSL__ 1
++#endif
++
+ #include <napi.h>
+ #include <uv.h>

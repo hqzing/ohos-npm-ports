@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+pkgname="socketcan"
+upstream="socketcan"
+version="4.3.3"
+revision=1
+source="https://registry.npmjs.org/socketcan/-/socketcan-${version}.tgz"
+sha256="f11a60b0633110c6d8c289cd24f4303b64beddde2251eef808d99f02df94eaa0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_dir="prebuilds/openharmony-arm64"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+  node_prefix="$(brew --prefix)"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-musl-can-headers.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-prebuild-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-package-manifest.patch"
+  grep -Fq '__OHOS__' native/can.cc
+  grep -Fq 'process.platform === "openharmony"' dist/socketcan.js
+  grep -Fq 'prebuilds/openharmony-arm64/can.node' dist/socketcan.js
+  grep -Fq 'prebuilds/openharmony-arm64/can_signals.node' dist/socketcan.js
+  grep -Fq 'process.platform' src/socketcan.ts
+  grep -Fq '"install": "node install.js"' package.json
+  grep -Fq '"openharmony"' package.json
+
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+  node --check dist/socketcan.js
+  node --check install.js
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  test -f node_modules/node-gyp/bin/node-gyp.js
+  node node_modules/node-gyp/bin/node-gyp.js rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/can.node
+  test -s build/Release/can_signals.node
+
+  mkdir -p "$prebuild_dir"
+  cp build/Release/can.node "$prebuild_dir/can.node"
+  cp build/Release/can_signals.node "$prebuild_dir/can_signals.node"
+  llvm-strip --strip-all "$prebuild_dir/can.node" "$prebuild_dir/can_signals.node"
+  chmod 0644 "$prebuild_dir/can.node" "$prebuild_dir/can_signals.node"
+
+  # Remove local build outputs so loader assertions exercise the packaged prebuild.
+  rm -rf build
+  manifest_add_files package.json install.js prebuilds
+
+  node - "$prebuild_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const prebuildRel = process.argv[2];
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+  assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+  assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+}
+
+const addons = ['can.node', 'can_signals.node'].map((name) => path.join(prebuildRel, name));
+for (const addon of addons) assertAarch64Elf(addon);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/socketcan.js');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('linux'));
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.equal(pkg.packageManager, undefined);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('install.js'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'));
+assert.ok(!pkg.files.includes('build'));
+
+const socketcan = require('./');
+assert.equal(typeof socketcan.createRawChannel, 'function');
+assert.equal(typeof socketcan.createRawChannelWithOptions, 'function');
+assert.equal(typeof socketcan.DatabaseService, 'function');
+assert.equal(typeof socketcan.parseNetworkDescription, 'function');
+assert.deepEqual(socketcan.SignalType, { UNSIGNED: 0, SIGNED: 1, FLOAT32: 2, FLOAT64: 3 });
+
+const loaded = Object.keys(require.cache).map((file) => path.resolve(file));
+for (const addon of addons) {
+  assert.ok(loaded.includes(path.resolve(addon)), `loader did not load ${addon}`);
+}
+
+const signalsAddon = require(path.resolve(prebuildRel, 'can_signals.node'));
+const data = Buffer.alloc(8);
+signalsAddon.encodeSignal(data, 0, 16, true, false, 0x1234);
+assert.deepEqual(signalsAddon.decodeSignal(data, 0, 16, true, false), [0x1234, 0]);
+
+const install = spawnSync(process.execPath, ['install.js'], { cwd: process.cwd(), encoding: 'utf8' });
+assert.equal(install.status, 0, install.stderr || install.stdout);
+assert.equal(fs.existsSync('build'), false, 'OpenHarmony install must not compile locally');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_dir/can.node"
+  test -s "$prebuild_dir/can_signals.node"
+  test ! -L "$prebuild_dir/can.node"
+  test ! -L "$prebuild_dir/can_signals.node"
+  test ! -e build
+  test -f install.js
+  test -f binding.gyp
+  test -f dist/socketcan.js
+  test -f native/can.cc
+  test -f native/signals.cc
+  test -f samples/can_definition_sample.kcd
+
+  grep -Fq '__OHOS__' native/can.cc
+  grep -Fq 'process.platform === "openharmony"' dist/socketcan.js
+  grep -Fq 'prebuilds/openharmony-arm64/can.node' dist/socketcan.js
+  grep -Fq 'prebuilds/openharmony-arm64/can_signals.node' dist/socketcan.js
+  grep -Fq '"install": "node install.js"' package.json
+  grep -Fq '"openharmony"' package.json
+  node --check dist/socketcan.js
+  node --check install.js
+
+  node - "$prebuild_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuildRel = process.argv[2];
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2);
+  assert.equal(header[5], 1);
+  assert.equal(header.readUInt16LE(18), 183);
+}
+
+const addons = ['can.node', 'can_signals.node'].map((name) => path.join(prebuildRel, name));
+for (const addon of addons) assertAarch64Elf(addon);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/socketcan.js');
+assert.equal(pkg.types, 'dist/socketcan.d.ts');
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('openharmony'));
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes('linux'));
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.equal(pkg.packageManager, undefined);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('install.js'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'));
+assert.ok(!pkg.files.includes('build'));
+assert.ok(!pkg.files.includes('node_modules'));
+assert.equal(typeof pkg.dependencies?.['node-gyp'], 'string');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+assert.equal(typeof pkg.dependencies?.xml2js, 'string');
+
+const socketcan = require('./');
+assert.equal(typeof socketcan.createRawChannel, 'function');
+assert.equal(typeof socketcan.createRawChannelWithOptions, 'function');
+assert.equal(typeof socketcan.DatabaseService, 'function');
+assert.equal(typeof socketcan.Signal, 'function');
+assert.equal(typeof socketcan.Message, 'function');
+assert.equal(typeof socketcan.parseNetworkDescription, 'function');
+assert.equal(typeof socketcan.kcd.parseKcdFile, 'function');
+assert.equal(typeof socketcan.SignalType.UNSIGNED, 'number');
+
+const loaded = Object.keys(require.cache).map((file) => path.resolve(file));
+for (const addon of addons) {
+  assert.ok(loaded.includes(path.resolve(addon)), `loader did not load ${addon}`);
+}
+
+const signalsAddon = require(path.resolve(prebuildRel, 'can_signals.node'));
+const data = Buffer.alloc(8);
+signalsAddon.encodeSignal(data, 0, 16, true, false, 0x1234);
+assert.deepEqual(signalsAddon.decodeSignal(data, 0, 16, true, false), [0x1234, 0]);
+
+const network = socketcan.parseNetworkDescription(path.join('samples', 'can_definition_sample.kcd'));
+assert.deepEqual(Object.keys(network.buses).sort(), ['Comfort', 'Instrumentation', 'Motor']);
+assert.equal(network.buses.Motor.messages.length, 7);
+
+assert.throws(
+  () => socketcan.createRawChannel('missing-can-interface-for-port-check'),
+  /Error while creating channel/,
+);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    return 1
+  fi
+}

@@ -1,0 +1,48 @@
+--- a/dist/socketcan.js
++++ b/dist/socketcan.js
+@@ -60,7 +60,9 @@
+ // CAN-Object
+ // eslint-disable-next-line @typescript-eslint/triple-slash-reference
+ /// <reference path="./can.d.ts" />
+-const can = __importStar(require("../build/Release/can.node"));
++const can = __importStar(require(process.platform === "openharmony"
++    ? "../prebuilds/openharmony-arm64/can.node"
++    : "../build/Release/can.node"));
+ // -----------------------------------------------------------------------------
+ /**
+  * The Signals modules provides an interface to access the values/signals
+@@ -68,7 +70,9 @@
+  * @module Signals
+  */
+ /// <reference path="./can_signals.d.ts" />
+-const _signals = __importStar(require("../build/Release/can_signals.node"));
++const _signals = __importStar(require(process.platform === "openharmony"
++    ? "../prebuilds/openharmony-arm64/can_signals.node"
++    : "../build/Release/can_signals.node"));
+ // import * as _signals from "can_signals";
+ const kcd = __importStar(require("./parse_kcd"));
+ exports.kcd = kcd;
+--- a/src/socketcan.ts
++++ b/src/socketcan.ts
+@@ -25,5 +25,9 @@
+ // eslint-disable-next-line @typescript-eslint/triple-slash-reference
+ /// <reference path="./can.d.ts" />
+-import * as can from "../build/Release/can.node";
++const can: typeof import("../build/Release/can.node") = require(
++	(process.platform as string) === "openharmony"
++		? "../prebuilds/openharmony-arm64/can.node"
++		: "../build/Release/can.node",
++);
+
+ // -----------------------------------------------------------------------------
+@@ -35,5 +39,9 @@
+
+ /// <reference path="./can_signals.d.ts" />
+-import * as _signals from "../build/Release/can_signals.node";
++const _signals: typeof import("../build/Release/can_signals.node") = require(
++	(process.platform as string) === "openharmony"
++		? "../prebuilds/openharmony-arm64/can_signals.node"
++		: "../build/Release/can_signals.node",
++);
+
+ // import * as _signals from "can_signals";
