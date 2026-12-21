@@ -1,0 +1,151 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -6,7 +6,8 @@
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.getAllProcesses = exports.getProcessTree = exports.getProcessCpuUsage = exports.getProcessList = exports.filterProcessList = exports.buildProcessTree = exports.ProcessDataFlag = void 0;
+ const util_1 = require("util");
+-const native = process.platform === 'win32' ? require('../build/Release/windows_process_tree.node') : undefined;
++const supportedPlatform = process.platform === 'win32' || process.platform === 'openharmony';
++const native = supportedPlatform ? require('../build/Release/windows_process_tree.node') : undefined;
+ var ProcessDataFlag;
+ (function (ProcessDataFlag) {
+     ProcessDataFlag[ProcessDataFlag["None"] = 0] = "None";
+@@ -55,8 +56,8 @@
+  * @param maxDepth The maximum depth to search
+  */
+ function buildProcessTree(rootPid, processList, maxDepth = MAX_FILTER_DEPTH) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('buildProcessTree is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('buildProcessTree is only implemented on Windows and OpenHarmony');
+     }
+     const root = buildRawTree(rootPid, processList);
+     if (root === undefined) {
+@@ -83,8 +84,8 @@
+  * @param maxDepth The maximum depth to search
+  */
+ function filterProcessList(rootPid, processList, maxDepth = MAX_FILTER_DEPTH) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('filterProcessList is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('filterProcessList is only implemented on Windows and OpenHarmony');
+     }
+     const root = buildRawTree(rootPid, processList);
+     if (root === undefined) {
+@@ -135,8 +136,8 @@
+  * @param flags The flags for what process data should be included
+  */
+ function getProcessList(rootPid, callback, flags) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('getProcessList is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('getProcessList is only implemented on Windows and OpenHarmony');
+     }
+     getRawProcessList(procs => callback(filterProcessList(rootPid, procs)), flags);
+ }
+@@ -156,8 +157,8 @@
+  * @param callback The callback to use with the returned list of processes
+  */
+ function getProcessCpuUsage(processList, callback) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('getProcessCpuUsage is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('getProcessCpuUsage is only implemented on Windows and OpenHarmony');
+     }
+     native.getProcessCpuUsage(processList, callback);
+ }
+@@ -180,8 +181,8 @@
+  * @param flags Flags indicating what process data should be written on each node
+  */
+ function getProcessTree(rootPid, callback, flags) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('getProcessTree is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('getProcessTree is only implemented on Windows and OpenHarmony');
+     }
+     getRawProcessList(procs => callback(buildProcessTree(rootPid, procs)), flags);
+ }
+@@ -201,8 +202,8 @@
+  * @param flags The flags for what process data should be included
+  */
+ function getAllProcesses(callback, flags) {
+-    if (process.platform !== 'win32') {
+-        throw new Error('getAllProcesses is only implemented on Windows');
++    if (!supportedPlatform) {
++        throw new Error('getAllProcesses is only implemented on Windows and OpenHarmony');
+     }
+     getRawProcessList(callback, flags);
+ }
+--- a/lib/index.ts
++++ b/lib/index.ts
+@@ -8,2 +8,3 @@
+-const native = process.platform === 'win32' ? require('../build/Release/windows_process_tree.node') : undefined;
++const supportedPlatform = process.platform === 'win32' || process.platform === 'openharmony';
++const native = supportedPlatform ? require('../build/Release/windows_process_tree.node') : undefined;
+ import { IProcessInfo, IProcessTreeNode, IProcessCpuInfo } from '@vscode/windows-process-tree';
+@@ -69,8 +70,8 @@
+  * @param maxDepth The maximum depth to search
+  */
+ export function buildProcessTree(rootPid: number, processList: Iterable<IProcessInfo>, maxDepth: number = MAX_FILTER_DEPTH): IProcessTreeNode | undefined {
+-  if (process.platform !== 'win32') {
+-    throw new Error('buildProcessTree is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('buildProcessTree is only implemented on Windows and OpenHarmony');
+   }
+   const root = buildRawTree(rootPid, processList);
+   if (root === undefined) {
+@@ -99,8 +100,8 @@
+  * @param maxDepth The maximum depth to search
+  */
+ export function filterProcessList(rootPid: number, processList: Iterable<IProcessInfo>, maxDepth: number = MAX_FILTER_DEPTH): IProcessInfo[] | undefined {
+-  if (process.platform !== 'win32') {
+-    throw new Error('filterProcessList is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('filterProcessList is only implemented on Windows and OpenHarmony');
+   }
+   const root = buildRawTree(rootPid, processList);
+   if (root === undefined) {
+@@ -160,8 +161,8 @@
+  * @param flags The flags for what process data should be included
+  */
+ export function getProcessList(rootPid: number, callback: (processList: IProcessInfo[] | undefined) => void, flags?: ProcessDataFlag): void {
+-  if (process.platform !== 'win32') {
+-    throw new Error('getProcessList is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('getProcessList is only implemented on Windows and OpenHarmony');
+   }
+   getRawProcessList(procs => callback(filterProcessList(rootPid, procs)), flags);
+ }
+@@ -182,8 +183,8 @@
+  * @param callback The callback to use with the returned list of processes
+  */
+ export function getProcessCpuUsage(processList: IProcessInfo[], callback: (tree: IProcessCpuInfo[]) => void): void {
+-  if (process.platform !== 'win32') {
+-    throw new Error('getProcessCpuUsage is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('getProcessCpuUsage is only implemented on Windows and OpenHarmony');
+   }
+   native.getProcessCpuUsage(processList, callback);
+ }
+@@ -207,8 +208,8 @@
+  * @param flags Flags indicating what process data should be written on each node
+  */
+ export function getProcessTree(rootPid: number, callback: (tree: IProcessTreeNode | undefined) => void, flags?: ProcessDataFlag): void {
+-  if (process.platform !== 'win32') {
+-    throw new Error('getProcessTree is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('getProcessTree is only implemented on Windows and OpenHarmony');
+   }
+   getRawProcessList(procs => callback(buildProcessTree(rootPid, procs)), flags);
+ }
+@@ -229,8 +230,8 @@
+  * @param flags The flags for what process data should be included
+  */
+ export function getAllProcesses(callback: (processList: IProcessInfo[]) => void, flags?: ProcessDataFlag): void {
+-  if (process.platform !== 'win32') {
+-    throw new Error('getAllProcesses is only implemented on Windows');
++  if (!supportedPlatform) {
++    throw new Error('getAllProcesses is only implemented on Windows and OpenHarmony');
+   }
+   getRawProcessList(callback, flags);
+ }
