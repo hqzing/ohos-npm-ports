@@ -1,0 +1,26 @@
+--- a/lib/edge.js
++++ b/lib/edge.js
+@@ -8,3 +8,3 @@
+     // check if we are running in Electron or in Node.js
+-    if (!process.versions.electron) {
++    if (!process.versions.electron && process.platform !== 'openharmony') {
+         throw new Error('electron-edge-js only supports running in Electron for running in Node.js use to edge-js module.');
+@@ -42,3 +42,12 @@
+ }
+-
++else if (process.platform === 'openharmony') {
++    checkElectron();
++    edgeNative = path.resolve(__dirname, './native/' + process.platform + '/' + process.arch + '/' + process.versions.node.split(".")[0] + '/edge_coreclr.node');
++    if (!fs.existsSync(edgeNative)) {
++        edgeNative = builtEdge;
++        if (!fs.existsSync(edgeNative)) {
++            throw new Error(`Failed to build electron-edge-js for ` + process.platform + '-' + process.arch + ' v' + process.versions.node);
++        }
++    }
++}
+ else {
+@@ -61,3 +71,3 @@
+ process.env.EDGE_NATIVE = edgeNative;
+-if (process.versions['electron'] || process.versions['atom-shell'] || process.env.ELECTRON_RUN_AS_NODE) {
++if (process.versions['electron'] || process.versions['atom-shell'] || process.env.ELECTRON_RUN_AS_NODE || process.platform === 'openharmony') {
+     edge = require(edgeNative);

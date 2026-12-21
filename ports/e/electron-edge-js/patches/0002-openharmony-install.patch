@@ -1,0 +1,9 @@
+--- a/tools/install.js
++++ b/tools/install.js
+@@ -80,3 +80,5 @@
+ }
+-
++else if (process.platform === 'openharmony') {
++	console.log('electron-edge-js: using the bundled OpenHarmony native addon.');
++}
+ else {
