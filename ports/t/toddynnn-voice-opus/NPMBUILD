@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+pkgname="toddynnn-voice-opus"
+upstream="@toddynnn/voice-opus"
+version="2.0.3"
+revision=1
+source="https://registry.npmjs.org/@toddynnn/voice-opus/-/voice-opus-2.0.3.tgz"
+sha256="2ed48e634aba12c1cca50d2ac8f26281736eadde1a3913f6eb5b70abe701338d"
+# Upstream publishes no Git tags; pin the source commit that produced 2.0.3.
+upstream_commit="31b016ea27cbd43fcd7a4aa65874553e48ecfec0"
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/ToddyTheNoobDud/toddynnn-voice/tar.gz/${upstream_commit}" \
+  "755be28b3a6bbf61ab7ad4950e8be2d0eff97afd9986037dd3e9833ac80245e3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+rust_target="aarch64-unknown-linux-ohos"
+native_binary="toddy-voice.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "$rust_target"
+
+  if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; then
+    local ohos_sdk
+    ohos_sdk="$(brew --prefix ohos-sdk-native 2>/dev/null || true)"
+    test -x "$ohos_sdk/build-tools/cmake/bin/cmake"
+    test -x "$ohos_sdk/build-tools/cmake/bin/ninja"
+    export PATH="$ohos_sdk/build-tools/cmake/bin:$PATH"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local opus_override
+
+  # The npm tarball contains only the generated loader and declarations. Build
+  # the napi-rs addon from the pinned source commit with the container's
+  # aarch64-unknown-linux-ohos Rust and C toolchains.
+  cd "$source_dir"
+
+  # Apply the upstream CELT vectorization patch to a local copy of opusic-sys
+  # through a Cargo path override without modifying the registry cache.
+  opus_override="$(node - "$source_dir" "$build_dir" <<'NODE'
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, workDir] = process.argv.slice(2);
+const expectedVersion = '0.7.7';
+const patchText = fs.readFileSync(path.join(root, 'patches/celt-counts.patch'), 'utf8').replaceAll('\r\n', '\n');
+const id = createHash('sha256').update(patchText).digest('hex').slice(0, 12);
+const destination = path.join(workDir, `opusic-sys-${expectedVersion}-${id}`);
+const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version=1'], {
+  cwd: root,
+  maxBuffer: 8 * 1024 * 1024,
+}));
+const opus = metadata.packages.find((pkg) => pkg.name === 'opusic-sys');
+if (opus?.version !== expectedVersion) {
+  throw new Error(`Review the CELT patch before building with opusic-sys ${opus?.version}`);
+}
+let ready = false;
+if (fs.existsSync(destination)) {
+  try {
+    execFileSync('git', ['apply', '--no-index', '--directory=opus', '--reverse', '--check', '-'], {
+      cwd: destination,
+      input: patchText,
+    });
+    ready = true;
+  } catch {
+    fs.rmSync(destination, { recursive: true, force: true });
+  }
+}
+if (!ready) {
+  const temporary = `${destination}.tmp`;
+  fs.rmSync(temporary, { recursive: true, force: true });
+  fs.cpSync(path.dirname(opus.manifest_path), temporary, { recursive: true });
+  try {
+    execFileSync('git', ['apply', '--no-index', '--directory=opus', '-'], {
+      cwd: temporary,
+      input: patchText,
+    });
+    fs.renameSync(temporary, destination);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
+process.stdout.write(destination);
+NODE
+)"
+  test -d "$opus_override"
+
+  CARGO_TARGET_DIR="$cargo_target_dir" \
+    cargo build --locked --release --config "paths=[\"${opus_override}\"]" \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libtoddynnn_voice.so"
+
+  cd "$package_dir"
+  install -m 0644 "$cargo_target_dir/release/libtoddynnn_voice.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # The generated loader already probes ./toddy-voice.openharmony-arm64.node
+  # first on OpenHarmony, so bundle the addon in the main package.
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  grep -qF "\"${native_binary}\"" package.json
+  node --check index.js
+
+  # Run the complete upstream suite against the freshly built addon.
+  CODEC_PATH="$package_dir/$native_binary" node --test "$source_dir/__test__/codec.test.cjs"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -x "$native_binary"
+  for required in package.json index.js index.d.ts LICENSE THIRD_PARTY_NOTICES.md "$native_binary"; do
+    test -s "$required"
+  done
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+  if find . -name node_modules -o -name build | grep -q .; then
+    echo 'package must not contain local build outputs' >&2
+    return 1
+  fi
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./${native_binary}')" index.js
+  node --check index.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', binaryName]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length >= 14, 'upstream desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@toddynnn/voice-opus-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const binaryPath = path.resolve(binaryName);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const bytes = fs.readFileSync(binaryPath);
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(bytes.includes(Buffer.from('libopus 1.6.1')), 'bundled libopus version marker is missing');
+const binding = require('.');
+assert.equal(binding.__napiBindingTarget, 'native');
+assert.equal(binding.getOpusVersion(), 'libopus 1.6.1');
+const encoder = new binding.OpusEncoder(48000, 2, 'audio');
+const pcm = Buffer.alloc(3840);
+for (let index = 0; index < 960; index += 1) {
+  const sample = Math.round(Math.sin((2 * Math.PI * 440 * index) / 48000) * 12000);
+  pcm.writeInt16LE(sample, index * 4);
+  pcm.writeInt16LE(sample, index * 4 + 2);
+}
+const packet = encoder.encode(pcm);
+assert.ok(packet.length > 0);
+const decoded = encoder.decode(packet);
+assert.equal(decoded.length, pcm.length);
+const loaded = Object.keys(require.cache).filter((entry) => entry.endsWith('.node'));
+assert.ok(loaded.some((entry) => path.basename(entry) === binaryName), `loader did not select ${binaryName}: ${loaded.join(', ')}`);
+NODE
+}
