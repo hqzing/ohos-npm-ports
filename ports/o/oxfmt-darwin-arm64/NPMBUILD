@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+pkgname="oxfmt-darwin-arm64"
+upstream="@oxfmt/darwin-arm64"
+version="0.28.0"
+revision=1
+source="https://registry.npmjs.org/@oxfmt/darwin-arm64/-/darwin-arm64-${version}.tgz"
+sha256="03885ba41f0b1c0eedeb7205ae3cc4b9f28766f7224a84c2aa290e920efdfb4b"
+resource "source_archive" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxfmt_v${version}" \
+  "d516d3a8ae10cce86345a23001bafbaaad7945f64ebad7b542e3b95bbdadc881"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="oxfmt.openharmony-arm64.node"
+legacy_binary="oxfmt.darwin-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+
+  grep -q '^name = "oxfmt"$' apps/oxfmt/Cargo.toml
+  grep -q "^version = \"${version}\"$" apps/oxfmt/Cargo.toml
+  # The upstream 0.28.0 napi-rs loader already looks for this OpenHarmony arm64
+  # file name, so package the source-built cdylib under the same name.
+  grep -Fq 'oxfmt.openharmony-arm64.node' apps/oxfmt/src-js/bindings.js
+
+  # Upstream publishes only a macOS arm64 Mach-O N-API prebuild. Build the
+  # matching tagged oxc napi-rs crate with the OpenHarmony Rust host and package
+  # the resulting AArch64 ELF cdylib for OpenHarmony arm64.
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p oxfmt --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/liboxfmt.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/liboxfmt.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  manifest_set_files package.json "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = binary;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  test ! -e "$legacy_binary"
+  grep -q '"main": "oxfmt.openharmony-arm64.node"' package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF '"oxfmt.openharmony-arm64.node"' package.json
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve(binary));
+assert.equal(typeof addon.format, 'function');
+assert.equal(typeof addon.runCli, 'function');
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f LICENSE
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.license, 'MIT');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!pkg.files.includes('oxfmt.darwin-arm64.node'), 'macOS Mach-O binary must not be published');
+assert.equal(fs.existsSync('oxfmt.darwin-arm64.node'), false, 'macOS Mach-O binary must not be packaged');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve('.'));
+assert.equal(typeof addon.format, 'function');
+assert.equal(typeof addon.runCli, 'function');
+assert.equal(addon.Severity.Error, 'Error');
+JS
+}
