@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+pkgname="xingwangzhe-satteri-mermaid"
+upstream="@xingwangzhe/satteri-mermaid"
+version="0.8.5"
+revision=1
+source="https://registry.npmjs.org/@xingwangzhe/satteri-mermaid/-/satteri-mermaid-${version}.tgz"
+sha256="5ca6f4885ff42bd4dab63180de3bf2972d995863724695be3c3ebbe6f465e8de"
+satteri_version="0.10.5"
+resource "upstream_source" \
+  "https://codeload.github.com/xingwangzhe/satteri-mermaid/tar.gz/refs/tags/v${version}" \
+  "ca4ddaee4281c94db448c2bbd67b8a2964652a6ec40da2565b2ce07867701686"
+resource "satteri_wasi" \
+  "https://registry.npmjs.org/@bruits/satteri-wasm32-wasi/-/satteri-wasm32-wasi-${satteri_version}.tgz" \
+  "ce912c73a05576c670209eaf050c921b4a37e7963b9ece47f3e1ae8078499f09"
+resource "satteri_package" \
+  "https://registry.npmjs.org/satteri/-/satteri-${satteri_version}.tgz" \
+  "aaf1038f2952e7755edf32419a70b44d011c6c274ffd05d1b69ca4af9a907613"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+satteri_alias="@bruits/satteri-openharmony-arm64"
+satteri_slot_name="${pkgname}-satteri-openharmony-arm64"
+satteri_slot_package="@ohos-npm-ports/${satteri_slot_name}"
+native_binary="mermaid-rs.openharmony-arm64.node"
+port_dir="$NPMBUILD_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/source"
+target_dir="$main_build_dir/target"
+built_binary="$main_build_dir/${native_binary}"
+satteri_wasi_dir="$main_build_dir/satteri-wasi"
+satteri_package_dir="$main_build_dir/satteri-package"
+slot_output_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+satteri_output_dir="$NPMBUILD_WORK_DIR/${satteri_slot_name}-${version}"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "${satteri_slot_package}:slots/satteri-openharmony-arm64/build/${satteri_slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "satteri_wasi" "$satteri_wasi_dir"
+  extract_resource "satteri_package" "$satteri_package_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Upstream publishes prebuilt desktop bindings only. Compile the matching
+  # N-API cdylib from the tagged source workspace for OpenHarmony arm64.
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p mermaid-rs -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libmermaid_rs.so"
+
+  install -m 0644 "$target_dir/release/libmermaid_rs.so" "$built_binary"
+  llvm-strip --strip-all "$built_binary"
+  chmod 0644 "$built_binary"
+  test -s "$built_binary"
+  test ! -L "$built_binary"
+
+  # Verify the OpenHarmony binding registers and renders before packaging.
+  node - "$built_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const binary = process.argv[2];
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'native binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'native binding must not be executable');
+const bytes = fs.readFileSync(binary);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'native binding must be ELF');
+assert.equal(header[4], 2, 'native binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'native binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'native binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const binding = require(binary);
+assert.equal(typeof binding.render, 'function');
+assert.equal(typeof binding.supportedDiagrams, 'function');
+const diagrams = binding.supportedDiagrams();
+assert.ok(diagrams.includes('flowchart'));
+assert.ok(diagrams.includes('xychart'));
+const svg = binding.render('flowchart TD\n A[Start] --> B[OpenHarmony]', { diagramId: 'build-smoke' });
+assert.match(svg, /^<svg\b/);
+assert.ok(svg.includes('OpenHarmony'));
+NODE
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q '"openharmony-arm64"' dist/index.js
+  grep -qF "$slot_package" dist/index.js
+  grep -qF "$native_binary" dist/index.js
+  grep -q '"linux-arm64"' dist/index.js
+  node --check dist/index.js
+}
+
+package() {
+  cd "$package_dir"
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle a native binding; it belongs to the OpenHarmony slot package' >&2
+    exit 1
+  fi
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  manifest_set_dependency optionalDependencies package.json "$satteri_alias" "npm:${satteri_slot_package}@${version}"
+  manifest_clear_scripts package.json
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.publishConfig;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  grep -qF "\"${slot_package}\": \"${version}\"" package.json
+  grep -qF "\"${satteri_alias}\": \"npm:${satteri_slot_package}@${version}\"" package.json
+  grep -q '"openharmony-arm64"' dist/index.js
+  grep -qF "$slot_package" dist/index.js
+  grep -qF "$native_binary" dist/index.js
+  node --check dist/index.js
+
+  node - "$version" "$slot_package" "$native_binary" "$satteri_alias" "$satteri_slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage, binary, satteriAlias, satteriSlotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.types, './dist/index.d.ts');
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'dist must remain published');
+assert.ok(!pkg.files.includes(binary), 'main package files must not include the native binding');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.publishConfig, undefined, 'publishConfig must not point at the central registry');
+assert.equal(pkg.peerDependencies.satteri, '>=0.10.5 <0.11.0');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+assert.equal(pkg.optionalDependencies[satteriAlias], `npm:${satteriSlotPackage}@${version}`);
+for (const name of [
+  '@xingwangzhe/satteri-mermaid-darwin-arm64',
+  '@xingwangzhe/satteri-mermaid-linux-arm64-gnu',
+  '@xingwangzhe/satteri-mermaid-linux-x64-gnu',
+  '@xingwangzhe/satteri-mermaid-win32-x64-msvc',
+]) {
+  assert.equal(pkg.optionalDependencies[name], version, `missing or drifted optional dependency ${name}`);
+}
+const loader = fs.readFileSync('dist/index.js', 'utf8');
+assert.ok(loader.includes('"openharmony-arm64"'));
+assert.ok(loader.includes(`"${slotPackage}"`));
+assert.ok(loader.includes(`"${binary}"`));
+assert.ok(loader.includes('"linux-arm64"'));
+assert.equal(fs.existsSync(binary), false, 'the main package must not bundle the native binding');
+NODE
+}
+
+slot_satteri_openharmony_arm64_build() {
+  test -s "$satteri_wasi_dir/satteri_napi.wasi.cjs"
+  test -s "$satteri_wasi_dir/satteri_napi.wasm32-wasi.wasm"
+  test -s "$satteri_wasi_dir/wasi-worker.mjs"
+  test -s "$satteri_wasi_dir/README.md"
+  test -s "$satteri_package_dir/LICENSE"
+
+  rm -rf "$satteri_output_dir"
+  mkdir -p "$satteri_output_dir"
+  install -m 0644 "$satteri_wasi_dir/satteri_napi.wasi.cjs" "$satteri_output_dir/satteri_napi.wasi.cjs"
+  install -m 0644 "$satteri_wasi_dir/satteri_napi.wasm32-wasi.wasm" "$satteri_output_dir/satteri_napi.wasm32-wasi.wasm"
+  install -m 0644 "$satteri_wasi_dir/wasi-worker.mjs" "$satteri_output_dir/wasi-worker.mjs"
+  install -m 0644 "$satteri_wasi_dir/README.md" "$satteri_output_dir/README.md"
+  install -m 0644 "$satteri_package_dir/LICENSE" "$satteri_output_dir/LICENSE"
+  cat >"$satteri_output_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "satteri_napi.wasi.cjs",
+  "files": [
+    "satteri_napi.wasi.cjs",
+    "satteri_napi.wasm32-wasi.wasm",
+    "wasi-worker.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "dependencies": {
+    "@emnapi/core": "1.11.1",
+    "@emnapi/runtime": "1.11.1",
+    "@napi-rs/wasm-runtime": "1.3.0"
+  },
+  "engines": {
+    "node": ">=22.14.0"
+  }
+}
+EOF
+}
+
+slot_satteri_openharmony_arm64_package() {
+  test -d "$satteri_output_dir"
+  for file in \
+    satteri_napi.wasi.cjs \
+    satteri_napi.wasm32-wasi.wasm \
+    wasi-worker.mjs \
+    README.md \
+    LICENSE; do
+    test -s "$satteri_output_dir/$file"
+    test ! -L "$satteri_output_dir/$file"
+  done
+  node --check "$satteri_output_dir/satteri_napi.wasi.cjs"
+  node --check "$satteri_output_dir/wasi-worker.mjs"
+
+  node - "$satteri_output_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, 'satteri_napi.wasi.cjs');
+assert.ok(Array.isArray(pkg.files));
+for (const file of [
+  'satteri_napi.wasi.cjs',
+  'satteri_napi.wasm32-wasi.wasm',
+  'wasi-worker.mjs',
+  'README.md',
+  'LICENSE',
+]) {
+  assert.ok(pkg.files.includes(file), `slot files must include ${file}`);
+}
+assert.deepEqual(pkg.dependencies, {
+  '@emnapi/core': '1.11.1',
+  '@emnapi/runtime': '1.11.1',
+  '@napi-rs/wasm-runtime': '1.3.0',
+});
+const wasm = fs.readFileSync(path.join(root, 'satteri_napi.wasm32-wasi.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'satteri fallback must contain a WebAssembly module');
+const loader = fs.readFileSync(path.join(root, 'satteri_napi.wasi.cjs'), 'utf8');
+assert.ok(loader.includes('satteri_napi.wasm32-wasi.wasm'));
+assert.ok(loader.includes('wasi-worker.mjs'));
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  test -s "$built_binary"
+  test -s "$package_dir/LICENSE"
+  test -s "$package_dir/THIRD_PARTY_NOTICES.md"
+  rm -rf "$slot_output_dir"
+  mkdir -p "$slot_output_dir"
+  install -m 0644 "$built_binary" "$slot_output_dir/$native_binary"
+  cp "$package_dir/LICENSE" "$slot_output_dir/LICENSE"
+  cp "$package_dir/THIRD_PARTY_NOTICES.md" "$slot_output_dir/THIRD_PARTY_NOTICES.md"
+  cat >"$slot_output_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22.14.0"
+  }
+}
+EOF
+}
+
+slot_openharmony_arm64_package() {
+  test -d "$slot_output_dir"
+  test -s "$slot_output_dir/$native_binary"
+  test ! -L "$slot_output_dir/$native_binary"
+  test ! -x "$slot_output_dir/$native_binary"
+  test -s "$slot_output_dir/LICENSE"
+  test -s "$slot_output_dir/THIRD_PARTY_NOTICES.md"
+
+  node - "$slot_output_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binary);
+assert.ok(Array.isArray(pkg.files));
+for (const file of [binary, 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  assert.ok(pkg.files.includes(file), `slot files must include ${file}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(binaryPath);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const binding = require(binaryPath);
+assert.equal(typeof binding.render, 'function');
+assert.equal(typeof binding.supportedDiagrams, 'function');
+const svg = binding.render('flowchart LR\n A[Slot] --> B[Ready]', { diagramId: 'slot-smoke' });
+assert.match(svg, /^<svg\b/);
+assert.ok(svg.includes('Slot'));
+assert.ok(svg.includes('Ready'));
+NODE
+}

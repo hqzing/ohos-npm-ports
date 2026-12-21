@@ -1,0 +1,15 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -8,7 +8,11 @@
+ 	"win32-x64": ["@xingwangzhe/satteri-mermaid-win32-x64-msvc", "mermaid-rs.win32-x64-msvc.node"],
+ 	"darwin-arm64": ["@xingwangzhe/satteri-mermaid-darwin-arm64", "mermaid-rs.darwin-arm64.node"],
+ 	"linux-x64": ["@xingwangzhe/satteri-mermaid-linux-x64-gnu", "mermaid-rs.linux-x64-gnu.node"],
+-	"linux-arm64": ["@xingwangzhe/satteri-mermaid-linux-arm64-gnu", "mermaid-rs.linux-arm64-gnu.node"]
++	"linux-arm64": ["@xingwangzhe/satteri-mermaid-linux-arm64-gnu", "mermaid-rs.linux-arm64-gnu.node"],
++	"openharmony-arm64": [
++		"@ohos-npm-ports/xingwangzhe-satteri-mermaid-openharmony-arm64",
++		"mermaid-rs.openharmony-arm64.node"
++	]
+ };
+ function l() {
+ 	let a = `${process.platform}-${process.arch}`, o = c[a];
