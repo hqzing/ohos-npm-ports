@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+pkgname="stll-fuzzy-search"
+upstream="@stll/fuzzy-search"
+version="1.4.4"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/@stll/fuzzy-search/-/fuzzy-search-${version}.tgz"
+sha256="77fb71ccb12a5be96aa28c777b575af52bfb56759a9a27451385947a019ce123"
+resource "upstream" \
+  "https://codeload.github.com/stella/fuzzy-search/tar.gz/refs/tags/v${version}" \
+  "b6fba51278af2b6ae92a7476dcdf122467257cb8bcd233d67306cbd67d6c87c4"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+root_dir="$NPMBUILD_WORK_DIR"
+package_dir="$root_dir/${pkgname}-${version}"
+source_dir="$root_dir/upstream-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local rust_host
+  rust_host="$(rustc -vV | sed -n 's/^host: //p')"
+  if [ "$rust_host" != "aarch64-unknown-linux-ohos" ]; then
+    echo "Expected an aarch64-unknown-linux-ohos Rust host, got: ${rust_host}" >&2
+    exit 1
+  fi
+
+  cd "$source_dir"
+  # The container rustc host triple is already aarch64-unknown-linux-ohos, so
+  # cargo builds the N-API cdylib natively for OpenHarmony. The npm tarball
+  # only carries the generated loader and JS distribution, not the Rust sources.
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libstella_fuzzy_search.so
+
+  cd "$package_dir"
+  # Upstream's generated loader already has an OpenHarmony arm64 branch that
+  # probes the package-local binding before the unpublished @stll platform package.
+  grep -q "process.platform === 'openharmony'" index.cjs
+  grep -q "require('./fuzzy-search.openharmony-arm64.node')" index.cjs
+  grep -q "process.arch === 'arm64'" index.cjs
+
+  cp "$source_dir/target/release/libstella_fuzzy_search.so" fuzzy-search.openharmony-arm64.node
+  llvm-strip --strip-all fuzzy-search.openharmony-arm64.node
+  chmod 0644 fuzzy-search.openharmony-arm64.node
+  test -s fuzzy-search.openharmony-arm64.node
+  test ! -L fuzzy-search.openharmony-arm64.node
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json 'fuzzy-search.openharmony-arm64.node'
+  # Upstream scripts invoke Bun and NAPI-RS publish tooling that consumers do
+  # not run, and Bun has no OpenHarmony release.
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+
+  node --check index.cjs
+  node --check dist/index.mjs
+  node - "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(Array.isArray(pkg.files), "package files must be an array");
+assert.ok(pkg.files.includes("fuzzy-search.openharmony-arm64.node"), "OpenHarmony binding must be published");
+assert.equal("packageManager" in pkg, false, "packageManager pin must be removed");
+assert.equal("scripts" in pkg, false, "development scripts must be removed");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.exports["."].import, "./dist/index.mjs");
+assert.equal(pkg.exports["."].types, "./dist/index.d.mts");
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith("@stll/fuzzy-search-"), `unexpected optional dependency: ${name}`);
+  assert.equal(range, version, `${name} must track upstream version ${version}`);
+}
+assert.equal(pkg.optionalDependencies["@stll/fuzzy-search-wasm32-wasi"], version);
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync("fuzzy-search.openharmony-arm64.node", "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "OpenHarmony binding is not ELF");
+assert.equal(header[4], 2, "OpenHarmony binding must be 64-bit");
+assert.equal(header[5], 1, "OpenHarmony binding must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "OpenHarmony binding must target AArch64");
+NODE
+
+  node --input-type=module - <<'NODE'
+import assert from "node:assert/strict";
+import { EntityIndex, EntityIndexBuilder, FuzzySearch, distance } from "./dist/index.mjs";
+
+assert.equal(distance("kitten", "sitting"), 3);
+assert.equal(distance("abcd", "abdc", "damerau-levenshtein"), 1);
+const matcher = new FuzzySearch([{ pattern: "hello", distance: 1, name: "greeting" }], { wholeWords: false });
+assert.equal(matcher.patternCount, 1);
+assert.equal(matcher.isMatch("say helo world"), true);
+assert.deepEqual(matcher.findIter("say helo world").map(({ pattern, start, end, text, distance, score, name }) => ({ pattern, start, end, text, distance, score, name })), [
+  { pattern: 0, start: 4, end: 8, text: "helo", distance: 1, score: 0.8, name: "greeting" },
+]);
+assert.equal(matcher.replaceAll("say helo world", ["[X]"]), "say [X] world");
+
+const options = {
+  forms: 1,
+  budget: { byLength: [0, 0, 0, 0, 1, 1, 2], basis: "shorter" },
+  initialWeight: 1,
+  initialSimilarity: 0.8,
+};
+const builder = new EntityIndexBuilder(options);
+const id = builder.intern(0, "alpha");
+builder.addAlias({
+  entryId: 0,
+  entityGroup: 0,
+  quality: 1,
+  forms: [{ form: 0, tokens: [{ id, weight: 1, minimumWeight: 1 }], joins: [], minimumTotal: 1 }],
+});
+const index = builder.finish([new Float64Array([1])]);
+const restored = EntityIndex.fromBytes(index.toBytes());
+const query = { tokens: [{ form: 0, text: "alhpa", weight: 1 }], units: [{ form: 0, text: "alhpa", positions: [0] }] };
+const result = restored.search(query, { tau: 0.7, quality: 1, maxCost: 100000 });
+assert.deepEqual(Array.from(result.matchKeys), [0, 0, id]);
+assert.equal(result.similarities[0], 0.8);
+NODE
+}
