@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+pkgname="macos-export-certificate-and-key"
+upstream="macos-export-certificate-and-key"
+version="2.0.1"
+revision=1
+source="https://registry.npmjs.org/macos-export-certificate-and-key/-/macos-export-certificate-and-key-2.0.1.tgz"
+sha256="58afec3581e824d73a84776786f1c40139ffedb9b2cfce3f6ff88619dd63dc3f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/macos_export_certificate_and_key.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the macOS bindings fallback for source parity and select the packaged
+  # OpenHarmony addon on OpenHarmony.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "prebuilds/openharmony-arm64/macos_export_certificate_and_key.node" index.js
+  node --check index.js
+
+  # Build the OpenHarmony N-API addon from the ported OpenSSL-backed store
+  # implementation. OpenSSL symbols are resolved from the Node runtime.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${prebuild_path%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$prebuild_path" "$NPMBUILD_DIR/ohos-export-certificate.cc"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  cp "$NPMBUILD_DIR/README.md" README.md
+  rm -rf src binding.gyp package-lock.json node_modules
+
+  # Publish only the runtime package with the OpenHarmony prebuild and no
+  # install-time node-gyp or node-addon-api dependency.
+  manifest_set_files package.json 'index.d.ts' 'index.js' 'README.md' 'prebuilds'
+  manifest_remove_script package.json install
+  manifest_remove_dependency dependencies package.json node-addon-api
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(typeof pkg.dependencies?.bindings, 'string');
+assert.deepEqual(pkg.files, ['index.d.ts', 'index.js', 'README.md', 'prebuilds']);
+NODE
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+process.env.OHOS_CERTIFICATE_STORE_PATH = '/etc/ssl/certs/cacert.pem';
+process.env.OHOS_KEYCHAIN_PATH = '';
+const api = require('./');
+assert.equal(typeof api, 'function');
+assert.equal(typeof api.exportCertificateAndPrivateKey, 'function');
+assert.equal(typeof api.exportCertificateAndPrivateKeyAsync, 'function');
+assert.equal(typeof api.exportSystemCertificates, 'function');
+assert.equal(typeof api.exportSystemCertificatesAsync, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+const certificates = api.exportSystemCertificates();
+assert.ok(Array.isArray(certificates) && certificates.length > 0, 'system CA bundle must be readable');
+assert.match(certificates[0], /^-----BEGIN CERTIFICATE-----/);
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ subject: 'missing' }),
+  /Could not find a matching certificate/,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s index.js
+  test -s index.d.ts
+  test -s README.md
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "prebuilds/openharmony-arm64/macos_export_certificate_and_key.node" index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [prebuildRelative] = process.argv.slice(2);
+const prebuild = path.resolve(prebuildRelative);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(typeof pkg.dependencies?.bindings, 'string');
+assert.deepEqual(pkg.files, ['index.d.ts', 'index.js', 'README.md', 'prebuilds']);
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+process.env.OHOS_CERTIFICATE_STORE_PATH = '/etc/ssl/certs/cacert.pem';
+process.env.OHOS_KEYCHAIN_PATH = '';
+const api = require('./');
+assert.equal(typeof api, 'function');
+assert.equal(typeof api.exportCertificateAndPrivateKey, 'function');
+assert.equal(typeof api.exportCertificateAndPrivateKeyAsync, 'function');
+assert.equal(typeof api.exportSystemCertificates, 'function');
+assert.equal(typeof api.exportSystemCertificatesAsync, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+const certificates = api.exportSystemCertificates();
+assert.ok(Array.isArray(certificates) && certificates.length > 0, 'system CA bundle must be readable');
+for (const certificate of certificates) {
+  assert.match(certificate, /^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\n$/);
+}
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ subject: 'missing' }),
+  /Could not find a matching certificate/,
+);
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ thumbprint: Buffer.alloc(3) }),
+  /Could not find a matching certificate/,
+);
+NODE
+}

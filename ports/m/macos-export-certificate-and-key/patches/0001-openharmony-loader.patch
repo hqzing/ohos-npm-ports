@@ -1,0 +1,13 @@
+--- a/index.js
++++ b/index.js
+@@ -3,7 +3,9 @@
+   exportCertificateAndKeyAsync,
+   exportAllCertificates,
+   exportAllCertificatesAsync
+-} = require('bindings')('macos_export_certificate_and_key');
++} = process.platform === 'openharmony'
++  ? require('./prebuilds/openharmony-arm64/macos_export_certificate_and_key.node')
++  : require('bindings')('macos_export_certificate_and_key');
+ const { randomBytes } = require('crypto');
+ const util = require('util');
+ const { promisify } = util;
