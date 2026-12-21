@@ -1,0 +1,28 @@
+--- a/src/gdal_common.hpp
++++ b/src/gdal_common.hpp
+@@ -91,11 +91,11 @@
+     get##Async,                                                                                                        \
+     READ_ONLY_SETTER,                                                                                                  \
+     Local<Value>(),                                                                                                    \
+-    DEFAULT,                                                                                                           \
+-    DontEnum);
++    Nan::DEFAULT,                                                                                                      \
++    v8::DontEnum);
+
+ #define ATTR_DONT_ENUM(t, name, get, set)                                                                              \
+-  Nan::SetAccessor(t->InstanceTemplate(), Nan::New(name).ToLocalChecked(), get, set, Local<Value>(), DEFAULT, DontEnum);
++  Nan::SetAccessor(t->InstanceTemplate(), Nan::New(name).ToLocalChecked(), get, set, Local<Value>(), Nan::DEFAULT, v8::DontEnum);
+
+ NAN_SETTER(READ_ONLY_SETTER);
+
+--- a/src/node_gdal.cpp
++++ b/src/node_gdal.cpp
+@@ -1842,7 +1842,7 @@
+   NODE_DEFINE_CONSTANT(target, CPLE_NoWriteAccess);
+   NODE_DEFINE_CONSTANT(target, CPLE_UserInterrupt);
+
+-  auto *env = GetCurrentEnvironment(target->GetIsolate()->GetCurrentContext());
++  auto *env = GetCurrentEnvironment(Isolate::GetCurrent()->GetCurrentContext());
+   AtExit(env, Cleanup, nullptr);
+ }
+ }

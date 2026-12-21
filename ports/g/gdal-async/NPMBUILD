@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+pkgname="gdal-async"
+upstream="gdal-async"
+version="3.12.3"
+revision=1
+source="https://registry.npmjs.org/gdal-async/-/gdal-async-${version}.tgz"
+sha256="38bd1f5af66c3f85e0b9f219fe78ed3c5c1f81763eeecaff7a1dc9385901ae10"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>; llvm@22 matches the
+  # libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin node_abi addon_path
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+
+  # Adapt the bundled GDAL/PROJ/curl/HDF5/netCDF stack to OpenHarmony's musl
+  # headers and toolchain, and update the addon to the Node 26 V8 API.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-deps.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-node26-v8-api-compat.patch"
+  grep -q 'defined(__OHOS__)' deps/libcurl/curl/lib/connect.c
+  grep -q 'crc32_combine64' deps/libgdal/gdal/port/cpl_zlib_header.h
+  grep -q 'userfaultfd syscall probes' deps/libgdal/gdal/port/cpl_userfaultfd.cpp
+  grep -q 'Nan::DEFAULT' src/gdal_common.hpp
+
+  # Install runtime and build dependencies without running upstream lifecycle
+  # scripts, then compile the complete bundled GDAL stack and NAN addon.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  test -x node_modules/.bin/node-pre-gyp
+  node node_modules/@mapbox/node-pre-gyp/bin/node-pre-gyp rebuild \
+    --nodedir="$brew_prefix" --jobs=4
+
+  node_abi="node-v$(node -p 'process.versions.modules')"
+  addon_path="lib/binding/${node_abi}-openharmony-arm64/gdal.node"
+  test -s "$addon_path"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_path"
+  chmod 0644 "$addon_path"
+
+  # Verify loader resolution, ELF target, bundled data, and real native loading
+  # before removing local build outputs.
+  node - "$addon_path" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const expected = path.resolve(process.argv[2]);
+const resolved = require('@mapbox/node-pre-gyp').find(path.resolve('package.json'));
+assert.equal(resolved, expected, `loader resolved ${resolved}, expected ${expected}`);
+const header = fs.readFileSync(resolved).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const gdal = require('./lib/gdal.js');
+assert.equal(gdal.bundled, true);
+assert.equal(gdal.version, process.argv[3]);
+assert.ok(gdal.drivers.count() >= 100);
+assert.ok(gdal.drivers.get('GTiff'));
+assert.ok(gdal.drivers.get('GeoJSON'));
+assert.equal(new gdal.Point(1, 2).toWKT(), 'POINT (1 2)');
+NODE
+
+  rm -rf build
+
+  # Publish only runtime files and bundled GDAL/PROJ data, and remove install
+  # hooks so consumers use the shipped OpenHarmony addon without downloading or
+  # compiling anything.
+  manifest_remove_script package.json install postinstall
+  manifest_remove_dependency dependencies package.json node-gyp nan yatag
+  manifest_set_files package.json \
+    lib \
+    deps/libgdal/gdal/data \
+    deps/libproj/proj/data \
+    deps/libgdal/gdal/frmts/grib/data \
+    deps/libcurl/cacert.pem
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi addon_path
+
+  cd "$package_dir"
+  node_abi="node-v$(node -p 'process.versions.modules')"
+  addon_path="lib/binding/${node_abi}-openharmony-arm64/gdal.node"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e build
+  test ! -e test
+  test ! -e package-lock.json
+  test -d node_modules/@mapbox/node-pre-gyp
+
+  for data_file in \
+    deps/libgdal/gdal/data/GDALLogoColor.svg \
+    deps/libproj/proj/data/proj.db \
+    deps/libgdal/gdal/frmts/grib/data/grib2_table_4_2_0_22.csv \
+    deps/libcurl/cacert.pem; do
+    test -s "$data_file"
+  done
+
+  node --check lib/gdal.js
+  node --check lib/envelope.js
+  node --check lib/envelope_3d.js
+  node --check lib/wrapVRT.js
+
+  node - "$node_abi" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const abi = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './lib/gdal.js');
+assert.equal(pkg.types, './lib/index.d.ts');
+assert.equal(pkg.binary.module_name, 'gdal');
+assert.equal(pkg.binary.module_path, './lib/binding/{node_abi}-{platform}-{arch}');
+assert.equal(pkg.gypfile, false);
+for (const name of ['install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[name], undefined, `unexpected lifecycle script: ${name}`);
+}
+for (const name of ['node-gyp', 'nan', 'yatag']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `build dependency must be removed: ${name}`);
+}
+for (const name of ['@mapbox/node-pre-gyp', '@petamoriken/float16', 'xmlbuilder2']) {
+  assert.ok(pkg.dependencies?.[name], `missing runtime dependency: ${name}`);
+}
+for (const entry of [
+  'lib',
+  'deps/libgdal/gdal/data',
+  'deps/libproj/proj/data',
+  'deps/libgdal/gdal/frmts/grib/data',
+  'deps/libcurl/cacert.pem',
+]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+
+const expected = path.resolve('lib', 'binding', `${abi}-openharmony-arm64`, 'gdal.node');
+const header = fs.readFileSync(expected).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.equal(fs.lstatSync(expected).mode & 0o111, 0);
+
+const resolved = require('@mapbox/node-pre-gyp').find(path.resolve('package.json'));
+assert.equal(resolved, expected);
+const gdal = require('./lib/gdal.js');
+assert.equal(gdal.bundled, true);
+assert.equal(gdal.version, version);
+assert.equal(gdal.config.get('GDAL_DATA'), path.resolve('deps/libgdal/gdal/data'));
+assert.ok(fs.existsSync(path.resolve('deps/libproj/proj/data/proj.db')));
+assert.equal(new gdal.Point(3, 4).toWKT(), 'POINT (3 4)');
+NODE
+}

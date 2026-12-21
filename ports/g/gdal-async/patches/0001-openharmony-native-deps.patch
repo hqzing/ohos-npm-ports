@@ -1,0 +1,152 @@
+--- a/deps/libgdal/gdal/port/cpl_zlib_header.h
++++ b/deps/libgdal/gdal/port/cpl_zlib_header.h
+@@ -26,6 +26,9 @@
+ #ifdef LINUX
+ #include "node_version.h"
+ #if NODE_MODULE_VERSION >= 108
++#if defined(__OHOS__)
++extern "C" uLong crc32_combine64(uLong crc1, uLong crc2, z_off64_t len2);
++#endif
+ #define crc32_combine crc32_combine64
+ #endif
+ #endif
+--- a/deps/libgdal/gdal/port/cpl_userfaultfd.h
++++ b/deps/libgdal/gdal/port/cpl_userfaultfd.h
+@@ -22,6 +22,11 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
++#ifdef __OHOS__
++#ifndef __packed
++#define __packed __attribute__((__packed__))
++#endif
++#endif
+ #include <linux/userfaultfd.h>
+
+ #define GDAL_UFFD_LIMIT "GDAL_UFFD_LIMIT"
+--- a/deps/libgdal/gdal/port/cpl_userfaultfd.cpp
++++ b/deps/libgdal/gdal/port/cpl_userfaultfd.cpp
+@@ -370,6 +370,11 @@
+
+ bool CPLIsUserFaultMappingSupported()
+ {
++#ifdef __OHOS__
++    // OpenHarmony rejects userfaultfd syscall probes, so use the fallback path.
++    return false;
++#endif
++
+     // Check the Linux kernel version.  Linux 4.3 or newer is needed for
+     // userfaultfd.
+     int major = 0, minor = 0;
+--- a/deps/libcurl/curl/lib/connect.c
++++ b/deps/libcurl/curl/lib/connect.c
+@@ -28,9 +28,9 @@
+ #ifdef HAVE_SYS_UN_H
+ #include <sys/un.h> /* for sockaddr_un */
+ #endif
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+-#elif defined(HAVE_NETINET_TCP_H)
++#elif defined(HAVE_NETINET_TCP_H) || defined(__OHOS__)
+ #include <netinet/tcp.h>
+ #endif
+ #ifdef HAVE_SYS_IOCTL_H
+--- a/deps/libcurl/curl/lib/sendf.c
++++ b/deps/libcurl/curl/lib/sendf.c
+@@ -26,9 +26,9 @@
+ #include <netinet/in.h>
+ #endif
+
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+-#elif defined(HAVE_NETINET_TCP_H)
++#elif defined(HAVE_NETINET_TCP_H) || defined(__OHOS__)
+ #include <netinet/tcp.h>
+ #endif
+
+--- a/deps/libcurl/curl/lib/setopt.c
++++ b/deps/libcurl/curl/lib/setopt.c
+@@ -28,9 +28,9 @@
+ #include <netinet/in.h>
+ #endif
+
+-#ifdef HAVE_LINUX_TCP_H
++#if defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)
+ #include <linux/tcp.h>
+-#elif defined(HAVE_NETINET_TCP_H)
++#elif defined(HAVE_NETINET_TCP_H) || defined(__OHOS__)
+ #include <netinet/tcp.h>
+ #endif
+
+--- a/deps/libhdf5/hdf5/src/H5TS.c
++++ b/deps/libhdf5/hdf5/src/H5TS.c
+@@ -713,8 +713,13 @@
+
+     /* Check if thread entering library */
+     if (cancel_counter->cancel_count == 0)
++#ifndef __OHOS__
+         /* Set cancellation state to 'disable', and remember previous state */
+         ret_value = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_counter->previous_state);
++#else
++        /* OpenHarmony libc does not provide POSIX thread cancellation. */
++        cancel_counter->previous_state = PTHREAD_CANCEL_ENABLE;
++#endif
+
+     /* Increment # of times the library API was re-entered, to avoid resetting
+      * previous cancellation state until the final API routine is returning.
+@@ -766,8 +771,13 @@
+
+     /* Check for leaving last API routine */
+     if (cancel_counter->cancel_count == 1)
++#ifndef __OHOS__
+         /* Reset to previous thread cancellation state, if last API */
+         ret_value = pthread_setcancelstate(cancel_counter->previous_state, NULL);
++#else
++        /* OpenHarmony libc does not provide POSIX thread cancellation. */
++        (void)cancel_counter->previous_state;
++#endif
+
+     /* Decrement cancellation counter */
+     --cancel_counter->cancel_count;
+--- a/deps/libnetcdf/netcdf/config.h
++++ b/deps/libnetcdf/netcdf/config.h
+@@ -125,12 +125,17 @@
+ #define USE_NETCDF4 1
+ #define USE_NETCDF_2 1
+
++#ifdef __GLIBC__
+ #include <gnu/libc-version.h>
+ #include <features.h>
+ #if __GLIBC_PREREQ(2, 38)
+ #define HAVE_STRLCAT 1
+ #endif
+ #endif
++#if defined(__OHOS__) && !defined(HAVE_STRLCAT)
++#define HAVE_STRLCAT 1
++#endif
++#endif
+
+ #ifdef WIN32
+ #ifdef _MSC_VER
+--- a/deps/libnetcdf/config.h
++++ b/deps/libnetcdf/config.h
+@@ -125,12 +125,17 @@
+ #define USE_NETCDF4 1
+ #define USE_NETCDF_2 1
+
++#ifdef __GLIBC__
+ #include <gnu/libc-version.h>
+ #include <features.h>
+ #if __GLIBC_PREREQ(2, 38)
+ #define HAVE_STRLCAT 1
+ #endif
+ #endif
++#if defined(__OHOS__) && !defined(HAVE_STRLCAT)
++#define HAVE_STRLCAT 1
++#endif
++#endif
+
+ #ifdef WIN32
+ #ifdef _MSC_VER
