@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+pkgname="vscode-native-watchdog"
+upstream="@vscode/native-watchdog"
+version="1.4.6"
+revision=1
+source="https://registry.npmjs.org/@vscode/native-watchdog/-/native-watchdog-${version}.tgz"
+sha256="1ce4a2d165e48560fcf2bc8bf4c9c2f8790567ea2cb2e08f6b473df71d2e608d"
+resource "upstream_source" \
+  "https://codeload.github.com/microsoft/node-native-watchdog/tar.gz/refs/tags/v${version}" \
+  "bff9917fd4356337a1a28da585febcb07bb88e3ea7fdb312e8ae1ed4860b7b0f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+tools_dir="$NPMBUILD_WORK_DIR/tools"
+
+prepare() {
+  extract_source "$package_dir"
+  # The npm tarball omits the upstream test suite; fetch the matching tag as a
+  # verified resource so build() can run it against the OpenHarmony addon.
+  extract_resource "upstream_source" "$upstream_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  rm -rf "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+
+  # Upstream ships source only and relies on npm's implicit node-gyp rebuild.
+  # Compile the N-API addon from the bundled source for OpenHarmony arm64.
+  node-gyp rebuild --jobs=max --nodedir="$(brew --prefix)"
+  test -s build/Release/watchdog.node
+  llvm-strip --strip-all build/Release/watchdog.node
+  chmod 0644 build/Release/watchdog.node
+
+  # Keep only the packaged addon at the path probed by upstream index.js and
+  # remove local node-gyp intermediates.
+  mv build/Release/watchdog.node "$NPMBUILD_WORK_DIR/watchdog.node"
+  rm -rf build
+  mkdir -p build/Release
+  mv "$NPMBUILD_WORK_DIR/watchdog.node" build/Release/watchdog.node
+
+  # Run the complete upstream process-monitoring suite against the freshly
+  # compiled OpenHarmony addon.
+  rm -rf test
+  cp -R "$upstream_dir/test" test
+  timeout 45s npm test
+  rm -rf test
+
+  # Publish only runtime entry points and the addon; remove build-only inputs
+  # and disable npm's implicit node-gyp rebuild for consumers.
+  rm -rf binding.gyp src node_modules package-lock.json
+  manifest_set_files package.json index.js index.d.ts build/Release/watchdog.node
+  node - package.json <<'NODE'
+const fs = require("node:fs");
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  grep -q "require('./build/Release/watchdog')" index.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s build/Release/watchdog.node
+  test ! -L build/Release/watchdog.node
+  test ! -e build/Release/obj.target
+  test ! -e build/Makefile
+  test ! -e binding.gyp
+  test ! -e src
+  test ! -e node_modules
+  test ! -e test
+  test ! -e package-lock.json
+  node --check index.js
+  grep -q "require('./build/Release/watchdog')" index.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const packageDir = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
+assert.equal(pkg.main, "index.js");
+assert.equal(pkg.typings, "index.d.ts");
+assert.equal(pkg.gypfile, false, "implicit node-gyp rebuild must be disabled");
+assert.deepEqual(pkg.files, ["index.js", "index.d.ts", "build/Release/watchdog.node"]);
+for (const hook of ["preinstall", "install", "postinstall"]) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected ${hook} script`);
+}
+
+const addon = path.join(packageDir, "build", "Release", "watchdog.node");
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "watchdog addon must be a regular file");
+assert.ok(stat.size > 0, "watchdog addon must not be empty");
+assert.equal(stat.mode & 0o111, 0, "watchdog addon must not be executable");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addon, "r");
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "watchdog addon must be ELF");
+assert.equal(header[4], 2, "watchdog addon must be 64-bit");
+assert.equal(header[5], 1, "watchdog addon must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "watchdog addon must target AArch64");
+
+const watchdog = require(packageDir);
+assert.equal(typeof watchdog.start, "function");
+assert.equal(typeof watchdog.exit, "function");
+assert.throws(() => watchdog.start("not-a-pid"), /Expected integer pid/);
+const binding = require(addon);
+assert.equal(typeof binding.start, "function");
+assert.equal(typeof binding.exit, "function");
+assert.throws(() => binding.start(), /Wrong number of arguments/);
+assert.throws(() => binding.start("not-a-number"), /Wrong argument, number expected/);
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+assert.ok(
+  shared.includes(addon.replaceAll("\\", "/")),
+  `loader did not select packaged watchdog addon: ${shared.join(", ")}`,
+);
+console.log("package manifest, loader wiring, and native addon OK");
+NODE
+}
