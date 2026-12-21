@@ -1,0 +1,394 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,12 +1,14 @@
+ #![deny(clippy::all)]
+
+ extern crate libc;
+-use errno::{errno, set_errno};
+-use libc::clonefile;
++use errno::set_errno;
+ use napi::bindgen_prelude::AsyncTask;
+ use napi::{Env, Error, Result, Task};
+ use std::ffi::CString;
+
++#[cfg(target_os = "macos")]
++use libc::clonefile;
++
+ #[macro_use]
+ extern crate napi_derive;
+
+@@ -47,20 +49,367 @@
+   }
+ }
+
++#[cfg(target_os = "macos")]
++fn platform_clonefile(src: &CString, dst: &CString, flags: u32) -> std::result::Result<i32, i32> {
++  let res = unsafe { clonefile(src.as_ptr(), dst.as_ptr(), flags) };
++  if res == -1 {
++    Err(errno::errno().0)
++  } else {
++    Ok(res)
++  }
++}
++
++#[cfg(all(unix, not(target_os = "macos")))]
++mod clone_fallback {
++  use errno::{errno, set_errno, Errno};
++  use std::ffi::{CStr, CString};
++  use std::mem::zeroed;
++
++  const CLONE_NOFOLLOW: u32 = 1 << 0;
++  const CLONE_NOOWNERCOPY: u32 = 1 << 1;
++
++  // Linux FICLONE _IOW(0x94, 9, int), used when the filesystem supports
++  // copy-on-write reflinks (for example btrfs, xfs, or some F2FS mounts).
++  const FICLONE: libc::Ioctl = 0x4004_9409;
++
++  fn last_errno() -> i32 {
++    errno().0
++  }
++
++  fn clear_errno() {
++    set_errno(Errno(0));
++  }
++
++  fn apply_metadata(
++    fd: libc::c_int,
++    stat: &libc::stat,
++    flags: u32,
++  ) -> std::result::Result<(), i32> {
++    if flags & CLONE_NOOWNERCOPY == 0
++      && unsafe { libc::fchown(fd, stat.st_uid, stat.st_gid) } == -1
++    {
++      return Err(last_errno());
++    }
++    let mode = (stat.st_mode & 0o7777) as libc::mode_t;
++    if unsafe { libc::fchmod(fd, mode) } == -1 {
++      return Err(last_errno());
++    }
++    let times = [
++      libc::timespec {
++        tv_sec: stat.st_atime,
++        tv_nsec: stat.st_atime_nsec,
++      },
++      libc::timespec {
++        tv_sec: stat.st_mtime,
++        tv_nsec: stat.st_mtime_nsec,
++      },
++    ];
++    if unsafe { libc::futimens(fd, times.as_ptr()) } == -1 {
++      return Err(last_errno());
++    }
++    Ok(())
++  }
++
++  fn copy_contents(src_fd: libc::c_int, dst_fd: libc::c_int) -> std::result::Result<(), i32> {
++    if unsafe { libc::lseek(src_fd, 0, libc::SEEK_SET) } == -1 {
++      return Err(last_errno());
++    }
++    let mut buffer = [0u8; 64 * 1024];
++    loop {
++      let read = unsafe {
++        libc::read(
++          src_fd,
++          buffer.as_mut_ptr().cast::<libc::c_void>(),
++          buffer.len(),
++        )
++      };
++      if read == 0 {
++        return Ok(());
++      }
++      if read < 0 {
++        let code = last_errno();
++        if code == libc::EINTR {
++          continue;
++        }
++        return Err(code);
++      }
++      let mut offset = 0usize;
++      let length = read as usize;
++      while offset < length {
++        let written = unsafe {
++          libc::write(
++            dst_fd,
++            buffer.as_ptr().add(offset).cast::<libc::c_void>(),
++            length - offset,
++          )
++        };
++        if written < 0 {
++          let code = last_errno();
++          if code == libc::EINTR {
++            continue;
++          }
++          return Err(code);
++        }
++        if written == 0 {
++          return Err(libc::EIO);
++        }
++        offset += written as usize;
++      }
++    }
++  }
++
++  fn remove_tree(path: &CStr) {
++    let mut stat = unsafe { zeroed::<libc::stat>() };
++    if unsafe { libc::lstat(path.as_ptr(), &mut stat) } == -1 {
++      return;
++    }
++    if stat.st_mode & libc::S_IFMT == libc::S_IFDIR {
++      let dir = unsafe { libc::opendir(path.as_ptr()) };
++      if !dir.is_null() {
++        loop {
++          let entry = unsafe { libc::readdir(dir) };
++          if entry.is_null() {
++            break;
++          }
++          let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
++          let bytes = name.to_bytes();
++          if bytes == b"." || bytes == b".." {
++            continue;
++          }
++          if let Ok(child) = join_path(path.to_bytes(), bytes) {
++            remove_tree(&child);
++          }
++        }
++        unsafe { libc::closedir(dir) };
++      }
++      unsafe { libc::rmdir(path.as_ptr()) };
++    } else {
++      unsafe { libc::unlink(path.as_ptr()) };
++    }
++  }
++
++  fn join_path(dir: &[u8], name: &[u8]) -> std::result::Result<CString, i32> {
++    let mut path = Vec::with_capacity(dir.len() + name.len() + 1);
++    path.extend_from_slice(dir);
++    if !path.ends_with(b"/") {
++      path.push(b'/');
++    }
++    path.extend_from_slice(name);
++    CString::new(path).map_err(|_| libc::EINVAL)
++  }
++
++  fn clone_regular_file(
++    src: &CStr,
++    dst: &CStr,
++    stat: &libc::stat,
++    flags: u32,
++  ) -> std::result::Result<(), i32> {
++    let src_fd = unsafe {
++      libc::open(
++        src.as_ptr(),
++        libc::O_RDONLY | libc::O_CLOEXEC,
++      )
++    };
++    if src_fd == -1 {
++      return Err(last_errno());
++    }
++    let dst_fd = unsafe {
++      libc::open(
++        dst.as_ptr(),
++        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
++        0o600 as libc::c_uint,
++      )
++    };
++    if dst_fd == -1 {
++      let code = last_errno();
++      unsafe { libc::close(src_fd) };
++      return Err(code);
++    }
++    let result = (|| {
++      if unsafe { libc::ioctl(dst_fd, FICLONE, src_fd) } == -1 {
++        let code = last_errno();
++        let unsupported = matches!(
++          code,
++          libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL | libc::EXDEV | libc::ENOSYS
++        );
++        if !unsupported {
++          return Err(code);
++        }
++        copy_contents(src_fd, dst_fd)?;
++      }
++      apply_metadata(dst_fd, stat, flags)
++    })();
++    let close_src = unsafe { libc::close(src_fd) };
++    let close_src_error = if close_src == -1 {
++      Some(last_errno())
++    } else {
++      None
++    };
++    let close_dst = unsafe { libc::close(dst_fd) };
++    let close_dst_error = if close_dst == -1 {
++      Some(last_errno())
++    } else {
++      None
++    };
++    if let Err(code) = result {
++      unsafe { libc::unlink(dst.as_ptr()) };
++      return Err(code);
++    }
++    if let Some(code) = close_src_error.or(close_dst_error) {
++      unsafe { libc::unlink(dst.as_ptr()) };
++      return Err(code);
++    }
++    Ok(())
++  }
++
++  fn clone_symlink(src: &CStr, dst: &CStr) -> std::result::Result<(), i32> {
++    let mut capacity = (libc::PATH_MAX as usize).max(256) + 1;
++    let mut buffer = vec![0u8; capacity];
++    loop {
++      let length = unsafe {
++        libc::readlink(
++          src.as_ptr(),
++          buffer.as_mut_ptr().cast::<libc::c_char>(),
++          buffer.len(),
++        )
++      };
++      if length < 0 {
++        return Err(last_errno());
++      }
++      let length = length as usize;
++      if length < buffer.len() {
++        buffer.truncate(length);
++        break;
++      }
++      capacity = capacity.saturating_mul(2);
++      buffer.resize(capacity, 0);
++    }
++    let target = CString::new(buffer).map_err(|_| libc::EINVAL)?;
++    if unsafe { libc::symlink(target.as_ptr(), dst.as_ptr()) } == -1 {
++      return Err(last_errno());
++    }
++    Ok(())
++  }
++
++  fn clone_directory(
++    src: &CStr,
++    dst: &CStr,
++    stat: &libc::stat,
++    flags: u32,
++  ) -> std::result::Result<(), i32> {
++    let dir = unsafe { libc::opendir(src.as_ptr()) };
++    if dir.is_null() {
++      return Err(last_errno());
++    }
++    let mut names: Vec<Vec<u8>> = Vec::new();
++    loop {
++      clear_errno();
++      let entry = unsafe { libc::readdir(dir) };
++      if entry.is_null() {
++        let code = last_errno();
++        unsafe { libc::closedir(dir) };
++        if code != 0 {
++          return Err(code);
++        }
++        break;
++      }
++      let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
++      let bytes = name.to_bytes();
++      if bytes == b"." || bytes == b".." {
++        continue;
++      }
++      names.push(bytes.to_vec());
++    }
++    if unsafe { libc::mkdir(dst.as_ptr(), 0o700) } == -1 {
++      return Err(last_errno());
++    }
++    let result = (|| {
++      for name in names {
++        let src_child = join_path(src.to_bytes(), &name)?;
++        let dst_child = join_path(dst.to_bytes(), &name)?;
++        clone_entry(&src_child, &dst_child, flags)?;
++      }
++      let fd = unsafe {
++        libc::open(
++          dst.as_ptr(),
++          libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
++        )
++      };
++      if fd == -1 {
++        return Err(last_errno());
++      }
++      let metadata = apply_metadata(fd, stat, flags);
++      unsafe { libc::close(fd) };
++      metadata
++    })();
++    if result.is_err() {
++      remove_tree(dst);
++    }
++    result
++  }
++
++  fn clone_entry(
++    src: &CStr,
++    dst: &CStr,
++    flags: u32,
++  ) -> std::result::Result<(), i32> {
++    let mut stat = unsafe { zeroed::<libc::stat>() };
++    if unsafe { libc::lstat(src.as_ptr(), &mut stat) } == -1 {
++      return Err(last_errno());
++    }
++    match stat.st_mode & libc::S_IFMT {
++      libc::S_IFLNK => clone_symlink(src, dst),
++      libc::S_IFREG => clone_regular_file(src, dst, &stat, flags),
++      libc::S_IFDIR => clone_directory(src, dst, &stat, flags),
++      _ => Err(libc::EOPNOTSUPP),
++    }
++  }
++
++  pub fn clonefile(
++    src: &CString,
++    dst: &CString,
++    flags: u32,
++  ) -> std::result::Result<i32, i32> {
++    let mut link_stat = unsafe { zeroed::<libc::stat>() };
++    if unsafe { libc::lstat(src.as_ptr(), &mut link_stat) } == -1 {
++      return Err(last_errno());
++    }
++    if flags & CLONE_NOFOLLOW != 0 && link_stat.st_mode & libc::S_IFMT == libc::S_IFLNK {
++      clone_symlink(src, dst)?;
++      return Ok(0);
++    }
++    let mut stat = unsafe { zeroed::<libc::stat>() };
++    if unsafe { libc::stat(src.as_ptr(), &mut stat) } == -1 {
++      return Err(last_errno());
++    }
++    match stat.st_mode & libc::S_IFMT {
++      libc::S_IFREG => clone_regular_file(src, dst, &stat, flags)?,
++      libc::S_IFDIR => clone_directory(src, dst, &stat, flags)?,
++      libc::S_IFLNK => clone_symlink(src, dst)?,
++      _ => return Err(libc::EOPNOTSUPP),
++    }
++    Ok(0)
++  }
++}
++
++#[cfg(all(unix, not(target_os = "macos")))]
++fn platform_clonefile(src: &CString, dst: &CString, flags: u32) -> std::result::Result<i32, i32> {
++  clone_fallback::clonefile(src, dst, flags)
++}
++
+ #[napi(js_name = "cloneFileSync")]
+ pub fn clonefile_sync(src: String, dst: String, options: Option<CloneFileOptions>) -> Result<i32> {
+   let src = CString::new(src)?;
+   let dst = CString::new(dst)?;
+   let flags = flags_from_options(options);
+
+-  let res = unsafe { clonefile(src.as_ptr(), dst.as_ptr(), flags) };
+-
+-  if res == -1 {
+-    let e = errno();
+-    set_errno(e);
+-    return Err(Error::from_reason(format!("{e}")));
+-  } else {
+-    return Ok(res);
++  match platform_clonefile(&src, &dst, flags) {
++    Ok(res) => Ok(res),
++    Err(code) => {
++      let e = errno::Errno(code);
++      set_errno(e);
++      Err(Error::from_reason(format!("{e}")))
++    }
+   }
+ }
