@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+pkgname="node-rdkafka-imhoff"
+upstream="node-rdkafka-imhoff"
+version="3.6.3"
+revision=1
+source="https://registry.npmjs.org/node-rdkafka-imhoff/-/node-rdkafka-imhoff-${version}.tgz"
+sha256="b265700b77d3b4195e040b6d7916d122c0746ec5eeaa4b82df6330f1c1a20ebf"
+dist_tag="latest"
+
+zlib_version="1.3.2"
+resource "zlib" \
+  "https://zlib.net/fossils/zlib-${zlib_version}.tar.gz" \
+  "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+zlib_source_dir="$build_dir/zlib-${zlib_version}"
+zlib_prefix="$build_dir/zlib-prefix"
+zlib_pkgconfig_dir="$build_dir/zlib-pkgconfig"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>; use the llvm@22 toolchain
+  # matching the libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  extract_resource "zlib" "$zlib_source_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin node_gyp_js prebuild
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  prebuild="prebuilds/openharmony-arm64/node-librdkafka.node"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  # Link librdkafka statically for OpenHarmony, fix the gyp paths, and make
+  # the loader prefer the packaged OpenHarmony prebuild.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-librdkafka-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-binding-gyp.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-openharmony-loader.patch"
+  grep -q "process.platform === 'openharmony'" util/configure.js
+  grep -q "install-subdirs" deps/librdkafka.gyp
+  grep -q "librdkafka-static.a" binding.gyp
+  grep -q "prebuilds" librdkafka.js
+  node --check util/configure.js
+  node --check librdkafka.js
+
+  # The Harmonybrew zlib static archive is not position independent, so build
+  # a PIC static zlib from the pinned source resource.
+  rm -rf "$zlib_prefix" "$zlib_pkgconfig_dir"
+  cd "$zlib_source_dir"
+  CC="$llvm_bin/clang" CFLAGS="-fPIC -O2" ./configure --static --prefix="$zlib_prefix"
+  make -j"$(nproc 2>/dev/null || echo 1)"
+  make install
+  test -s "$zlib_prefix/lib/libz.a"
+  mkdir -p "$zlib_pkgconfig_dir"
+  cat >"$zlib_pkgconfig_dir/zlib.pc" <<EOF
+prefix=$zlib_prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: zlib
+Description: zlib compression library
+Version=${zlib_version}
+Libs: -L\${libdir} -lz
+Cflags: -I\${includedir}
+EOF
+
+  cd "$package_dir"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export KAFKA_ZLIB_PREFIX="$zlib_prefix"
+  export KAFKA_HOMEBREW_PREFIX="$brew_prefix"
+  export PKG_CONFIG_PATH="$zlib_pkgconfig_dir:$brew_prefix/lib/pkgconfig"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+  node_gyp_js="$(npm root -g)/npm/node_modules/node-gyp/bin/node-gyp.js"
+  test -f "$node_gyp_js"
+  node "$node_gyp_js" rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/node-librdkafka.node
+
+  # Run the complete upstream unit test suite against the built OpenHarmony addon.
+  ./node_modules/.bin/mocha --ui exports "test/**/*.js"
+
+  mkdir -p "$(dirname "$prebuild")"
+  install -m 0644 build/Release/node-librdkafka.node "$prebuild"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  # Remove source build outputs so loader checks exercise the published layout.
+  rm -rf build node_modules package-lock.json
+  make -C deps/librdkafka distclean
+
+  # The upstream npm tarball stores a v-prefixed manifest version although the
+  # registry version is bare; normalize requires the bare upstream version.
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const upstreamVersion = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version.replace(/^v/, ''), upstreamVersion);
+pkg.version = upstreamVersion;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json nan
+  manifest_set_files package.json \
+    lib librdkafka.js prebuilds \
+    index.d.ts config.d.ts errors.d.ts LICENSE.txt README.md
+
+  node - "$version" "$prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const upstreamVersion = process.argv[2];
+const prebuild = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, upstreamVersion);
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.scripts, undefined, 'install and build scripts must be removed');
+assert.equal(pkg.dependencies?.nan, undefined, 'nan build dependency must be removed');
+assert.ok(pkg.dependencies?.bindings, 'bindings fallback dependency must remain');
+for (const entry of ['lib', 'librdkafka.js', 'prebuilds', 'index.d.ts', 'config.d.ts', 'errors.d.ts', 'LICENSE.txt', 'README.md']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'OpenHarmony prebuild must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be 64-bit');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const sdk = require('./');
+assert.equal(typeof sdk.Producer, 'function');
+assert.equal(typeof sdk.KafkaConsumer, 'function');
+assert.equal(typeof sdk.HighLevelProducer, 'function');
+assert.equal(typeof sdk.AdminClient.create, 'function');
+assert.equal(sdk.librdkafkaVersion, pkg.librdkafka);
+for (const feature of ['gzip', 'snappy', 'ssl', 'sasl', 'lz4', 'zstd']) {
+  assert.ok(sdk.features.includes(feature), `missing librdkafka feature: ${feature}`);
+}
+const resolved = path.resolve(prebuild).replaceAll('\\', '/');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(resolved), `loader did not load the OpenHarmony prebuild: ${loaded.join(', ')}`);
+NODE
+}
+
+package() {
+  local package_dir="$build_dir/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/node-librdkafka.node"
+  cd "$package_dir"
+
+  test -s "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e deps/librdkafka/config.h
+  test ! -e deps/librdkafka/Makefile.config
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  if find deps/librdkafka -type f \( -name '*.o' -o -name '*.a' -o -name '*.so' -o -name '*.so.*' -o -name '*.d' \) | grep -q .; then
+    echo 'librdkafka build artifacts must be removed before packaging' >&2
+    exit 1
+  fi
+
+  node --check librdkafka.js
+  for file in $(find lib -name '*.js' | sort); do
+    node --check "$file"
+  done
+  grep -q "prebuilds" librdkafka.js
+  grep -q "require('bindings')('node-librdkafka')" librdkafka.js
+
+  node - "$version" "$prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const upstreamVersion = process.argv[2];
+const prebuild = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, upstreamVersion, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.scripts, undefined, 'install and build scripts must be removed');
+assert.equal(pkg.dependencies?.nan, undefined, 'nan build dependency must be removed');
+assert.ok(pkg.dependencies?.bindings, 'bindings fallback dependency must remain');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const entry of ['lib', 'librdkafka.js', 'prebuilds', 'index.d.ts', 'config.d.ts', 'errors.d.ts', 'LICENSE.txt', 'README.md']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('build'), 'local build outputs must not be published');
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const sdk = require('./');
+assert.equal(typeof sdk.Producer, 'function');
+assert.equal(typeof sdk.KafkaConsumer, 'function');
+assert.equal(typeof sdk.HighLevelProducer, 'function');
+assert.equal(typeof sdk.AdminClient.create, 'function');
+assert.equal(typeof sdk.createReadStream, 'function');
+assert.equal(typeof sdk.createWriteStream, 'function');
+assert.equal(sdk.librdkafkaVersion, pkg.librdkafka);
+for (const feature of ['gzip', 'snappy', 'ssl', 'sasl', 'lz4', 'zstd']) {
+  assert.ok(sdk.features.includes(feature), `missing librdkafka feature: ${feature}`);
+}
+const resolved = path.resolve(prebuild).replaceAll('\\', '/');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(resolved), `loader did not load the OpenHarmony prebuild: ${loaded.join(', ')}`);
+NODE
+}

@@ -1,0 +1,41 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -3,6 +3,7 @@
+     # may be redefined in command line on configuration stage
+     # "BUILD_LIBRDKAFKA%": "<!(echo ${BUILD_LIBRDKAFKA:-1})"
+     "BUILD_LIBRDKAFKA%": "<!(node ./util/get-env.js BUILD_LIBRDKAFKA 1)",
++    "OPENHARMONY%": "<!(node -e \"process.stdout.write(process.platform === 'openharmony' ? '1' : '0')\")",
+   },
+   "targets": [
+     {
+@@ -88,10 +89,26 @@
+                     [
+                       'OS=="linux"',
+                       {
+-                        "libraries": [
+-                          "../build/deps/librdkafka.so",
+-                          "../build/deps/librdkafka++.so",
+-                          "-Wl,-rpath='$$ORIGIN/../deps'",
++                        'conditions': [
++                          [
++                            'OPENHARMONY==1',
++                            {
++                              "libraries": [
++                                "../build/deps/librdkafka-static.a",
++                                "../build/deps/librdkafka++.a",
++                              ],
++                            }
++                          ],
++                          [
++                            'OPENHARMONY!=1',
++                            {
++                              "libraries": [
++                                "../build/deps/librdkafka.so",
++                                "../build/deps/librdkafka++.so",
++                                "-Wl,-rpath='$$ORIGIN/../deps'",
++                              ],
++                            }
++                          ],
+                         ],
+                       }
+                     ],
