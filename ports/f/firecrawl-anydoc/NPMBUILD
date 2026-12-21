@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+pkgname="firecrawl-anydoc"
+upstream="@firecrawl/anydoc"
+version="0.2.5"
+revision=1
+source="https://registry.npmjs.org/@firecrawl/anydoc/-/anydoc-${version}.tgz"
+sha256="1071051300db213cdd6a6e94ead79079b7e992d7480a27002e25ed66808cff9d"
+resource "source_code" \
+  "https://codeload.github.com/firecrawl/anydoc/tar.gz/refs/tags/v${version}" \
+  "9feb89cb8ffdf93ae5aff36d8c0330be36f485e1d0e5252a867e985ee677002f"
+dist_tag="latest"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_code" "$source_dir"
+}
+
+build() {
+  # The container toolchain targets OpenHarmony natively, so cargo builds the
+  # napi-rs cdylib directly without the upstream napi CLI or a cross target.
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  grep -q "^version = \"${version}\"" "$source_dir/Cargo.toml"
+  node - "$source_dir/node/package.json" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+assert.equal(pkg.name, '@firecrawl/anydoc');
+assert.equal(pkg.version, version);
+JS
+
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p anydoc-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libanydoc_node.so"
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json 'anydoc.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  cp "$target_dir/release/libanydoc_node.so" anydoc.openharmony-arm64.node
+  llvm-strip --strip-all anydoc.openharmony-arm64.node
+  test -s anydoc.openharmony-arm64.node
+
+  # --- verify package contents ---
+
+  node --check anydoc.js
+  node --check index.js
+  node --check cli.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./anydoc.openharmony-arm64.node')" index.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'anydoc.js');
+assert.equal(pkg.bin.anydoc, 'cli.js');
+assert.ok(pkg.files.includes('anydoc.openharmony-arm64.node'));
+assert.ok(fs.statSync('anydoc.openharmony-arm64.node').size > 0);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@firecrawl/anydoc-'), name);
+  assert.equal(range, version, name);
+}
+for (const script of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly']) {
+  assert.ok(!(script in (pkg.scripts ?? {})), `unexpected script: ${script}`);
+}
+JS
+}
