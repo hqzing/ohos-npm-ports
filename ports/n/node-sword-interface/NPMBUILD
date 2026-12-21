@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+pkgname="node-sword-interface"
+upstream="node-sword-interface"
+version="1.0.136"
+revision=1
+source="https://registry.npmjs.org/node-sword-interface/-/node-sword-interface-${version}.tgz"
+sha256="7a210a78fe2dd9be9c3eb26c1d1fed9bcc950ea95b04181451cbc4206d519292"
+resource "sword_source" \
+  "https://codeload.github.com/ezra-bible-app/crosswire-sword/tar.gz/refs/tags/sword-1-9-0-bugfix-5" \
+  "eaedb9582324612c9feae45a35ba37b5606e6f33096ddd440918d5e3fad48b4f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+sword_dir="$NPMBUILD_WORK_DIR/sword"
+sword_build_dir="$NPMBUILD_WORK_DIR/sword-build"
+addon_path="prebuilds/openharmony-arm64/node_sword_interface.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS SDK
+  # clang 15 lacks. Use llvm@22 to match the libc++ ABI of the OHOS node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y cmake llvm@22 lld@22
+  extract_source "$package_dir"
+  # The npm tarball does not include SWORD; fetch the tag pinned by upstream's
+  # build script as a verified resource.
+  extract_resource "sword_source" "$sword_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin jobs source_file object_name
+  local cxx_flags c_flags
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  jobs="$(nproc)"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  # Load the packaged OpenHarmony prebuild while leaving the upstream
+  # build/Release path intact for desktop source builds.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./prebuilds/openharmony-arm64/node_sword_interface.node" index.js
+  node --check index.js
+  node --check node_https_handler.js
+
+  # Build the pinned static SWORD library for OpenHarmony. The default Node.js
+  # HTTPS bridge in node-sword-interface replaces SWORD's libcurl transport, so
+  # omit libcurl and keep the addon free of non-system shared library dependencies.
+  patch -d "$sword_dir" -p0 --batch --forward <"$package_dir/patch/sword_globconf.patch"
+  grep -q '^#ADD_DEFINITIONS(-DGLOBCONFPATH' "$sword_dir/CMakeLists.txt"
+  rm -rf "$sword_build_dir"
+  cmake -S "$sword_dir" -B "$sword_build_dir" \
+    -DSWORD_REV=3894 \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DLIBSWORD_LIBRARY_TYPE=Static \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_STANDARD=11 \
+    -DCMAKE_DISABLE_FIND_PACKAGE_ICU=TRUE \
+    -DSWORD_NO_CURL=Yes \
+    -DSWORD_BUILD_UTILS=No \
+    -DSWORD_BUILD_TESTS=No \
+    -DCMAKE_PREFIX_PATH="$brew_prefix" \
+    -DCMAKE_C_FLAGS="-fPIC -DSTDC_HEADERS=1 -I$brew_prefix/include" \
+    -DCMAKE_CXX_FLAGS="-fPIC -I$brew_prefix/include" \
+    -DCMAKE_EXE_LINKER_FLAGS="-L$brew_prefix/lib" \
+    -DBZIP2_INCLUDE_DIR="$brew_prefix/opt/bzip2/include" \
+    -DBZIP2_LIBRARY="$brew_prefix/opt/bzip2/lib/libbz2.a" \
+    -DZLIB_INCLUDE_DIR="$brew_prefix/opt/zlib-ng-compat/include" \
+    -DZLIB_LIBRARY="$brew_prefix/opt/zlib-ng-compat/lib/libz.a" \
+    -DXZ_INCLUDE_DIR="$brew_prefix/opt/xz/include" \
+    -DXZ_LIBRARY="$brew_prefix/opt/xz/lib/liblzma.a"
+  grep -Eq '^SWORD_NO_CURL:[^=]+=Yes$' "$sword_build_dir/CMakeCache.txt"
+  cmake --build "$sword_build_dir" --target sword_static --parallel "$jobs"
+  test -s "$sword_build_dir/libsword.a"
+  test -s "$sword_build_dir/include/swversion.h"
+
+  # Install only the runtime dependencies needed for the N-API headers and the
+  # smoke test; the published package ships the compiled OpenHarmony addon.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+
+  mkdir -p "${addon_path%/*}" "$NPMBUILD_WORK_DIR/objects"
+  rm -f "$NPMBUILD_WORK_DIR"/objects/*.o
+  cxx_flags=(
+    -std=gnu++20
+    -fPIC
+    -O2
+    -DNAPI_DISABLE_CPP_EXCEPTIONS
+    -DBUILDING_NODE_EXTENSION
+    -DNODE_GYP_MODULE_NAME=node_sword_interface
+    -DUSING_UV_SHARED=1
+    -DUSING_V8_SHARED=1
+    "-I$brew_prefix/include/node"
+    "-I$package_dir/node_modules/node-addon-api"
+    "-I$package_dir/src/sword_backend"
+    "-I$package_dir/src/lib"
+    "-I$sword_dir/include"
+    "-I$sword_build_dir/include"
+    "-I$brew_prefix/include"
+  )
+  c_flags=(
+    -fPIC
+    -O2
+    -DSTDC_HEADERS=1
+    "-I$package_dir/src/lib"
+    "-I$sword_dir/include"
+    "-I$sword_build_dir/include"
+    "-I$brew_prefix/include"
+  )
+  for source_file in $(find src/sword_backend src/napi_module -name '*.cpp' | sort); do
+    object_name="$(basename "$source_file" .cpp).o"
+    "$llvm_bin/clang++" "${cxx_flags[@]}" -c "$source_file" -o "$NPMBUILD_WORK_DIR/objects/$object_name"
+  done
+  for source_file in src/lib/unzip/*.c; do
+    object_name="$(basename "$source_file" .c).o"
+    "$llvm_bin/clang" "${c_flags[@]}" -c "$source_file" -o "$NPMBUILD_WORK_DIR/objects/$object_name"
+  done
+
+  # Node exports its bundled zlib symbols, so the addon resolves zlib from the
+  # OpenHarmony Node runtime without linking a non-PIC desktop static archive.
+  "$llvm_bin/clang++" -shared -fPIC -pthread \
+    -o "$package_dir/$addon_path" \
+    "$NPMBUILD_WORK_DIR"/objects/*.o \
+    "$sword_build_dir/libsword.a" \
+    "$brew_prefix/opt/bzip2/lib/libbz2.a" \
+    "$brew_prefix/opt/xz/lib/liblzma.a" \
+    -lm
+  test -s "$addon_path"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_path"
+  chmod 0644 "$addon_path"
+
+  # Exercise the patched loader, the real SWORD backend, module discovery, verse
+  # loading, reference parsing, and search against a local RawText module.
+  node - "$package_dir" "$NPMBUILD_WORK_DIR" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const workDir = path.resolve(process.argv[3]);
+const baseHome = fs.mkdtempSync(path.join(workDir, 'smoke-home-'));
+const home = path.join(baseHome, 'home');
+const swordDir = path.join(home, '.sword');
+const moduleDir = path.join(swordDir, 'modules/texts/rawtext/test');
+fs.mkdirSync(path.join(swordDir, 'mods.d'), { recursive: true });
+fs.mkdirSync(moduleDir, { recursive: true });
+fs.writeFileSync(path.join(swordDir, 'mods.d/test.conf'), [
+  '[Test]',
+  'DataPath=./modules/texts/rawtext/test/',
+  'ModDrv=RawText',
+  'Encoding=UTF-8',
+  'Lang=en',
+  'Version=1.0',
+  'Description=Test Bible',
+  '',
+].join('\n'));
+const verses = [
+  'In the beginning God created the heaven and the earth.',
+  'And the earth was without form, and void.',
+  'And God said, Let there be light: and there was light.',
+];
+let text = '';
+const index = Buffer.alloc(6 * 40000);
+for (const [offset, verse] of verses.entries()) {
+  const start = Buffer.byteLength(text);
+  text += `${verse}\n`;
+  index.writeUInt32LE(start, (4 + offset) * 6);
+  index.writeUInt16LE(Buffer.byteLength(verse), (4 + offset) * 6 + 4);
+}
+fs.writeFileSync(path.join(moduleDir, 'ot'), text);
+fs.writeFileSync(path.join(moduleDir, 'ot.vss'), index);
+fs.writeFileSync(path.join(moduleDir, 'nt'), '');
+fs.writeFileSync(path.join(moduleDir, 'nt.vss'), Buffer.alloc(6 * 40000));
+
+(async () => {
+  const NodeSwordInterface = require(packageDir);
+  const nsi = new NodeSwordInterface(home);
+  assert.match(nsi.getSwordVersion(), /^1\.9\.0/);
+  assert.equal(nsi.getSwordPath(), path.join(home, '.sword'));
+  assert.equal(nsi.repositoryConfigExisting(), false);
+  assert.deepEqual(nsi.getRepoNames(), []);
+  assert.equal(nsi.getAllLocalModules('BIBLE').length, 1);
+  assert.equal(nsi.getLocalModule('Test').name, 'Test');
+  assert.equal(nsi.getLocalModule('Test').description, 'Test Bible');
+  assert.deepEqual(nsi.getBookList('Test'), ['Gen']);
+  assert.equal(nsi.getBookChapterCount('Test', 'Gen'), 50);
+  assert.equal(nsi.getChapterVerseCount('Test', 'Gen', 1), 31);
+  assert.equal(nsi.moduleHasBook('Test', 'Gen'), true);
+  assert.equal(nsi.moduleHasBook('Test', 'John'), false);
+  const chapter = nsi.getChapterText('Test', 'Gen', 1);
+  assert.equal(chapter.length, 31);
+  assert.equal(chapter[0].content, verses[0]);
+  assert.equal(chapter[2].content, verses[2]);
+  assert.deepEqual(nsi.getBookText('Test', 'Gen', 1, 2).map((verse) => verse.content), verses.slice(0, 2));
+  assert.deepEqual(nsi.getReferencesFromReferenceRange('Gen 1:1-3'), ['Gen.1.1', 'Gen.1.2', 'Gen.1.3']);
+  const results = await nsi.getModuleSearchResults('Test', 'beginning');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].bibleBookShortTitle, 'Gen');
+  assert.equal(results[0].chapter, 1);
+  assert.equal(results[0].verseNr, 1);
+  nsi.refreshLocalModules();
+  assert.equal(nsi.getAllLocalModules('BIBLE').length, 1);
+  const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+  assert.ok(
+    sharedObjects.some((file) => file.endsWith('/prebuilds/openharmony-arm64/node_sword_interface.node')),
+    `OpenHarmony prebuild was not loaded: ${sharedObjects.join(', ')}`,
+  );
+  fs.rmSync(baseHome, { recursive: true, force: true });
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+
+  # Desktop-only install scripts and implicit node-gyp builds must not run on
+  # OpenHarmony, where the verified prebuilt addon is shipped in the tarball.
+  manifest_remove_script package.json postinstall install
+  manifest_set_files package.json \
+    index.js \
+    node_https_handler.js \
+    locales.d \
+    prebuilds \
+    API.md \
+    README.md \
+    COPYING
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+grep -q '"gypfile": false' package.json
+  if grep -q '"install"' package.json; then
+    echo 'install script must be removed' >&2
+    exit 1
+  fi
+  if grep -q '"postinstall"' package.json; then
+    echo 'postinstall script must be removed' >&2
+    exit 1
+  fi
+
+  rm -rf node_modules package-lock.json .proto-build build
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e .proto-build
+  test ! -e build
+  test -f index.js
+  test -f node_https_handler.js
+  test -d locales.d
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./prebuilds/openharmony-arm64/node_sword_interface.node" index.js
+  node --check index.js
+  node --check node_https_handler.js
+
+  node - "$addon_path" "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonPath = path.resolve(process.argv[2]);
+const packageDir = path.resolve(process.argv[3]);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts?.install, undefined, 'install script must be removed');
+assert.equal(pkg.scripts?.postinstall, undefined, 'postinstall script must be removed');
+for (const entry of ['index.js', 'node_https_handler.js', 'locales.d', 'prebuilds', 'API.md', 'README.md', 'COPYING']) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(pkg.dependencies?.['async-mutex'], 'async-mutex runtime dependency is missing');
+assert.ok(pkg.dependencies?.['node-html-parser'], 'node-html-parser runtime dependency is missing');
+
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const native = require(addonPath);
+assert.equal(typeof native.NodeSwordInterface, 'function');
+const home = fs.mkdtempSync(path.join(process.env.NPMBUILD_WORK_DIR, 'package-home-'));
+let nsi;
+try {
+  nsi = new native.NodeSwordInterface(home, path.join(packageDir, 'locales.d'), 20000);
+  assert.match(nsi.getSwordVersion(), /^1\.9\.0/);
+  assert.equal(typeof nsi.getBookText, 'function');
+  assert.equal(typeof nsi.getModuleSearchResults, 'function');
+  assert.equal(typeof nsi.unTarGZ, 'function');
+  assert.equal(typeof nsi.unZip, 'function');
+} finally {
+  fs.rmSync(home, { recursive: true, force: true });
+}
+NODE
+}

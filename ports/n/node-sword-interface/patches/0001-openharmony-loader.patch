@@ -1,0 +1,11 @@
+--- a/index.js
++++ b/index.js
+@@ -30,6 +30,8 @@
+   let tempModule = { exports: {} };
+   process.dlopen(tempModule, modulePath);
+   nodeSwordInterfaceModule = tempModule.exports;
++} else if (process.platform === 'openharmony') {
++  nodeSwordInterfaceModule = require('./prebuilds/openharmony-arm64/node_sword_interface.node');
+ } else {
+   nodeSwordInterfaceModule = require('./build/Release/node_sword_interface.node');
+ }
