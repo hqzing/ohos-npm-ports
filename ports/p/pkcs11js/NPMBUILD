@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+pkgname="pkcs11js"
+upstream="pkcs11js"
+version="2.1.7"
+revision=1
+source="https://registry.npmjs.org/pkcs11js/-/pkcs11js-2.1.7.tgz"
+sha256="07779bef46c042a12b4e53ae42656d6d5c2ea3fcc667ca0889445143ed62e3b4"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+tools_dir="$work_dir/tools"
+prebuild_path="prebuilds/openharmony-arm64/pkcs11.node"
+node_gyp_version="12.3.0"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local tools_bin
+
+  cd "$package_dir"
+
+  # Upstream's loader only looks in build/Release. Prefer the packaged
+  # OpenHarmony prebuild while keeping the upstream local-build fallback.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuild-loader.patch"
+  grep -q 'prebuilds' index.js
+  grep -q 'process.platform' index.js
+  grep -q 'build", "Release", "pkcs11.node"' index.js
+  node --check index.js
+
+  # The container toolchain targets aarch64-linux-ohos, so node-gyp compiles
+  # the upstream N-API sources directly for OpenHarmony. Keep node-gyp outside
+  # the package tree so no build tooling is published.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save "node-gyp@${node_gyp_version}"
+  tools_bin="$tools_dir/node_modules/.bin"
+  export PATH="$tools_bin:$PATH"
+
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/pkcs11.node
+
+  mkdir -p "${prebuild_path%/*}"
+  cp build/Release/pkcs11.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+
+  # Ship only the runtime package and the compiled OpenHarmony addon.
+  rm -rf build node_modules package-lock.json src binding.gyp
+
+  manifest_clear_scripts package.json
+  manifest_set_files package.json index.js index.d.ts includes README.md LICENSE prebuilds
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, prebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['index.js', 'index.d.ts', 'includes', 'README.md', 'LICENSE', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `missing published files entry: ${entry}`);
+}
+for (const entry of ['binding.gyp', 'src', 'build']) {
+  assert.ok(!pkg.files.includes(entry), `unexpected published files entry: ${entry}`);
+}
+
+const prebuildPath = path.resolve(prebuild);
+const stat = fs.lstatSync(prebuildPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'prebuild must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'prebuild must not be executable');
+const contents = fs.readFileSync(prebuildPath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'prebuild must be ELF');
+assert.equal(header[4], 2, 'prebuild must be 64-bit ELF');
+assert.equal(header[5], 1, 'prebuild must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'prebuild must target AArch64');
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'prebuild must carry the OpenHarmony ELF note');
+
+const native = require(prebuildPath);
+assert.equal(typeof native.PKCS11, 'function');
+assert.equal(typeof native.CKR_OK, 'number');
+const api = require('./index.js');
+assert.equal(typeof api.PKCS11, 'function');
+assert.equal(api.CKR_OK, 0);
+assert.equal(api.CKM_SHA256, 0x250);
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+});
+assert.ok(loaded.includes(fs.realpathSync(prebuildPath)), 'loader did not select the packaged OpenHarmony prebuild');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test -f includes/pkcs11/pkcs11.h
+  test -f README.md
+  test -f LICENSE
+  test ! -e build
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  grep -q 'prebuilds' index.js
+  grep -q 'process.platform' index.js
+  grep -q 'build", "Release", "pkcs11.node"' index.js
+
+  node - "$version" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, prebuild] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['index.js', 'index.d.ts', 'includes', 'README.md', 'LICENSE', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `missing published files entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
+assert.ok(!pkg.files.includes('src'), 'build sources must not be published');
+assert.ok(!fs.existsSync('binding.gyp'), 'binding.gyp must not trigger install-time node-gyp rebuild');
+assert.ok(!fs.existsSync('build'), 'local build tree must not be published');
+
+const prebuildPath = path.resolve(prebuild);
+const stat = fs.lstatSync(prebuildPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'prebuild must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'prebuild must not be executable');
+const contents = fs.readFileSync(prebuildPath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'prebuild must be ELF');
+assert.equal(header[4], 2, 'prebuild must be 64-bit ELF');
+assert.equal(header[5], 1, 'prebuild must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'prebuild must target AArch64');
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'prebuild must carry the OpenHarmony ELF note');
+
+const native = require(prebuildPath);
+assert.equal(typeof native.PKCS11, 'function');
+assert.equal(typeof native.CKR_OK, 'number');
+const api = require('./index.js');
+assert.equal(typeof api.PKCS11, 'function');
+assert.equal(typeof api.Pkcs11Error, 'function');
+assert.equal(api.CKR_OK, 0);
+assert.equal(api.CKM_SHA256, 0x250);
+assert.equal(Object.getPrototypeOf(api.PKCS11), native.PKCS11);
+const loaded = process.report.getReport().sharedObjects.map((file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+});
+assert.ok(loaded.includes(fs.realpathSync(prebuildPath)), 'loader did not select the packaged OpenHarmony prebuild');
+NODE
+}

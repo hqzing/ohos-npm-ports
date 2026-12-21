@@ -1,0 +1,28 @@
+--- a/index.js
++++ b/index.js
+@@ -1,2 +1,24 @@
+-const pkcs11 = require("./build/Release/pkcs11.node");
++const path = require("node:path");
++
++function loadBinding() {
++  const candidates = [
++    path.join(__dirname, "prebuilds", `${process.platform}-${process.arch}`, "pkcs11.node"),
++    path.join(__dirname, "build", "Release", "pkcs11.node"),
++  ];
++  let lastError;
++  for (const candidate of candidates) {
++    try {
++      return require(candidate);
++    } catch (error) {
++      if (error && error.code === "MODULE_NOT_FOUND") {
++        lastError = error;
++        continue;
++      }
++      throw error;
++    }
++  }
++  throw lastError;
++}
++
++const pkcs11 = loadBinding();
+ const util = require("node:util");
