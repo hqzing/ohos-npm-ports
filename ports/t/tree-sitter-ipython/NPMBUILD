@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter-ipython"
+upstream="tree-sitter-ipython"
+version="1.1.2"
+revision=1
+source="https://registry.npmjs.org/tree-sitter-ipython/-/tree-sitter-ipython-1.1.2.tgz"
+sha256="d93a7ab60fd85f74af97ed6b4152700286806ba819771f6ecb931cb246a2f59a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/tree-sitter-ipython.node"
+
+  cd "$source_dir"
+
+  # Upstream ships prebuilds only for desktop platforms. Build the N-API
+  # grammar binding from source with the container's OpenHarmony arm64
+  # toolchain and place it in the prebuilds slot resolved by node-gyp-build.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+  test -s build/Release/tree_sitter_ipython_binding.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_ipython_binding.node "$prebuild"
+  llvm-strip --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  # Remove the local build tree so loader checks exercise the packaged prebuild
+  # layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  # binding.gyp selects the non-Windows C11/C++17 branch, which also applies to
+  # OpenHarmony, so no platform patch is needed.
+  grep -q "OS!='win'" binding.gyp
+  grep -q -- "-std=c11" binding.gyp
+  grep -q -- "-std=c++17" binding.gyp
+  node --check bindings/node/index.js
+
+  # Verify the packaged layout: AArch64 ELF addon, loader resolution, and the
+  # exported grammar metadata and queries used by tree-sitter consumers.
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('prebuilds/**'));
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'tree-sitter-ipython.node');
+const stat = fs.lstatSync(expected);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const addon = require('./');
+assert.equal(addon, require(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(addon.name, 'ipython');
+assert.equal(typeof addon.language, 'object');
+assert.ok(Array.isArray(addon.nodeTypeInfo));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'cell_magic'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'line_magic'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'shell_escape'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'function_definition'));
+assert.match(fs.readFileSync('queries/highlights.scm', 'utf8'), /\(cell_magic/);
+assert.match(fs.readFileSync('queries/injections.scm', 'utf8'), /injection\.language/);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+
+  cd "$package_dir"
+
+  test -f prebuilds/openharmony-arm64/tree-sitter-ipython.node
+  test ! -L prebuilds/openharmony-arm64/tree-sitter-ipython.node
+  test ! -e build
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/tree-sitter-ipython.node"
+    test ! -L "prebuilds/${platform}/tree-sitter-ipython.node"
+  done
+
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.types, 'bindings/node');
+assert.equal(pkg.exports?.['.']?.require, './bindings/node/index.js');
+assert.equal(pkg.exports?.['./grammar'], './grammar.js');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['grammar.js', 'binding.gyp', 'prebuilds/**', 'bindings/node/*', 'queries/*', 'src/**', 'tree-sitter.json']) {
+  assert.ok(pkg.files.includes(entry), `package files is missing ${entry}`);
+}
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.peerDependencies?.['tree-sitter']);
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+const prebuild = 'prebuilds/openharmony-arm64/tree-sitter-ipython.node';
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const expected = path.join(process.cwd(), prebuild);
+const resolved = require('node-gyp-build').path(process.cwd());
+assert.equal(path.resolve(resolved), expected);
+const addon = require('./');
+assert.equal(addon, require(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(addon.name, 'ipython');
+assert.equal(typeof addon.language, 'object');
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'cell_magic'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'line_magic'));
+assert.ok(addon.nodeTypeInfo.some((node) => node.type === 'shell_escape'));
+for (const file of ['LICENSE', 'README.md', 'grammar.js', 'binding.gyp', 'tree-sitter.json', 'bindings/node/index.js', 'bindings/node/index.d.ts', 'src/parser.c', 'src/scanner.c', 'src/node-types.json', 'queries/highlights.scm', 'queries/injections.scm']) {
+  assert.ok(fs.statSync(file).isFile(), `missing package file: ${file}`);
+}
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
