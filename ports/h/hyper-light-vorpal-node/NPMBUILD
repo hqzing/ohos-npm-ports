@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+pkgname="hyper-light-vorpal-node"
+upstream="@hyper-light/vorpal-node"
+version="0.12.1"
+revision=1
+source="https://registry.npmjs.org/@hyper-light/vorpal-node/-/vorpal-node-${version}.tgz"
+sha256="c310736fb270c534b9a4f81978567103180ea4fdc3d8247d88d447dee9920578"
+resource "upstream_source" \
+  "https://codeload.github.com/hyper-light/vorpal/tar.gz/refs/tags/v${version}" \
+  "9fce9044d73bae3d174921e2baffe19697d7f51df7a86f3508b6cf2b419c9be6"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+target_dir="$build_dir/target"
+native_binary="vorpal-napi.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-2}"
+
+  cd "$source_dir"
+  # The container rustc targets aarch64-unknown-linux-ohos directly, so build
+  # the napi-rs cdylib from the matching upstream tag without cross-compiling.
+  rm -f rust-toolchain.toml
+  CARGO_TARGET_DIR="$target_dir" cargo build --locked --release -p vorpal-napi -j "$jobs"
+  test -s "$target_dir/release/libvorpal_napi.so"
+
+  cd "$package_dir"
+  # Upstream's generated loader probes ./vorpal-napi.openharmony-arm64.node
+  # before falling back to the optional @hyper-light/vorpal-node-* packages.
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+  cp "$target_dir/release/libvorpal_napi.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  # Local/temporary registry publishing must not be redirected to npmjs.org.
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const manifestPath = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+if (pkg.publishConfig && Object.hasOwn(pkg.publishConfig, 'registry')) {
+  delete pkg.publishConfig.registry;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+  fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+}
+NODE
+
+  node --check index.js
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binaryName),
+  'OpenHarmony native binding must be published');
+assert.equal(pkg.scripts?.prepublishOnly, undefined,
+  'prepublishOnly must not require the upstream NAPI-RS CLI');
+assert.equal(pkg.publishConfig?.registry, undefined,
+  'upstream publish registry must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@hyper-light/vorpal-node-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must remain pinned to upstream ${version}`);
+}
+const binaryPath = path.resolve(binaryName);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const api = require(process.cwd());
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(loaded.some((file) => path.resolve(file) === binaryPath),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`);
+assert.equal(typeof api.parse, 'function');
+const root = api.parse(api.Lang.JavaScript, 'const answer = 40 + 2;').root();
+const match = root.find('const $NAME = $A + $B');
+assert.ok(match);
+assert.equal(match.getMatch('NAME').text(), 'answer');
+assert.equal(match.getMatch('A').text(), '40');
+assert.equal(match.getMatch('B').text(), '2');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./${native_binary}" index.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const binaryPath = path.resolve(binaryName);
+
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binaryName),
+  'OpenHarmony native binding must be published');
+assert.ok(pkg.files.includes('index.js'), 'JavaScript loader must be published');
+assert.ok(pkg.files.includes('index.d.ts'), 'Type declarations must be published');
+assert.equal(pkg.scripts?.prepublishOnly, undefined,
+  'prepublishOnly must not require the upstream NAPI-RS CLI');
+assert.equal(pkg.publishConfig?.registry, undefined,
+  'upstream publish registry must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@hyper-light/vorpal-node-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must remain pinned to upstream ${version}`);
+}
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const api = require(process.cwd());
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(loaded.some((file) => path.resolve(file) === binaryPath),
+  `loader did not select the packaged OpenHarmony binding: ${loaded.join(', ')}`);
+for (const name of [
+  'parse',
+  'parseAsync',
+  'parseFiles',
+  'findInFiles',
+  'pattern',
+  'kind',
+  'indexBuild',
+  'indexBuildAsync',
+  'indexBuildReport',
+  'indexBuildReportAsync',
+  'indexSearch',
+  'indexSearchAsync',
+  'indexSearchRanked',
+  'indexSearchRankedAsync',
+  'indexGraph',
+  'indexGraphAsync',
+  'indexNode',
+  'indexNodeAsync',
+  'indexTune',
+  'indexTuneAsync',
+  'registerDynamicLanguage',
+  'semanticDisable',
+  'semanticEnable',
+  'semanticEnableAsync',
+  'semanticInstall',
+  'semanticInstallAsync',
+]) {
+  assert.equal(typeof api[name], 'function', `missing native export ${name}`);
+}
+assert.equal(typeof api.Index, 'function', 'missing Index export');
+assert.equal(api.Lang.JavaScript, 'JavaScript');
+assert.equal(api.Lang.TypeScript, 'TypeScript');
+const code = 'function log(x) { console.log(x); }';
+const root = api.parse(api.Lang.JavaScript, code).root();
+const call = root.find('console.log($ARG)');
+assert.ok(call);
+assert.equal(call.getMatch('ARG').text(), 'x');
+assert.equal(
+  root.commitEdits([call.replace(`logger.info(${call.getMatch('ARG').text()})`)]),
+  'function log(x) { logger.info(x); }',
+);
+NODE
+}
