@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+pkgname="ngrok-ngrok-darwin-universal"
+upstream="@ngrok/ngrok-darwin-universal"
+version="1.8.1"
+revision=1
+source="https://registry.npmjs.org/@ngrok/ngrok-darwin-universal/-/ngrok-darwin-universal-${version}.tgz"
+sha256="12694b45bd90fd0915bec4cb636b7b4b5ed4bfe2c71d74c5922e3c6e3ea01736"
+resource "source_archive" \
+  "https://codeload.github.com/ngrok/ngrok-javascript/tar.gz/refs/tags/v${version}" \
+  "2dc19e52b6f07433620693f9d1c81b41fcee0b51098f7e1a069dc471af9274a0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/source"
+native_binary="ngrok.openharmony-arm64.node"
+legacy_binary="ngrok.darwin-universal.node"
+
+prepare() {
+  # aws-lc-sys builds its bundled AWS-LC library through CMake.
+  brew install -y cmake
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v llvm-strip >/dev/null
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Upstream publishes only the macOS universal N-API prebuild. Build the
+  # pinned napi-rs binding from its source tag with the container's
+  # OpenHarmony Rust host and package the resulting AArch64 cdylib.
+  cd "$source_dir"
+  export CARGO_HOME="$work_dir/cargo-home"
+  export CARGO_TARGET_DIR="$work_dir/target"
+  export CMAKE_POLICY_VERSION_MINIMUM=3.5
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libngrok_javascript.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libngrok_javascript.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  # Replace the macOS platform metadata with an OpenHarmony arm64 package
+  # pointing at the source-built N-API addon.
+  manifest_set_files package.json "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = binary;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+  cat > README.md <<'README'
+# `@ngrok/ngrok-darwin-universal`
+
+This is the **OpenHarmony arm64** binary for `@ngrok/ngrok`, built from source.
+README
+
+  test ! -e "$legacy_binary"
+  grep -q '"main": "ngrok.openharmony-arm64.node"' package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF '"ngrok.openharmony-arm64.node"' package.json
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve(binary));
+assert.equal(typeof addon.SessionBuilder, 'function');
+assert.equal(typeof addon.forward, 'function');
+const builder = new addon.SessionBuilder();
+assert.equal(builder.reconnectBackoff(50, 1000), builder);
+assert.throws(() => builder.reconnectBackoff(0, 1000), /start must be at least 1 ms/);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f README.md
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!pkg.files.includes('ngrok.darwin-universal.node'), 'macOS universal binary must not be published');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must not be present');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve('.'));
+assert.equal(typeof addon.SessionBuilder, 'function');
+assert.equal(typeof addon.HttpListenerBuilder, 'function');
+const builder = new addon.SessionBuilder();
+assert.equal(builder.authtoken('package-check'), builder);
+assert.throws(() => builder.reconnectMaxAttempts(0), /from 1 to 4294967295/);
+JS
+}
