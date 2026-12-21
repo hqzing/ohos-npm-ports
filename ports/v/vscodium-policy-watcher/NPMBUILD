@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+pkgname="vscodium-policy-watcher"
+upstream="@vscodium/policy-watcher"
+version="1.6.0-267136"
+revision=1
+source="https://registry.npmjs.org/@vscodium/policy-watcher/-/policy-watcher-1.6.0-267136.tgz"
+sha256="bab533c0574fc4f84d35f9a47a3fbb0d9cf7848c74ed1abca346b83fc43c9857"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_binary="build/Release/vscodium-policy-watcher.node"
+
+prepare() {
+  extract_source "$package_dir"
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang 15 lacks. Use llvm@22 to match the libc++ ABI of the Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+}
+
+build() {
+  local brew_prefix llvm_bin
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-backend.patch"
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'OS=="openharmony"' binding.gyp
+  grep -q 'src/openharmony/PolicyWatcher.cc' binding.gyp
+  grep -q 'SetPolicyPath' src/main.cc
+  test -s src/openharmony/PolicyWatcher.cc
+
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --no-save node-gyp
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$native_binary"
+
+  "$llvm_bin/llvm-strip" --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Verify the freshly built addon and the upstream loader wiring before packing.
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(process.argv[2]);
+const addon = require(path.join(root, 'build/Release/vscodium-policy-watcher.node'));
+assert.equal(typeof addon, 'function');
+assert.match(Function.prototype.toString.call(addon), /\[native code\]/);
+assert.throws(() => addon(), /Expected 3 arguments/);
+assert.throws(
+  () => addon('Vendor', 'Product', {}, () => {}, { policyPath: 42 }),
+  /Expected options\.policyPath to be string/,
+);
+const api = require(root);
+assert.equal(api.createWatcher, addon);
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file.endsWith('/build/Release/vscodium-policy-watcher.node')),
+  'the OpenHarmony addon was not loaded by the upstream loader',
+);
+NODE
+
+  mv "$native_binary" "$NPMBUILD_WORK_DIR/${pkgname}.node"
+  rm -rf build node_modules package-lock.json binding.gyp src
+
+  manifest_set_files package.json index.js index.d.ts "$native_binary" LICENSE README.md
+  manifest_clear_scripts package.json
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  mkdir -p "$(dirname "$native_binary")"
+  mv "$NPMBUILD_WORK_DIR/${pkgname}.node" "$native_binary"
+  test -s "$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build/Release/obj.target
+  test ! -e binding.gyp
+  test ! -e src
+  test ! -e node_modules
+  node --check index.js
+  grep -q "require('bindings')('vscodium-policy-watcher')" index.js
+  grep -q 'policyPath?: string' index.d.ts
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const nativeBinary = process.argv[2];
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', nativeBinary, 'LICENSE', 'README.md']);
+assert.equal(typeof pkg.dependencies?.bindings, 'string');
+assert.equal(typeof pkg.dependencies?.['node-addon-api'], 'string');
+
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'addon must be an ELF file');
+assert.equal(header[4], 2, 'addon must be 64-bit');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const addon = require(path.resolve(nativeBinary));
+assert.equal(typeof addon, 'function');
+assert.match(Function.prototype.toString.call(addon), /\[native code\]/);
+assert.throws(() => addon(), /Expected 3 arguments/);
+assert.throws(() => addon('v', 'p', { Mode: { type: 'unknown' } }, () => {}), /Unknown policy type/);
+console.log('OpenHarmony addon layout, ELF target, loader wiring, and exports OK');
+NODE
+}

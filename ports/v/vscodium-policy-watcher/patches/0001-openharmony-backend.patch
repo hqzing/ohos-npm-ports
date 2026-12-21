@@ -1,0 +1,835 @@
+diff -ruN a/binding.gyp b/binding.gyp
+--- a/binding.gyp	1985-10-26 08:15:00.000000000 +0000
++++ b/binding.gyp	2026-12-21 16:55:51.010197664 +0000
+@@ -1,4 +1,7 @@
+ {
++    "variables": {
++        "is_openharmony%": "<!(node -p \"process.platform === 'openharmony' ? 'true' : 'false'\")"
++    },
+     "targets": [
+         {
+             "target_name": "vscodium-policy-watcher",
+@@ -50,7 +53,7 @@
+                         "ARCHS": ["arm64"]
+                     }
+                 }],
+-                ['OS=="linux"', {
++                ['OS=="linux" and is_openharmony=="false"', {
+                     "sources": [
+                         "src/linux/PolicyWatcher.cc",
+                     ],
+@@ -59,6 +62,17 @@
+                     ],
+                     "cflags": [
+                         "-O2", "-fstack-protector-strong"
++                    ]
++                }],
++                ['OS=="openharmony" or is_openharmony=="true"', {
++                    "sources": [
++                        "src/openharmony/PolicyWatcher.cc",
++                    ],
++                    "defines": [
++                        "OPENHARMONY",
++                    ],
++                    "cflags": [
++                        "-O2", "-fstack-protector-strong"
+                     ]
+                 }],
+                 ["OS=='win'", {
+diff -ruN a/index.d.ts b/index.d.ts
+--- a/index.d.ts	1985-10-26 08:15:00.000000000 +0000
++++ b/index.d.ts	2026-12-21 16:55:51.010969477 +0000
+@@ -20,6 +20,8 @@
+ export interface WatcherOptions {
+   /** Windows only: custom registry key path. Defaults to `Software\Policies\Microsoft\<productName>`. */
+   registryPath?: string;
++  /** OpenHarmony only: custom JSON policy file path. Defaults to `/etc/openharmony/policies/<vendorName>/<productName>.json`. */
++  policyPath?: string;
+ }
+
+ export type PolicyUpdate<T extends Policies> = {
+diff -ruN a/src/PolicyWatcher.hh b/src/PolicyWatcher.hh
+--- a/src/PolicyWatcher.hh	1985-10-26 08:15:00.000000000 +0000
++++ b/src/PolicyWatcher.hh	2026-12-21 16:55:51.011798419 +0000
+@@ -19,6 +19,13 @@
+ #include <CoreServices/CoreServices.h>
+ #endif
+
++#ifdef OPENHARMONY
++#include <condition_variable>
++#include <memory>
++#include <mutex>
++class OpenHarmonyPolicyStore;
++#endif
++
+ using namespace Napi;
+
+ class PolicyWatcher : public AsyncProgressQueueWorker<const Policy *>
+@@ -43,6 +50,10 @@
+   void OnOK();
+   void Dispose();
+
++#ifdef OPENHARMONY
++  void SetPolicyPath(const std::string &path);
++#endif
++
+ protected:
+   std::string vendorName;
+   std::string productName;
+@@ -59,6 +70,14 @@
+   bool disposed;
+ #endif
+
++#ifdef OPENHARMONY
++  std::string policyPath;
++  std::shared_ptr<OpenHarmonyPolicyStore> policyStore;
++  std::mutex mutex;
++  std::condition_variable condition;
++  bool disposed;
++#endif
++
+ };
+
+ #endif
+diff -ruN a/src/main.cc b/src/main.cc
+--- a/src/main.cc	1985-10-26 08:15:00.000000000 +0000
++++ b/src/main.cc	2026-12-21 17:06:25.292150810 +0000
+@@ -5,6 +5,7 @@
+
+ #include <napi.h>
+ #include <algorithm>
++#include <memory>
+ #include <vector>
+
+ #include "Policy.hh"
+@@ -23,7 +24,7 @@
+ {
+   auto env = info.Env();
+
+-#if !defined(WINDOWS) && !defined(MACOS)
++#if !defined(WINDOWS) && !defined(MACOS) && !defined(OPENHARMONY)
+   throw TypeError::New(env, "Unsupported platform");
+ #endif
+
+@@ -39,6 +40,9 @@
+     throw TypeError::New(env, "Expected fourth arg to be function");
+
+   std::string registryPath;
++#ifdef OPENHARMONY
++  std::string policyPath;
++#endif
+
+   if (info.Length() > 4 && !info[4].IsUndefined())
+   {
+@@ -55,10 +59,26 @@
+
+       registryPath = rawRegistryPath.As<String>();
+     }
++
++#ifdef OPENHARMONY
++    auto rawPolicyPath = rawOptions.Get("policyPath");
++
++    if (!rawPolicyPath.IsUndefined())
++    {
++      if (!rawPolicyPath.IsString())
++        throw TypeError::New(env, "Expected options.policyPath to be string");
++
++      policyPath = rawPolicyPath.As<String>();
++    }
++#endif
+   }
+
+   auto rawPolicies = info[2].As<Object>();
+-  auto watcher = new PolicyWatcher(info[0].As<String>(), info[1].As<String>(), info[3].As<Function>(), registryPath);
++  std::unique_ptr<PolicyWatcher> watcher(
++      new PolicyWatcher(info[0].As<String>(), info[1].As<String>(), info[3].As<Function>(), registryPath));
++#ifdef OPENHARMONY
++  watcher->SetPolicyPath(policyPath);
++#endif
+
+   for (auto const &item : rawPolicies)
+   {
+@@ -106,9 +126,10 @@
+   }
+
+   watcher->Queue();
++  auto rawWatcher = watcher.release();
+
+   auto result = Object::New(env);
+-  result.Set(String::New(env, "dispose"), Function::New(env, DisposeWatcher, "disposeWatcher", watcher));
++  result.Set(String::New(env, "dispose"), Function::New(env, DisposeWatcher, "disposeWatcher", rawWatcher));
+
+   return result;
+ }
+@@ -118,4 +139,4 @@
+   return Function::New(env, CreateWatcher, "createWatcher");
+ }
+
+-NODE_API_MODULE(vscodepolicy, Init)
+\ No newline at end of file
++NODE_API_MODULE(vscodepolicy, Init)
+diff -ruN a/src/openharmony/PolicyWatcher.cc b/src/openharmony/PolicyWatcher.cc
+--- a/src/openharmony/PolicyWatcher.cc	1970-01-01 00:00:00.000000000 +0000
++++ b/src/openharmony/PolicyWatcher.cc	2026-12-21 16:55:51.013981172 +0000
+@@ -0,0 +1,661 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++#include "../PolicyWatcher.hh"
++
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <fstream>
++#include <map>
++#include <memory>
++#include <optional>
++#include <sstream>
++#include <string>
++#include <string_view>
++#include <variant>
++#include <vector>
++
++using namespace Napi;
++
++class OpenHarmonyPolicyStore
++{
++public:
++  enum class ValueType
++  {
++    Null,
++    Boolean,
++    Number,
++    String,
++    Other
++  };
++
++  struct Value
++  {
++    ValueType type = ValueType::Null;
++    bool boolean = false;
++    double number = 0;
++    std::string string;
++  };
++
++  explicit OpenHarmonyPolicyStore(std::string path)
++      : path_(std::move(path))
++  {
++  }
++
++  void Reload()
++  {
++    values_ = Read(path_);
++  }
++
++  std::optional<Value> Lookup(const std::string &name) const
++  {
++    if (!values_.has_value())
++      return std::nullopt;
++
++    auto entry = values_->find(name);
++    if (entry == values_->end())
++      return std::nullopt;
++
++    return entry->second;
++  }
++
++private:
++  using Map = std::map<std::string, Value>;
++
++  class Parser
++  {
++  public:
++    explicit Parser(std::string_view input)
++        : input_(input)
++    {
++    }
++
++    bool Parse(Map &result)
++    {
++      SkipWhitespace();
++      if (!Consume('{'))
++        return false;
++
++      SkipWhitespace();
++      if (Consume('}'))
++      {
++        SkipWhitespace();
++        return AtEnd();
++      }
++
++      while (true)
++      {
++        SkipWhitespace();
++        std::string key;
++        if (!ParseString(key))
++          return false;
++
++        SkipWhitespace();
++        if (!Consume(':'))
++          return false;
++
++        SkipWhitespace();
++        Value value;
++        if (!ParseValue(value, 0))
++          return false;
++        result[std::move(key)] = std::move(value);
++
++        SkipWhitespace();
++        if (Consume(','))
++          continue;
++        if (Consume('}'))
++          break;
++        return false;
++      }
++
++      SkipWhitespace();
++      return AtEnd();
++    }
++
++  private:
++    static constexpr int kMaxDepth = 64;
++
++    bool AtEnd() const
++    {
++      return pos_ >= input_.size();
++    }
++
++    char Peek() const
++    {
++      return pos_ < input_.size() ? input_[pos_] : '\0';
++    }
++
++    bool Consume(char expected)
++    {
++      if (Peek() != expected)
++        return false;
++      ++pos_;
++      return true;
++    }
++
++    void SkipWhitespace()
++    {
++      while (pos_ < input_.size())
++      {
++        const char c = input_[pos_];
++        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
++          break;
++        ++pos_;
++      }
++    }
++
++    static bool IsDigit(char c)
++    {
++      return c >= '0' && c <= '9';
++    }
++
++    static int HexDigit(char c)
++    {
++      if (c >= '0' && c <= '9')
++        return c - '0';
++      if (c >= 'a' && c <= 'f')
++        return c - 'a' + 10;
++      if (c >= 'A' && c <= 'F')
++        return c - 'A' + 10;
++      return -1;
++    }
++
++    static void AppendUtf8(std::string &out, uint32_t codePoint)
++    {
++      if (codePoint <= 0x7F)
++      {
++        out.push_back(static_cast<char>(codePoint));
++      }
++      else if (codePoint <= 0x7FF)
++      {
++        out.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
++        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
++      }
++      else if (codePoint <= 0xFFFF)
++      {
++        out.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
++        out.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
++      }
++      else
++      {
++        out.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
++        out.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
++        out.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
++      }
++    }
++
++    bool ParseHex4(uint32_t &value)
++    {
++      if (pos_ + 4 > input_.size())
++        return false;
++
++      value = 0;
++      for (int index = 0; index < 4; ++index)
++      {
++        const int digit = HexDigit(input_[pos_ + index]);
++        if (digit < 0)
++          return false;
++        value = (value << 4) | static_cast<uint32_t>(digit);
++      }
++      pos_ += 4;
++      return true;
++    }
++
++    bool ParseString(std::string &out)
++    {
++      if (!Consume('"'))
++        return false;
++
++      out.clear();
++      while (pos_ < input_.size())
++      {
++        const unsigned char c = static_cast<unsigned char>(input_[pos_++]);
++        if (c == '"')
++          return true;
++        if (c < 0x20)
++          return false;
++        if (c != '\\')
++        {
++          out.push_back(static_cast<char>(c));
++          continue;
++        }
++        if (AtEnd())
++          return false;
++
++        const char escaped = input_[pos_++];
++        switch (escaped)
++        {
++        case '"':
++        case '\\':
++        case '/':
++          out.push_back(escaped);
++          break;
++        case 'b':
++          out.push_back('\b');
++          break;
++        case 'f':
++          out.push_back('\f');
++          break;
++        case 'n':
++          out.push_back('\n');
++          break;
++        case 'r':
++          out.push_back('\r');
++          break;
++        case 't':
++          out.push_back('\t');
++          break;
++        case 'u':
++        {
++          uint32_t codePoint = 0;
++          if (!ParseHex4(codePoint))
++            return false;
++          if (codePoint >= 0xD800 && codePoint <= 0xDBFF)
++          {
++            if (pos_ + 2 > input_.size() || input_[pos_] != '\\' || input_[pos_ + 1] != 'u')
++              return false;
++            pos_ += 2;
++            uint32_t low = 0;
++            if (!ParseHex4(low) || low < 0xDC00 || low > 0xDFFF)
++              return false;
++            codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
++          }
++          else if (codePoint >= 0xDC00 && codePoint <= 0xDFFF)
++          {
++            return false;
++          }
++          AppendUtf8(out, codePoint);
++          break;
++        }
++        default:
++          return false;
++        }
++      }
++      return false;
++    }
++
++    bool ParseNumber(double &out)
++    {
++      const size_t start = pos_;
++      if (Peek() == '-')
++        ++pos_;
++
++      if (Peek() == '0')
++      {
++        ++pos_;
++      }
++      else
++      {
++        if (!IsDigit(Peek()) || Peek() == '0')
++          return false;
++        while (IsDigit(Peek()))
++          ++pos_;
++      }
++
++      if (Peek() == '.')
++      {
++        ++pos_;
++        if (!IsDigit(Peek()))
++          return false;
++        while (IsDigit(Peek()))
++          ++pos_;
++      }
++
++      if (Peek() == 'e' || Peek() == 'E')
++      {
++        ++pos_;
++        if (Peek() == '+' || Peek() == '-')
++          ++pos_;
++        if (!IsDigit(Peek()))
++          return false;
++        while (IsDigit(Peek()))
++          ++pos_;
++      }
++
++      const std::string text(input_.substr(start, pos_ - start));
++      char *end = nullptr;
++      errno = 0;
++      const double value = std::strtod(text.c_str(), &end);
++      if (errno == ERANGE || end != text.c_str() + text.size() || !std::isfinite(value))
++        return false;
++
++      out = value;
++      return true;
++    }
++
++    bool MatchLiteral(std::string_view literal)
++    {
++      if (input_.substr(pos_, literal.size()) != literal)
++        return false;
++      pos_ += literal.size();
++      return true;
++    }
++
++    bool SkipComposite(char opening, int depth)
++    {
++      if (depth >= kMaxDepth)
++        return false;
++
++      const char closing = opening == '{' ? '}' : ']';
++      ++pos_;
++      SkipWhitespace();
++      if (Consume(closing))
++        return true;
++
++      while (true)
++      {
++        SkipWhitespace();
++        if (opening == '{')
++        {
++          std::string key;
++          if (!ParseString(key))
++            return false;
++          SkipWhitespace();
++          if (!Consume(':'))
++            return false;
++          SkipWhitespace();
++        }
++
++        Value ignored;
++        if (!ParseValue(ignored, depth + 1))
++          return false;
++
++        SkipWhitespace();
++        if (Consume(','))
++          continue;
++        return Consume(closing);
++      }
++    }
++
++    bool ParseValue(Value &out, int depth)
++    {
++      if (AtEnd())
++        return false;
++
++      const char c = Peek();
++      if (c == '"')
++      {
++        out.type = ValueType::String;
++        return ParseString(out.string);
++      }
++      if (c == '-' || IsDigit(c))
++      {
++        out.type = ValueType::Number;
++        return ParseNumber(out.number);
++      }
++      if (c == '{' || c == '[')
++      {
++        out.type = ValueType::Other;
++        return SkipComposite(c, depth);
++      }
++      if (c == 't')
++      {
++        if (!MatchLiteral("true"))
++          return false;
++        out.type = ValueType::Boolean;
++        out.boolean = true;
++        return true;
++      }
++      if (c == 'f')
++      {
++        if (!MatchLiteral("false"))
++          return false;
++        out.type = ValueType::Boolean;
++        out.boolean = false;
++        return true;
++      }
++      if (c == 'n')
++      {
++        if (!MatchLiteral("null"))
++          return false;
++        out.type = ValueType::Null;
++        return true;
++      }
++      return false;
++    }
++
++    std::string_view input_;
++    size_t pos_ = 0;
++  };
++
++  static std::optional<Map> Read(const std::string &path)
++  {
++    std::ifstream input(path, std::ios::binary);
++    if (!input.is_open())
++      return std::nullopt;
++
++    std::ostringstream buffer;
++    buffer << input.rdbuf();
++    if (input.bad())
++      return std::nullopt;
++
++    const std::string source = buffer.str();
++    Parser parser(source);
++    Map values;
++    if (!parser.Parse(values))
++      return std::nullopt;
++    return values;
++  }
++
++  std::string path_;
++  std::optional<Map> values_;
++};
++
++namespace
++{
++
++using OpenHarmonyPolicyValue = std::variant<bool, double, std::string>;
++
++class OpenHarmonyPolicy : public Policy
++{
++public:
++  OpenHarmonyPolicy(
++      const std::string &name,
++      std::shared_ptr<OpenHarmonyPolicyStore> store,
++      std::vector<std::string> types)
++      : Policy(name),
++        store_(std::move(store)),
++        types_(std::move(types))
++  {
++  }
++
++  PolicyRefreshResult refresh() override
++  {
++    auto next = read();
++    if (value_ == next)
++      return value_.has_value() ? PolicyRefreshResult::Unchanged : PolicyRefreshResult::NotSet;
++
++    const bool removed = value_.has_value() && !next.has_value();
++    value_ = std::move(next);
++    return removed ? PolicyRefreshResult::Removed : PolicyRefreshResult::Updated;
++  }
++
++  Value getValue(Env env) const override
++  {
++    if (!value_.has_value())
++      return env.Undefined();
++    if (std::holds_alternative<bool>(*value_))
++      return Boolean::New(env, std::get<bool>(*value_));
++    if (std::holds_alternative<double>(*value_))
++      return Number::New(env, std::get<double>(*value_));
++    return String::New(env, std::get<std::string>(*value_));
++  }
++
++private:
++  bool accepts(const char *type) const
++  {
++    return std::find(types_.begin(), types_.end(), type) != types_.end();
++  }
++
++  std::optional<OpenHarmonyPolicyValue> read() const
++  {
++    const auto raw = store_->Lookup(name);
++    if (!raw.has_value())
++      return std::nullopt;
++
++    if (raw->type == OpenHarmonyPolicyStore::ValueType::Boolean && accepts("boolean"))
++      return OpenHarmonyPolicyValue(raw->boolean);
++    if (raw->type == OpenHarmonyPolicyStore::ValueType::Number && accepts("number"))
++      return OpenHarmonyPolicyValue(raw->number);
++    if (raw->type == OpenHarmonyPolicyStore::ValueType::String && accepts("string"))
++      return OpenHarmonyPolicyValue(raw->string);
++    return std::nullopt;
++  }
++
++  std::shared_ptr<OpenHarmonyPolicyStore> store_;
++  std::vector<std::string> types_;
++  std::optional<OpenHarmonyPolicyValue> value_;
++};
++
++std::string SanitizePathSegment(const std::string &value)
++{
++  std::string result;
++  result.reserve(value.size());
++  for (const char c : value)
++  {
++    if ((c >= 'a' && c <= 'z') ||
++        (c >= 'A' && c <= 'Z') ||
++        (c >= '0' && c <= '9') ||
++        c == '.' || c == '_' || c == '-')
++    {
++      result.push_back(c);
++    }
++    else
++    {
++      result.push_back('_');
++    }
++  }
++  if (result.empty() || result == "." || result == "..")
++    return "_";
++  return result;
++}
++
++std::string DefaultPolicyPath(const std::string &vendorName, const std::string &productName)
++{
++  return "/etc/openharmony/policies/" + SanitizePathSegment(vendorName) + "/" +
++         SanitizePathSegment(productName) + ".json";
++}
++
++} // namespace
++
++PolicyWatcher::PolicyWatcher(std::string vendorName, std::string productName, const Function &okCallback)
++    : AsyncProgressQueueWorker(okCallback),
++      vendorName(std::move(vendorName)),
++      productName(std::move(productName)),
++      disposed(false)
++{
++}
++
++PolicyWatcher::~PolicyWatcher()
++{
++}
++
++void PolicyWatcher::SetPolicyPath(const std::string &path)
++{
++  policyPath = path.empty() ? DefaultPolicyPath(vendorName, productName) : path;
++  policyStore = std::make_shared<OpenHarmonyPolicyStore>(policyPath);
++}
++
++void PolicyWatcher::AddStringPolicy(const std::string name)
++{
++  if (!policyStore)
++    SetPolicyPath("");
++  policies.push_back(std::make_unique<OpenHarmonyPolicy>(name, policyStore, std::vector<std::string>{"string"}));
++}
++
++void PolicyWatcher::AddNumberPolicy(const std::string name)
++{
++  if (!policyStore)
++    SetPolicyPath("");
++  policies.push_back(std::make_unique<OpenHarmonyPolicy>(name, policyStore, std::vector<std::string>{"number"}));
++}
++
++void PolicyWatcher::AddBooleanPolicy(const std::string name)
++{
++  if (!policyStore)
++    SetPolicyPath("");
++  policies.push_back(std::make_unique<OpenHarmonyPolicy>(name, policyStore, std::vector<std::string>{"boolean"}));
++}
++
++void PolicyWatcher::AddUnionPolicy(const std::string name, const std::vector<std::string> &types)
++{
++  if (!policyStore)
++    SetPolicyPath("");
++  policies.push_back(std::make_unique<OpenHarmonyPolicy>(name, policyStore, types));
++}
++
++void PolicyWatcher::OnExecute(Napi::Env env)
++{
++  AsyncProgressQueueWorker::OnExecute(env);
++}
++
++void PolicyWatcher::Execute(const ExecutionProgress &progress)
++{
++  bool first = true;
++
++  while (true)
++  {
++    if (policyStore)
++      policyStore->Reload();
++
++    std::vector<const Policy *> currentPolicies;
++    bool update = false;
++    for (auto &policy : policies)
++    {
++      switch (policy->refresh())
++      {
++      case PolicyRefreshResult::Updated:
++      case PolicyRefreshResult::Removed:
++        currentPolicies.push_back(policy.get());
++        update = true;
++        break;
++      case PolicyRefreshResult::Unchanged:
++        currentPolicies.push_back(policy.get());
++        break;
++      case PolicyRefreshResult::NotSet:
++        break;
++      }
++    }
++
++    if (first || update)
++      progress.Send(currentPolicies.empty() ? nullptr : currentPolicies.data(), currentPolicies.size());
++    first = false;
++
++    std::unique_lock<std::mutex> lock(mutex);
++    if (disposed)
++      break;
++    condition.wait_for(lock, std::chrono::milliseconds(100), [this] { return disposed; });
++  }
++}
++
++void PolicyWatcher::OnProgress(const Policy *const *policies, size_t count)
++{
++  HandleScope scope(Env());
++  auto result = Object::New(Env());
++
++  for (size_t index = 0; index < count; ++index)
++    result.Set(policies[index]->name, policies[index]->getValue(Env()));
++
++  Callback().Call(Receiver().Value(), {result});
++}
++
++void PolicyWatcher::OnOK()
++{
++}
++
++void PolicyWatcher::Dispose()
++{
++  {
++    std::lock_guard<std::mutex> lock(mutex);
++    disposed = true;
++  }
++  condition.notify_all();
++}
