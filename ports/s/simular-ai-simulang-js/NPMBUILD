@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+pkgname="simular-ai-simulang-js"
+upstream="@simular-ai/simulang-js"
+version="19.0.0"
+revision=1
+source="https://registry.npmjs.org/@simular-ai/simulang-js/-/simulang-js-19.0.0.tgz"
+sha256="0d2adaf710155e4c5558cd7649777d6dfeaa8c68addd3c6ca428704b8bf7ccf8"
+dist_tag="latest"
+
+resource "linux_arm64_binding" \
+  "https://registry.npmjs.org/@simular-ai/simulang-js-linux-arm64-gnu/-/simulang-js-linux-arm64-gnu-${version}.tgz" \
+  "8c30484c8b9fc5f88c5cea2f0303e90be83807ae72e476934095d3c23e75d41f"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+binding_dir="$build_dir/linux-arm64-binding"
+native_binding="simulang-js.openharmony-arm64.node"
+compat_library="libsimulang_ohos_compat.so"
+runtime_libraries=(libssl.so.3 libcrypto.so.3 libasound.so.2)
+
+prepare() {
+  # ============================================================
+  # ohos-npm-ports: @ohos-npm-ports/simular-ai-simulang-js ${version}
+  #
+  # The npm package ships the napi-rs loader plus desktop prebuilds. The
+  # public simulang-js repository depends on the private simulang-rs crate,
+  # so the native addon cannot be rebuilt from source here. The published
+  # Linux arm64 N-API binary is adapted to OpenHarmony's musl runtime:
+  #   1. Patch its glibc NEEDED entries to the OHOS libc and add an
+  #      OHOS-built compatibility shim for the few glibc-only libc symbols.
+  #   2. Bundle OHOS-built OpenSSL 3 and ALSA libraries and point every
+  #      dependency at $ORIGIN so the installed package is self-contained.
+  #   3. Ship the addon at the local path already probed by the upstream
+  #      openharmony loader branch, plus the upstream JS entry points.
+  # ============================================================
+  brew install -y patchelf openssl@3 alsa-lib
+  extract_source "$package_dir"
+  extract_resource "linux_arm64_binding" "$binding_dir"
+}
+
+build() {
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+
+  cd "$package_dir"
+  test -s "$binding_dir/simulang-js.linux-arm64-gnu.node"
+  cp "$binding_dir/simulang-js.linux-arm64-gnu.node" "$native_binding"
+
+  cc -shared -fPIC -O2 -Wl,-soname,"$compat_library" \
+    -o "$compat_library" "$work_dir/ohos-shim.c"
+
+  openssl_prefix="$(brew --prefix openssl@3)"
+  alsa_prefix="$(brew --prefix alsa-lib)"
+  cp -L "$openssl_prefix/lib/libssl.so.3" libssl.so.3
+  cp -L "$openssl_prefix/lib/libcrypto.so.3" libcrypto.so.3
+  cp -L "$alsa_prefix/lib/libasound.so.2" libasound.so.2
+
+  for library in "$compat_library" "${runtime_libraries[@]}"; do
+    patchelf --set-rpath '$ORIGIN' "$library"
+    chmod 0644 "$library"
+  done
+
+  patchelf \
+    --replace-needed libc.so.6 libc.so \
+    --replace-needed libm.so.6 libc.so \
+    --replace-needed libgcc_s.so.1 libc.so \
+    --set-rpath '$ORIGIN' \
+    --add-needed "$compat_library" \
+    "$native_binding"
+  chmod 0644 "$native_binding"
+
+  mkdir -p licenses
+  cp "$openssl_prefix/LICENSE.txt" licenses/openssl.txt
+  cp "$alsa_prefix/COPYING" licenses/alsa.txt
+
+  manifest_remove_script package.json prepare prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_add_files package.json \
+    "$native_binding" "$compat_library" "${runtime_libraries[@]}" \
+    licenses/openssl.txt licenses/alsa.txt
+
+  for file in index.js wrapped.js sai.js bin/init-claude.mjs bin/postinstall-hint.mjs; do
+    node --check "$file"
+  done
+
+  node - "$version" "$native_binding" "$compat_library" "${runtime_libraries[@]}" <<'NODE'
+const assert = require('node:assert/strict');
+const { closeSync, lstatSync, openSync, readSync } = require('node:fs');
+const [version, nativeBinding, compatLibrary, ...runtimeLibraries] = process.argv.slice(2);
+const pkg = JSON.parse(require('node:fs').readFileSync('package.json', 'utf8'));
+
+function assertAarch64Elf(file) {
+  const stat = lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+  const header = Buffer.alloc(20);
+  const fd = openSync(file, 'r');
+  try { readSync(fd, header, 0, header.length, 0); } finally { closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(header[4], 2, `${file} must be a 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+
+for (const file of [nativeBinding, compatLibrary, ...runtimeLibraries]) assertAarch64Elf(file);
+
+assert.equal(pkg.main, 'wrapped.js');
+assert.equal(pkg.scripts?.prepare, undefined, 'prepare script must be removed');
+assert.equal(pkg.scripts?.prepublishOnly, undefined, 'prepublishOnly script must be removed');
+for (const file of [nativeBinding, compatLibrary, ...runtimeLibraries, 'licenses/openssl.txt', 'licenses/alsa.txt']) {
+  assert.ok(pkg.files.includes(file), `files must include ${file}`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@simular-ai/simulang-js-')) {
+    assert.equal(range, version, `${name} must track upstream ${version}`);
+  }
+}
+
+const wrapped = require('./wrapped.js');
+assert.equal(wrapped.__napiBindingTarget, 'native');
+assert.ok(Object.keys(wrapped).length >= 50);
+assert.equal(typeof wrapped.keyFromString('A'), 'number');
+const box = new wrapped.BoundingBox(8, 16, 48, 64);
+assert.equal(box.width, 40);
+assert.equal(box.height, 48);
+NODE
+
+  test "$(patchelf --print-rpath "$native_binding")" = '$ORIGIN'
+  patchelf --print-needed "$native_binding" >"$build_dir/native-needed.txt"
+  for needed in "$compat_library" libssl.so.3 libcrypto.so.3 libasound.so.2 libc.so; do
+    grep -qx "$needed" "$build_dir/native-needed.txt"
+  done
+  ! grep -qE '^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1)$' "$build_dir/native-needed.txt"
+  for library in "$compat_library" "${runtime_libraries[@]}"; do
+    test "$(patchelf --print-rpath "$library")" = '$ORIGIN'
+  done
+  rm -f "$build_dir/native-needed.txt"
+}
+
+package() {
+  cd "$package_dir"
+  for file in "$native_binding" "$compat_library" "${runtime_libraries[@]}"; do
+    test -s "$file"
+    test ! -L "$file"
+  done
+  for file in index.js wrapped.js sai.js bin/init-claude.mjs bin/postinstall-hint.mjs; do
+    node --check "$file"
+  done
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./simulang-js.openharmony-arm64.node" index.js
+
+  node - "$version" "$native_binding" "$compat_library" "${runtime_libraries[@]}" <<'NODE'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const [version, nativeBinding, compatLibrary, ...runtimeLibraries] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+const wrapped = require('./wrapped.js');
+
+assert.equal(pkg.main, 'wrapped.js');
+assert.equal(pkg.types, './wrapped.d.ts');
+assert.equal(pkg.bin['simulang-init-claude'], 'bin/init-claude.mjs');
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.equal(pkg.scripts?.prepublishOnly, undefined);
+assert.equal(pkg.optionalDependencies['@simular-ai/simulang-js-linux-arm64-gnu'], version);
+for (const file of [nativeBinding, compatLibrary, ...runtimeLibraries, 'licenses/openssl.txt', 'licenses/alsa.txt']) {
+  assert.ok(pkg.files.includes(file), `files must include ${file}`);
+  assert.ok(existsSync(file), `${file} must exist in the published tree`);
+}
+assert.equal(wrapped.__napiBindingTarget, 'native');
+assert.equal(typeof wrapped.Image.fromBase64, 'function');
+assert.equal(typeof wrapped.Machine.local, 'function');
+assert.equal(typeof wrapped.setPauseHook, 'function');
+assert.equal(typeof wrapped.searchRelative, 'function');
+assert.throws(() => wrapped.Image.fromBase64(''), /./);
+NODE
+}
