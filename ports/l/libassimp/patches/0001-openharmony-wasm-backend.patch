@@ -1,0 +1,15 @@
+--- a/dist/native-backend.mjs
++++ b/dist/native-backend.mjs
+@@ -87,6 +87,12 @@
+ 		resizableOutputs: true
+ 	});
+ 	if (backend === "wasm") return loadNodeWasm();
++	// Upstream publishes Node-API binaries only for macOS arm64, Linux x64,
++	// and Windows x64. Route OpenHarmony auto instances directly to the
++	// portable bundled Wasm backend instead of probing for a missing native
++	// package and emitting a fallback warning; explicit native requests still
++	// report BACKEND_UNAVAILABLE below.
++	if (backend === "auto" && process.platform === "openharmony") return loadNodeWasm();
+ 	try {
+ 		return adaptNativeAddon(await loadNative());
+ 	} catch (cause) {

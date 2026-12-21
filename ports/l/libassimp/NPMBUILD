@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+pkgname="libassimp"
+upstream="libassimp"
+version="0.5.0"
+revision=1
+source="https://registry.npmjs.org/libassimp/-/libassimp-${version}.tgz"
+sha256="dbc3974599c0a667a131c97b2f7561d763aadac45c361a849449055bc2b293a5"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships a portable WebAssembly backend in the npm tarball, while
+  # its Node entry probes optional native packages published only for macOS
+  # arm64, Linux x64, and Windows x64. Route OpenHarmony auto instances
+  # directly to the bundled Wasm backend instead of probing for a missing
+  # native package and emitting a fallback warning on every instance.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-wasm-backend.patch"
+  grep -q 'if (backend === "auto" && process.platform === "openharmony") return loadNodeWasm();' dist/native-backend.mjs
+  grep -q 'if (backend === "native") throw error;' dist/native-backend.mjs
+
+  # Remove upstream build/release metadata that requires pnpm or GitHub OIDC
+  # provenance and cannot be used by the repackaged port.
+  manifest_clear_scripts package.json
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+delete pkg.packageManager;
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  delete pkg.publishConfig.registry;
+  if (Object.keys(pkg.publishConfig).length === 0) delete pkg.publishConfig;
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check dist/index.node.mjs
+  node --check dist/native-backend.mjs
+  node --check dist/create-assimp.mjs
+  node --check dist/directory-resolver.mjs
+  node --check dist/convert.mjs
+  node --check dist/capabilities.mjs
+  node --check dist/native/index.js
+
+  node --input-type=module - "$package_dir" "$version" <<'JS'
+import assert from 'node:assert/strict';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+const [root, expectedVersion] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, expectedVersion);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+assert.equal(pkg.publishConfig?.provenance, undefined, 'npm provenance must be disabled for local publishing');
+assert.equal(pkg.publishConfig?.access, 'public');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'dist must remain published');
+assert.equal(pkg.exports?.['./wasm'], './dist/wasm/libassimp.wasm');
+assert.equal(pkg.exports?.['.']?.import?.node?.default, './dist/index.node.mjs');
+assert.equal(Object.keys(pkg.optionalDependencies ?? {}).length, 3, 'desktop optional dependencies must remain');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('libassimp-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, expectedVersion, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+const wasm = join(root, 'dist', 'wasm', 'libassimp.wasm');
+const stat = lstatSync(wasm);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'bundled wasm must be a regular file');
+assert.ok(stat.size > 1024 * 1024, 'bundled wasm is unexpectedly small');
+const header = Buffer.alloc(4);
+const descriptor = openSync(wasm, 'r');
+try {
+  readSync(descriptor, header, 0, header.length, 0);
+} finally {
+  closeSync(descriptor);
+}
+assert.deepEqual([...header], [0x00, 0x61, 0x73, 0x6d], 'bundled wasm has an invalid header');
+const loader = readFileSync(join(root, 'dist', 'native-backend.mjs'), 'utf8');
+assert.ok(loader.includes('process.platform === "openharmony"'), 'OpenHarmony loader branch missing');
+assert.ok(loader.includes('return loadNodeWasm()'), 'Wasm runtime loading missing');
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e node_modules
+  test ! -e build
+  test ! -d dist/native/node_modules
+  test -s dist/wasm/libassimp.wasm
+  test ! -L dist/wasm/libassimp.wasm
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    return 1
+  fi
+
+  node --check dist/index.node.mjs
+  node --check dist/native-backend.mjs
+  node --check dist/create-assimp.mjs
+  node --check dist/directory-resolver.mjs
+  node --check dist/convert.mjs
+  node --check dist/capabilities.mjs
+  node --check dist/native/index.js
+  grep -q 'if (backend === "auto" && process.platform === "openharmony") return loadNodeWasm();' dist/native-backend.mjs
+
+  node --input-type=module - "$package_dir" "$version" <<'JS'
+import assert from 'node:assert/strict';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+const [root, expectedVersion] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, expectedVersion);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.types, './dist/index.d.mts');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.packageManager, undefined, 'packageManager pin must be removed');
+assert.equal(pkg.scripts, undefined, 'build-only scripts must be removed');
+assert.equal(pkg.publishConfig?.provenance, undefined, 'npm provenance must be disabled for local publishing');
+assert.equal(pkg.publishConfig?.access, 'public');
+assert.equal(pkg.exports?.['.']?.import?.node?.default, './dist/index.node.mjs');
+assert.equal(pkg.exports?.['./wasm'], './dist/wasm/libassimp.wasm');
+assert.equal(pkg.exports?.['./package.json'], './package.json');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'), 'dist must remain published');
+assert.ok(pkg.files.includes('compatibility.md') && pkg.files.includes('license'));
+assert.equal(Object.keys(pkg.optionalDependencies ?? {}).length, 3, 'desktop optional dependencies must remain');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('libassimp-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, expectedVersion, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+for (const relative of ['dist/index.node.mjs', 'dist/native-backend.mjs', 'dist/wasm/libassimp.wasm']) {
+  const stat = lstatSync(join(root, relative));
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${relative} must be a non-empty regular file`);
+}
+const header = Buffer.alloc(4);
+const descriptor = openSync(join(root, 'dist/wasm/libassimp.wasm'), 'r');
+try {
+  readSync(descriptor, header, 0, header.length, 0);
+} finally {
+  closeSync(descriptor);
+}
+assert.deepEqual([...header], [0x00, 0x61, 0x73, 0x6d], 'bundled wasm has an invalid header');
+JS
+
+  node --input-type=module - "$package_dir" <<'JS'
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [root] = process.argv.slice(2);
+const { createNodeRuntimeLoader } = await import(pathToFileURL(join(root, 'dist', 'native-backend.mjs')).href);
+const wasmRuntime = {
+  backend: 'wasm',
+  preparePlan() {},
+  runPlan() {},
+  takeResult() {},
+  takePlanResult() {},
+  cancelPlan() {},
+  destroyPlan() {},
+  dispose() {}
+};
+let wasmLoads = 0;
+let nativeLoads = 0;
+const loader = createNodeRuntimeLoader(
+  async () => {
+    wasmLoads += 1;
+    return wasmRuntime;
+  },
+  async () => {
+    nativeLoads += 1;
+    throw new Error('native addon missing');
+  }
+);
+if (process.platform === 'openharmony') {
+  const logs = [];
+  const auto = await loader({ backend: 'auto', onLog: (entry) => logs.push(entry) });
+  assert.equal(auto.backend, 'wasm');
+  assert.equal(wasmLoads, 1);
+  assert.equal(nativeLoads, 0);
+  assert.deepEqual(logs, [], 'OpenHarmony auto must not warn about a missing native addon');
+  const explicit = await loader({ backend: 'wasm' });
+  assert.equal(explicit.backend, 'wasm');
+  assert.equal(wasmLoads, 2);
+  assert.equal(nativeLoads, 0);
+  await assert.rejects(loader({ backend: 'native' }), (error) => error?.code === 'BACKEND_UNAVAILABLE');
+} else {
+  await assert.rejects(loader({ backend: 'native' }), (error) => error?.code === 'BACKEND_UNAVAILABLE');
+  const auto = await loader({ backend: 'auto', onLog: () => {} });
+  assert.equal(auto.backend, 'wasm');
+}
+JS
+}
