@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="sapphire-type"
+upstream="@sapphire/type"
+version="3.0.0"
+revision=1
+source="https://registry.npmjs.org/@sapphire/type/-/type-3.0.0.tgz"
+sha256="cae2112da65ccd2837183d573ff5d645fe798e0d7d5a2799855249ccb34057a0"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_path="prebuild/openharmony-arm64/type.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's default
+  # clang 15 libc++ lacks. Build with the same LLVM 22 toolchain as the
+  # OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin node_gyp_bin install_output
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+
+  cd "$package_dir"
+
+  # Keep the upstream node-pre-gyp loader and install hook working on desktop,
+  # while giving OpenHarmony a stable platform/arch prebuild path that does not
+  # depend on detect-libc or the Node ABI. Pin the download metadata to the
+  # upstream release tag so normalized desktop packages fetch matching desktop
+  # prebuild assets from the upstream release.
+  node - "$version" <<'NODE'
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.binary.module_path = './prebuild/{platform}-{arch}/';
+pkg.binary.remote_path = `v${version}`;
+pkg.binary.package_name = `{module_name}-v${version}-{node_abi}-{platform}-{arch}-{libc}-{libc_version}.tar.gz`;
+delete pkg.packageManager;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # Install only production dependencies (nan, node-pre-gyp, tslib) without
+  # running package scripts.
+  npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$(pwd)/node_modules/.bin:$PATH"
+
+  node_gyp_bin="$(npm root -g)/npm/node_modules/node-gyp/bin/node-gyp.js"
+  test -f "$node_gyp_bin"
+  export npm_config_node_gyp="$node_gyp_bin"
+
+  # Build the V8/NAN addon from the bundled C++ source for OpenHarmony arm64.
+  node node_modules/@discordjs/node-pre-gyp/bin/node-pre-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove local build trees so checks exercise the shipped prebuild layout.
+  rm -rf build
+
+  # Confirm the install hook detects the bundled OpenHarmony binary and exits
+  # without downloading or compiling anything.
+  install_output="$(node node_modules/@discordjs/node-pre-gyp/bin/node-pre-gyp install --fallback-to-build 2>&1)"
+  grep -q 'already installed' <<<"$install_output"
+
+  # Verify the loader selects the packaged addon and the native API works.
+  node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import DefaultType, { Type, getPromiseDetails, getProxyDetails } from './dist/index.mjs';
+const require = createRequire(import.meta.url);
+const { find } = require('@discordjs/node-pre-gyp');
+assert.equal(path.resolve(find(require.resolve('./package.json'))), path.resolve('prebuild/openharmony-arm64/type.node'));
+assert.equal(DefaultType, Type);
+assert.equal(new Type([1, 2, 3]).toString(), 'Array<number>');
+assert.equal(new Type(new Map([['one', 1]])).toString(), 'Map<string, number>');
+assert.equal(new Type(Promise.resolve(null)).toString(), 'Promise<null>');
+assert.equal(new Type(new Proxy({}, {})).toString(), 'Proxy<Record>');
+assert.deepEqual(getPromiseDetails(Promise.resolve(true)), [1, true]);
+const target = { message: 'hello' };
+const handler = {};
+assert.deepEqual(getProxyDetails(new Proxy(target, handler)), [target, handler]);
+NODE
+
+  manifest_add_files package.json "$prebuild_path"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  node --check dist/index.mjs
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const version = process.argv[2];
+const binary = 'prebuild/openharmony-arm64/type.node';
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.mjs');
+assert.equal(pkg.exports.import, './dist/index.mjs');
+assert.equal(pkg.binary.module_name, 'type');
+assert.equal(pkg.binary.module_path, './prebuild/{platform}-{arch}/');
+assert.equal(pkg.binary.remote_path, `v${version}`);
+assert.equal(pkg.binary.package_name, `{module_name}-v${version}-{node_abi}-{platform}-{arch}-{libc}-{libc_version}.tar.gz`);
+assert.equal(pkg.scripts?.install, 'node-pre-gyp install --fallback-to-build');
+for (const dependency of ['@discordjs/node-pre-gyp', 'nan', 'tslib']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency ${dependency}`);
+}
+assert.equal(pkg.packageManager, undefined, 'packageManager must not point at an unsupported Yarn release');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony prebuild');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const { find } = require('@discordjs/node-pre-gyp');
+assert.equal(path.resolve(find(require.resolve('./package.json'))), path.resolve(binary), 'loader must resolve the OpenHarmony prebuild');
+NODE
+
+  node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import DefaultType, { Type, getPromiseDetails, getProxyDetails } from './dist/index.mjs';
+assert.equal(DefaultType, Type);
+assert.equal(new Type({ foo: 'bar', n: 1 }).toString(), 'Record<string, number | string>');
+assert.equal(new Type(new Set(['a', 1])).toString(), 'Set<number | string>');
+assert.equal(new Type({ foo: 'bar', hello: { baz: 'world' } }).toString(), 'Record<string, Record<string, string> | string>');
+const circular = [[]];
+circular[0].push(circular);
+assert.equal(new Type(circular).toString(), 'Array<Array<[Circular:Array]>>');
+assert.deepEqual(getPromiseDetails(Promise.resolve('value')), [1, 'value']);
+assert.deepEqual(getPromiseDetails(new Promise(() => {})), [0]);
+const rejected = Promise.reject(new Error('boom'));
+rejected.catch(() => {});
+const [state, reason] = getPromiseDetails(rejected);
+assert.equal(state, 2);
+assert.equal(reason.message, 'boom');
+const target = { value: 1 };
+const handler = {};
+const proxy = new Proxy(target, handler);
+assert.equal(getProxyDetails(proxy, false), target);
+assert.deepEqual(getProxyDetails(proxy), [target, handler]);
+const loaded = (process.report?.getReport?.().sharedObjects ?? []).map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.some((file) => file.endsWith('/prebuild/openharmony-arm64/type.node')), `OpenHarmony prebuild was not loaded: ${loaded.join(', ')}`);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
