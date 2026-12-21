@@ -1,0 +1,89 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -59,9 +59,7 @@
+               '<(javahome)/include/linux',
+             ],
+             'libraries': [
+-              '-L<(javalibdir)',
+-              '-Wl,-rpath,<(javalibdir)',
+-              '-ljvm'
++              '-ldl'
+             ]
+           }
+         ],
+--- a/src-cpp/java.cpp
++++ b/src-cpp/java.cpp
+@@ -12,6 +12,10 @@
+ #include <node_version.h>
+ #include <queue>
+ #include <sstream>
++#ifndef WIN32
++#include <cstdlib>
++#include <dlfcn.h>
++#endif
+
+ #define DYNAMIC_PROXY_JS_ERROR -4
+
+@@ -304,8 +308,60 @@
+   args.options = vmOptions;
+   args.nOptions = vmOptionsCount;
+
+-  JavaVM *jvmTemp;
+-  JNI_CreateJavaVM(&jvmTemp, (void **)env, &args);
++  JavaVM *jvmTemp = NULL;
++#ifdef WIN32
++  if (JNI_CreateJavaVM(&jvmTemp, (void **)env, &args) != JNI_OK || jvmTemp == NULL || *env == NULL) {
++    delete[] vmOptions;
++    return Nan::TypeError("Unable to create Java VM");
++  }
++#else
++  void *jvmLibrary = NULL;
++  const char *javaHome = std::getenv("JAVA_HOME");
++  if (javaHome != NULL && javaHome[0] != '\0') {
++    const char *relativePaths[] = {
++      "/lib/server/libjvm.so",
++      "/jre/lib/server/libjvm.so",
++      "/lib/aarch64/server/libjvm.so",
++      "/jre/lib/aarch64/server/libjvm.so",
++    };
++    for (size_t i = 0; i < sizeof(relativePaths) / sizeof(relativePaths[0]); i++) {
++      std::string candidate = std::string(javaHome) + relativePaths[i];
++      jvmLibrary = dlopen(candidate.c_str(), RTLD_NOW | RTLD_GLOBAL);
++      if (jvmLibrary != NULL) {
++        break;
++      }
++    }
++  }
++  if (jvmLibrary == NULL) {
++    jvmLibrary = dlopen("libjvm.so", RTLD_NOW | RTLD_GLOBAL);
++  }
++  if (jvmLibrary == NULL) {
++    const char *error = dlerror();
++    std::ostringstream message;
++    message << "Unable to load libjvm.so";
++    if (error != NULL) {
++      message << ": " << error;
++    }
++    delete[] vmOptions;
++    return Nan::TypeError(message.str().c_str());
++  }
++  typedef jint (*JNI_CreateJavaVM_fn)(JavaVM **, void **, void *);
++  JNI_CreateJavaVM_fn createJavaVM = reinterpret_cast<JNI_CreateJavaVM_fn>(dlsym(jvmLibrary, "JNI_CreateJavaVM"));
++  if (createJavaVM == NULL) {
++    const char *error = dlerror();
++    std::ostringstream message;
++    message << "Unable to resolve JNI_CreateJavaVM";
++    if (error != NULL) {
++      message << ": " << error;
++    }
++    delete[] vmOptions;
++    return Nan::TypeError(message.str().c_str());
++  }
++  if (createJavaVM(&jvmTemp, (void **)env, &args) != JNI_OK || jvmTemp == NULL || *env == NULL) {
++    delete[] vmOptions;
++    return Nan::TypeError("Unable to create Java VM");
++  }
++#endif
+   *jvm = jvmTemp;
+
+   delete[] vmOptions;
