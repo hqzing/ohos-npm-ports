@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+pkgname="maleus-xlsx"
+upstream="@maleus/xlsx"
+version="1.0.1"
+revision=1
+source="https://registry.npmjs.org/@maleus/xlsx/-/xlsx-${version}.tgz"
+sha256="6eeb3f72f3e1476e0c986f3f967a832f1261e047b55bdfa64bb7eea55c86faf5"
+resource "upstream_source" \
+  "https://codeload.github.com/maleus-ai/xlsx/tar.gz/refs/tags/v${version}" \
+  "7640c3180a5cdc5f070a2a33d791b41a8404dae5ef13b858f941b25d435d06ea"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="xlsx.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  # The container provides Harmonybrew's Rust directly; the pinned rustup
+  # toolchain file would otherwise select an unavailable toolchain.
+  rm -f rust-toolchain.toml
+
+  # Build the N-API cdylib natively for OpenHarmony. napi-rs 3 already emits the
+  # OpenHarmony branch in binding.js, so no loader patch is needed.
+  CARGO_TARGET_DIR="$build_dir/target" \
+    cargo build --locked --release -p xlsx-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$build_dir/target/release/libxlsx_node.so"
+
+  cd "$package_dir"
+  cp "$build_dir/target/release/libxlsx_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Upstream binding.js probes ./xlsx.openharmony-arm64.node first on
+  # OpenHarmony before falling back to the optional platform packages.
+  manifest_add_files package.json "$native_binary"
+  node --check binding.js
+  node --check lib/index.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -q "require('./xlsx.openharmony-arm64.node')" binding.js
+  grep -q "\"$native_binary\"" package.json
+
+  # Load the compiled binding through the package entrypoint and round-trip a
+  # workbook before packaging.
+  node - "$package_dir" "$build_dir" <<'JS'
+const assert = require('node:assert/strict');
+const { createWriteStream, mkdtempSync, rmSync } = require('node:fs');
+const { join } = require('node:path');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const api = require(process.argv[2]);
+const scratch = mkdtempSync(join(process.argv[3], 'smoke-'));
+(async () => {
+  try {
+    const file = join(scratch, 'smoke.xlsx');
+    await pipeline(
+      Readable.from([['OpenHarmony', 42, true], ['xlsx', 7, false]], { objectMode: true }),
+      api.writeWorkbook({ sheet: 'Smoke', tempDir: scratch }),
+      createWriteStream(file),
+    );
+    const rows = [];
+    for await (const row of api.readRows(file, {
+      sheet: 'Smoke',
+      maxDecompressedBytes: 1 << 20,
+      maxRows: 100,
+    })) {
+      rows.push(row);
+    }
+    assert.deepEqual(rows, [
+      { row: 0, values: ['OpenHarmony', 42, true] },
+      { row: 1, values: ['xlsx', 7, false] },
+    ]);
+    const sheets = await api.peekSheets(file, { maxDecompressedBytes: 1 << 20 });
+    assert.deepEqual(sheets.map((sheet) => sheet.name), ['Smoke']);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check binding.js
+  node --check lib/index.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -q "require('./xlsx.openharmony-arm64.node')" binding.js
+
+  node - "$package_dir" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = process.argv[2];
+const binary = process.argv[3];
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.exports['.'].default, './lib/index.js');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('lib'), 'published files must include the JS facade');
+assert.ok(existsSync(join(root, binary)), 'OpenHarmony binding is missing');
+const bytes = readFileSync(join(root, binary));
+assert.ok(bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(bytes.readUInt16LE(18), 183, 'binding must target AArch64');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@maleus/xlsx-') && range !== pkg.version) {
+    throw new Error(`optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+  }
+}
+JS
+}
