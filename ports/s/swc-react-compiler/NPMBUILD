@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+pkgname="swc-react-compiler"
+upstream="@swc/react-compiler"
+version="1.16.32"
+revision=1
+source="https://registry.npmjs.org/@swc/react-compiler/-/react-compiler-${version}.tgz"
+sha256="3b54789fce09abb5d6f3e435127f3a0ada44828bb96ac4fb1d26b0a360d96335"
+resource "source_archive" \
+  "https://codeload.github.com/swc-project/swc/tar.gz/refs/tags/v${version}" \
+  "d0deae94159fa9a11d2b55a6734db2210c18e76a716540ec043d13e1185d39b5"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="react-compiler.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball only contains the generated JS loader. Build the matching
+  # SWC React Compiler native binding from the upstream v1.16.32 source tag.
+  command -v cargo >/dev/null
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  # The container provides Harmonybrew's Rust directly; upstream's rust-toolchain
+  # pins an unavailable nightly. RUSTC_BOOTSTRAP enables the workspace's
+  # `-Zshare-generics=y` flag in .cargo/config.toml under that compiler.
+  rm -f rust-toolchain
+  export RUSTC_BOOTSTRAP=1
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p binding_react_compiler_node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libbinding_react_compiler_node.so"
+
+  cp "$build_dir/target/release/libbinding_react_compiler_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+
+  # Run the upstream package tests against the freshly built OpenHarmony binding.
+  cp -R "$source_dir/packages/react-compiler/tests" "$package_dir/tests"
+  (cd "$package_dir" && node --test tests/lint.test.cjs tests/support.test.cjs)
+  rm -rf "$package_dir/tests"
+}
+
+package() {
+  cd "$package_dir"
+
+  # Upstream's binding.js already selects ./react-compiler.openharmony-arm64.node
+  # first on OpenHarmony, while desktop platforms keep using upstream optional
+  # platform packages. Publish the local binding in the main package.
+  manifest_add_files package.json "$native_binary"
+  node --check index.js
+  node --check binding.js
+  grep -q "process.platform === 'openharmony'" binding.js
+  grep -q "require('./react-compiler.openharmony-arm64.node')" binding.js
+
+  package_dir="$package_dir" version="$version" node - <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.env.package_dir;
+const expectedVersion = process.env.version;
+const binary = 'react-compiler.openharmony-arm64.node';
+const manifestPath = path.join(root, 'package.json');
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+// Upstream forces npm provenance generation in publishConfig, which breaks
+// publication to non-GitHub registries; npm-ports manages publish metadata.
+delete pkg.publishConfig;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(!('publishConfig' in pkg), 'publishConfig must be removed from the published manifest');
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.version, expectedVersion);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+const optionalDependencies = pkg.optionalDependencies ?? {};
+for (const name of [
+  '@swc/react-compiler-darwin-arm64',
+  '@swc/react-compiler-linux-arm64-gnu',
+  '@swc/react-compiler-linux-x64-gnu',
+  '@swc/react-compiler-win32-x64-msvc',
+]) {
+  assert.equal(optionalDependencies[name], expectedVersion, `optionalDependencies["${name}"] must remain at upstream ${expectedVersion}`);
+}
+for (const [name, range] of Object.entries(optionalDependencies)) {
+  if (name.startsWith('@swc/react-compiler-')) {
+    assert.equal(range, expectedVersion, `optionalDependencies["${name}"] = ${range}`);
+  }
+}
+
+const binaryPath = path.join(root, binary);
+assert.ok(fs.existsSync(binaryPath), 'OpenHarmony binding is missing');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'binding must be an ELF file');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require(root);
+for (const name of ['isReactCompilerRequired', 'isReactCompilerRequiredSync', 'lint', 'lintSync']) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+const diagnostics = api.lintSync('import { useRef } from "react";\nfunction App() { const ref = useRef(1); return ref.current; }\n');
+assert.equal(diagnostics.length, 1);
+assert.equal(diagnostics[0].ruleId, 'refs');
+assert.equal(api.isReactCompilerRequiredSync(Buffer.from('export const answer = 42;')), false);
+assert.equal(api.isReactCompilerRequiredSync(Buffer.from('const value = <number>0;')), true);
+JS
+}
