@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+pkgname="github-keytar"
+upstream="@github/keytar"
+version="7.10.6"
+revision=1
+source="https://registry.npmjs.org/@github/keytar/-/keytar-${version}.tgz"
+sha256="6581f2c5a79c77ff0edd9f143d50e03c7ae2ec5b2d0781a8704b67fabeed55cf"
+resource "upstream_source" \
+  "https://codeload.github.com/github/node-keytar/tar.gz/refs/tags/v${version}" \
+  "a1d180cc4aaaff3ec03d27f4ada43898752a6afff8e8672a430e188635b72d99"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>; use llvm@22 to match the
+  # libc++ ABI of the OpenHarmony node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+  # The npm tarball omits spec/; fetch the matching upstream tag as a verified
+  # resource so build() can run the complete upstream test suite.
+  extract_resource "upstream_source" "$upstream_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin smoke_dir
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+  cp "$NPMBUILD_DIR/ohos/keytar_ohos.cc" src/keytar_ohos.cc
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-asset-backend.patch"
+  grep -q 'keytar_ohos==1' binding.gyp
+  grep -q 'keytar_ohos%' binding.gyp
+  grep -q 'src/keytar_ohos.cc' binding.gyp
+  grep -q 'OH_Asset_Add' src/keytar_ohos.cc
+  grep -q 'OH_Asset_Query' src/keytar_ohos.cc
+  grep -q 'OH_Asset_Remove' src/keytar_ohos.cc
+  grep -q 'libasset_ndk.z.so' src/keytar_ohos.cc
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/keytar.node
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const addon = fs.readFileSync('build/Release/keytar.node');
+assert.ok(addon.length > 0, 'OpenHarmony keytar addon is empty');
+assert.equal(addon.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(addon[4], 2);
+assert.equal(addon[5], 1);
+assert.equal(addon.readUInt16LE(18), 183);
+for (const marker of ['OH_Asset_Add', 'OH_Asset_Query', 'OH_Asset_Remove', 'libasset_ndk.z.so']) {
+  assert.ok(addon.includes(Buffer.from(marker)), `OpenHarmony addon is missing ${marker}`);
+}
+NODE
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/keytar.node prebuilds/openharmony-arm64/keytar.node
+  "$llvm_bin/llvm-strip" --strip-all prebuilds/openharmony-arm64/keytar.node
+  chmod 0644 prebuilds/openharmony-arm64/keytar.node
+  # Remove local build outputs so loader and upstream tests exercise the
+  # packaged OpenHarmony prebuild layout that consumers receive.
+  rm -rf build
+
+  cp -R "$upstream_dir/spec" spec
+  smoke_dir="$NPMBUILD_WORK_DIR/keytar-smoke"
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir/data" "$smoke_dir/mocha"
+  XDG_DATA_HOME="$smoke_dir/data" node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const keytar = require('./');
+const prebuild = path.resolve('prebuilds/openharmony-arm64/keytar.node');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader did not select the packaged OpenHarmony prebuild'
+);
+(async () => {
+  assert.equal(await keytar.getPassword('port-build-smoke', 'account'), null);
+  await keytar.setPassword('port-build-smoke', 'account', 'secret');
+  assert.equal(await keytar.getPassword('port-build-smoke', 'account'), 'secret');
+  assert.equal(await keytar.findPassword('port-build-smoke'), 'secret');
+  const credentials = await keytar.findCredentials('port-build-smoke');
+  assert.deepEqual(credentials, [{ account: 'account', password: 'secret' }]);
+  assert.equal(await keytar.deletePassword('port-build-smoke', 'account'), true);
+  assert.equal(await keytar.deletePassword('port-build-smoke', 'account'), false);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+  XDG_DATA_HOME="$smoke_dir/mocha" ./node_modules/.bin/mocha spec/
+  rm -rf spec node_modules package-lock.json "$smoke_dir"
+}
+
+package() {
+  local smoke_dir
+
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test ! -e spec
+  test ! -e package-lock.json
+
+  for platform in \
+    darwin-arm64 \
+    darwin-x64 \
+    linux-arm \
+    linux-arm64 \
+    linux-armv7l \
+    linux-ia32 \
+    linux-x64 \
+    linuxmusl-arm \
+    linuxmusl-arm64 \
+    linuxmusl-x64 \
+    win32-arm64 \
+    win32-ia32 \
+    win32-x64 \
+    openharmony-arm64
+  do
+    test -s "prebuilds/${platform}/keytar.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  test -s src/keytar_ohos.cc
+  grep -q 'keytar_ohos==1' binding.gyp
+  grep -q 'keytar_ohos%' binding.gyp
+  grep -q 'src/keytar_ohos.cc' binding.gyp
+  grep -q 'prebuilds' lib/keytar.js
+  node --check lib/keytar.js
+  node --check script/install.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.main, './lib/keytar.js');
+assert.equal(pkg.types, './keytar.d.ts');
+assert.equal(pkg.scripts?.install, 'node script/install.js || npm run build');
+assert.ok(Array.isArray(pkg.files), 'published files must be declared');
+for (const entry of ['lib', 'src', 'script', 'binding.gyp', 'keytar.d.ts', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is missing');
+
+const prebuild = path.resolve('prebuilds/openharmony-arm64/keytar.node');
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const addon = fs.readFileSync(prebuild);
+assert.equal(addon.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(addon[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(addon[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(addon.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+for (const marker of ['OH_Asset_Add', 'OH_Asset_Query', 'OH_Asset_Remove', 'libasset_ndk.z.so']) {
+  assert.ok(addon.includes(Buffer.from(marker)), `OpenHarmony addon is missing ${marker}`);
+}
+
+const native = require(prebuild);
+for (const name of ['getPassword', 'setPassword', 'deletePassword', 'findPassword', 'findCredentials']) {
+  assert.equal(typeof native[name], 'function');
+  assert.match(Function.prototype.toString.call(native[name]), /\[native code\]/);
+}
+NODE
+
+  smoke_dir="$NPMBUILD_WORK_DIR/keytar-package-smoke"
+  rm -rf "$smoke_dir"
+  mkdir -p "$smoke_dir/data"
+  XDG_DATA_HOME="$smoke_dir/data" node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const keytar = require('./');
+const prebuild = path.resolve('prebuilds/openharmony-arm64/keytar.node');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader did not select the packaged OpenHarmony prebuild'
+);
+for (const name of ['getPassword', 'setPassword', 'deletePassword', 'findPassword', 'findCredentials']) {
+  assert.equal(typeof keytar[name], 'function');
+}
+NODE
+  rm -rf "$smoke_dir"
+}

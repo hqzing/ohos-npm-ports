@@ -1,0 +1,28 @@
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -1,4 +1,7 @@
+ {
++  'variables': {
++    'keytar_ohos%': '<!(node -p "process.platform.match(/^openharmony$/) ? 1 : 0")',
++  },
+   'targets': [
+     {
+       'target_name': 'keytar',
+@@ -53,7 +56,16 @@
+             4506,  # no definition for inline function
+           ],
+         }],
+-        ['OS not in ["mac", "win"]', {
++        ['keytar_ohos==1', {
++          'sources': [
++            'src/keytar_ohos.cc',
++          ],
++          'cflags': [
++            '-Wno-missing-field-initializers',
++            '-Wno-deprecated-declarations',
++          ],
++        }],
++        ['keytar_ohos==0 and OS not in ["mac", "win"]', {
+           'sources': [
+             'src/keytar_posix.cc',
+           ],
