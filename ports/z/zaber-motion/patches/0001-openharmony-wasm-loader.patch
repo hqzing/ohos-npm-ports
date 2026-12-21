@@ -1,0 +1,13 @@
+--- a/dist/lib/gateway/bindings.js
++++ b/dist/lib/gateway/bindings.js
+@@ -25,7 +25,9 @@
+         bindings = require('./bindings.exec');
+     }
+     else if (execEnv === 'node') {
+-        bindings = require('./bindings.node').binding;
++        bindings = process.platform === 'openharmony'
++            ? require('./bindings.ohos').binding
++            : require('./bindings.node').binding;
+     }
+     else {
+         bindings = require('./bindings.wasm').binding;

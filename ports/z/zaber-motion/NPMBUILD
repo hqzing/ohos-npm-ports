@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+pkgname="zaber-motion"
+upstream="@zaber/motion"
+version="10.5.0"
+revision=1
+source="https://registry.npmjs.org/@zaber/motion/-/motion-10.5.0.tgz"
+sha256="25391b9fc936792f092c916f95f90dd5ce497f7b107b7795cd378e09ad4bc836"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream downloads a desktop native binding during install. OpenHarmony
+  # has no matching prebuild, so route Node there to the bundled WASM core
+  # while leaving desktop native loading unchanged.
+  patch -p1 <"$port_dir/patches/0001-openharmony-wasm-loader.patch"
+  grep -q "process.platform === 'openharmony'" dist/lib/gateway/bindings.js
+  grep -q "require('./bindings.ohos')" dist/lib/gateway/bindings.js
+
+  cp "$port_dir/bindings.ohos.js" dist/lib/gateway/bindings.ohos.js
+  chmod 0644 dist/lib/gateway/bindings.ohos.js
+  mkdir -p scripts
+  cp "$port_dir/install.js" scripts/install.js
+  chmod 0644 scripts/install.js
+
+  # Replace the install hook so OpenHarmony skips node-pre-gyp while desktop
+  # platforms keep downloading the upstream native prebuild.
+  manifest_remove_script package.json install
+  node - "$version" <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+pkg.scripts = { ...pkg.scripts, install: 'node scripts/install.js' };
+// Keep desktop downloads pointed at the upstream release binaries even after
+// the port revision is appended to package.json.version.
+pkg.binary.remote_path = `./{module_name}/v${process.argv[2]}/{configuration}/`;
+writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  manifest_add_files package.json 'scripts/install.js'
+
+  test -s dist/binding/wasm/zaber-motion-core.wasm
+  node --check dist/lib/gateway/bindings.js
+  node --check dist/lib/gateway/bindings.ohos.js
+  node --check scripts/install.js
+  node scripts/install.js
+
+  # Exercise the installed runtime path and the bundled WASM core through the
+  # public API before removing build-only dependencies.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const zml = require('./');
+zml.Library.checkVersion();
+assert.equal(require.cache[path.resolve('dist/lib/gateway/bindings.ohos.js')] != null, true);
+assert.equal(require.cache[path.resolve('dist/lib/gateway/bindings.node.js')], undefined);
+zml.Library.setLogOutput(zml.LogOutputMode.OFF);
+assert.equal(zml.Library.isDeviceDbStoreEnabled(), false);
+zml.Library.setIdlePollingPeriod(50);
+zml.Library.setIdlePollingPeriod(-1);
+assert.equal(zml.UnitTable.convertUnits(1, zml.Length.METRES, zml.Length.MILLIMETRES), 1000);
+assert.equal(zml.UnitTable.convertUnits(2, zml.Length.INCHES, zml.Length.MILLIMETRES), 50.8);
+assert.equal(zml.UnitTable.getSymbol(zml.Length.METRES), 'm');
+assert.equal(zml.UnitTable.getUnit('m'), zml.Length.METRES);
+assert.throws(() => zml.UnitTable.convertUnits(1, zml.Length.METRES, zml.Time.SECONDS), zml.ConversionFailedException);
+assert.throws(() => zml.UnitTable.getSymbol('not-a-unit'), zml.NoValueForKeyException);
+(async () => {
+  assert.ok(Array.isArray(await zml.Tools.listSerialPorts()));
+  assert.ok(Array.isArray(await zml.Tools.listSerialPortsDetails()));
+  await assert.rejects(
+    zml.ascii.Connection.openSerialPort('/dev/nonexistent-zaber-motion-port'),
+    zml.MotionLibException,
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s dist/binding/wasm/zaber-motion-core.wasm
+  test -s dist/lib/gateway/bindings.ohos.js
+  test -s scripts/install.js
+  test ! -L dist/binding/wasm/zaber-motion-core.wasm
+  test ! -L dist/lib/gateway/bindings.ohos.js
+  test ! -L scripts/install.js
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/lib/gateway/bindings.js
+  node --check dist/lib/gateway/bindings.ohos.js
+  node --check scripts/install.js
+  grep -q "process.platform === 'openharmony'" dist/lib/gateway/bindings.js
+  grep -q "require('./bindings.ohos')" dist/lib/gateway/bindings.js
+  grep -q "process.platform === 'openharmony'" scripts/install.js
+  grep -q "zaber-motion-core.wasm" dist/lib/gateway/bindings.ohos.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { readFileSync, statSync } = require('node:fs');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, process.argv[2]);
+assert.equal(pkg.main, 'dist/lib/index.js');
+assert.equal(pkg.scripts?.install, 'node scripts/install.js');
+for (const lifecycle of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[lifecycle], undefined, `unexpected lifecycle script ${lifecycle}`);
+}
+for (const entry of ['dist/lib/', 'dist/binding/wasm/', 'scripts/install.js']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry ${entry}`);
+}
+for (const file of [
+  'dist/lib/gateway/bindings.ohos.js',
+  'dist/binding/wasm/zaber-motion-core.wasm',
+  'scripts/install.js',
+]) {
+  const stat = statSync(file);
+  assert.ok(stat.isFile() && stat.size > 0, `${file} must be a non-empty regular file`);
+}
+NODE
+}
