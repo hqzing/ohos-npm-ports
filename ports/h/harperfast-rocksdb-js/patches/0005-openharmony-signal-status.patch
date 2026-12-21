@@ -1,0 +1,16 @@
+--- a/benchmark/cli/src/commands/run.ts
++++ b/benchmark/cli/src/commands/run.ts
+@@ -242,6 +242,7 @@ export function runtimeRefusal(
+-	const result = spawnSync(command, ['--version'], { env, stdio: 'ignore', timeout: 10_000 });
++	const result = spawnSync(command, ['--version'], { env, stdio: 'ignore', timeout: 10_000 });
+-	// The probe shares this process's group; a timeout also ends in a signal, but sets `error`.
++	// The probe shares this process's group; a timeout also ends in a signal, but sets `error`.
+-	if (!result.error && result.signal && result.signal in SIGNAL_EXIT_CODES) {
+-		return { message: 'Interrupted', signal: result.signal };
++	const signal = result.signal ?? (result.status === 130 ? 'SIGINT' : undefined);
++	if (!result.error && signal && signal in SIGNAL_EXIT_CODES) {
++		return { message: 'Interrupted', signal };
+-	}
++	}
+-	if (result.error || result.status !== 0) {
++	if (result.error || result.status !== 0) {

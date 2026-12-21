@@ -1,0 +1,8 @@
+--- a/util/compression.cc
++++ b/util/compression.cc
+@@ -1579,4 +1579,5 @@
+   Status ExtractUncompressedSize(Args& args) override {
++    (void)args;
+     assert(args.compression_type == kSnappyCompression);
+ #ifdef SNAPPY
+     size_t uncompressed_length = 0;

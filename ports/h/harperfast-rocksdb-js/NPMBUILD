@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+pkgname="harperfast-rocksdb-js"
+upstream="@harperfast/rocksdb-js"
+version="2.17.0"
+revision=1
+source="https://registry.npmjs.org/@harperfast/rocksdb-js/-/rocksdb-js-${version}.tgz"
+sha256="b8a0ca0579a520406a330ebefb4e38331b6abc1a67a8a6fdaca307b5a9e18150"
+rocksdb_version="11.14.0"
+zstd_version="1.6.0"
+zlib_version="1.3.1"
+resource "upstream_source" \
+  "https://codeload.github.com/HarperFast/rocksdb-js/tar.gz/refs/tags/v${version}" \
+  "8b19b8324e4392bfb0dcd11c44719e89e8ee104b950bf94112170def29993f86"
+resource "rocksdb_source" \
+  "https://codeload.github.com/facebook/rocksdb/tar.gz/refs/tags/v${rocksdb_version}" \
+  "a3a87c445afaa04f4ba3b3d748c2034f1d63a70ae21bcd02c072f7b30e79f5ae"
+resource "zstd_source" \
+  "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v${zstd_version}" \
+  "289bb207935e5b4f241239f9832e665fa6b9636c3f87f479e125371e13842b8e"
+resource "zlib_source" \
+  "https://zlib.net/fossils/zlib-${zlib_version}.tar.gz" \
+  "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+dist_tag="latest"
+
+slot_name="harperfast-rocksdb-js-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+native_binary="rocksdb-js.node"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/source"
+rocksdb_dir="$NPMBUILD_WORK_DIR/rocksdb"
+zstd_dir="$NPMBUILD_WORK_DIR/zstd"
+zlib_dir="$NPMBUILD_WORK_DIR/zlib"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Teach the bundled loader to resolve the OpenHarmony slot package while
+  # keeping the upstream desktop platform package names unchanged.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json preinstall install postinstall prepare prepublishOnly
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  for bundle in dist/index.cjs dist/index.mjs; do
+    grep -qF 'process.platform === "openharmony"' "$bundle"
+    grep -qF '@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}' "$bundle"
+    grep -qF '@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}' "$bundle"
+  done
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  node --check bin/rocksdb-js.mjs
+
+  # The main package stays a binary-free facade; the native addon lives in the
+  # OpenHarmony platform slot package.
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle native addons' >&2
+    return 1
+  fi
+
+  node - "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const [slotPackage, version] = process.argv.slice(2);
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const platform of [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64-glibc',
+  'linux-arm64-musl',
+  'linux-x64-glibc',
+  'linux-x64-musl',
+  'win32-arm64',
+  'win32-x64',
+]) {
+  const name = `@harperfast/rocksdb-js-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `unexpected pinned version for ${name}`);
+}
+for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[lifecycle], undefined, `install lifecycle script must not be published: ${lifecycle}`);
+}
+for (const file of ['dist/index.cjs', 'dist/index.mjs']) {
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(source.includes('process.platform === "openharmony"'));
+  assert.ok(source.includes('@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}'));
+  assert.ok(source.includes('@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}'));
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f dist/index.cjs
+  test -f dist/index.mjs
+  test -f dist/index.d.mts
+  test -f dist/index.d.cts
+  test -f bin/rocksdb-js.mjs
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle native addons' >&2
+    return 1
+  fi
+
+  for bundle in dist/index.cjs dist/index.mjs; do
+    grep -qF 'process.platform === "openharmony"' "$bundle"
+    grep -qF '@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}' "$bundle"
+    grep -qF '@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}' "$bundle"
+  done
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  node --check bin/rocksdb-js.mjs
+
+  node - "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const [slotPackage, version] = process.argv.slice(2);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.main, './dist/index.cjs');
+assert.equal(pkg.module, './dist/index.mjs');
+assert.equal(pkg.bin['rocksdb-js'], './bin/rocksdb-js.mjs');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const platform of [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64-glibc',
+  'linux-arm64-musl',
+  'linux-x64-glibc',
+  'linux-x64-musl',
+  'win32-arm64',
+  'win32-x64',
+]) {
+  const name = `@harperfast/rocksdb-js-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `unexpected pinned version for ${name}`);
+}
+for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare', 'prepublishOnly']) {
+  assert.equal(pkg.scripts?.[lifecycle], undefined, `install lifecycle script must not be published: ${lifecycle}`);
+}
+for (const file of ['dist/index.cjs', 'dist/index.mjs']) {
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(source.includes('process.platform === "openharmony"'));
+  assert.ok(source.includes('@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}'));
+  assert.ok(source.includes('@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}'));
+}
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  # Node 26 headers and RocksDB require C++20 <source_location> and the libc++
+  # ABI used by the OpenHarmony Node runtime; the default OHOS SDK clang 15
+  # lacks both, so build with llvm@22.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "rocksdb_source" "$rocksdb_dir"
+  extract_resource "zstd_source" "$zstd_dir"
+  extract_resource "zlib_source" "$zlib_dir"
+}
+
+slot_openharmony_arm64_build() {
+  local brew_prefix llvm_bin jobs
+
+  command -v node >/dev/null
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  test -x "$llvm_bin/clang++"
+  test "$("$llvm_bin/clang++" -print-target-triple)" = "aarch64-unknown-linux-ohos"
+  jobs="${ROCKSDB_BUILD_JOBS:-$(nproc 2>/dev/null || echo 2)}"
+
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export AR="$llvm_bin/llvm-ar"
+  export LIBRARY_PATH="$brew_prefix/lib"
+
+  # Build static compression libraries with -fPIC for the OpenHarmony addon.
+  # zstd's dictionary builder must use its portable qsort fallback because
+  # OpenHarmony libc does not provide qsort_r.
+  cd "$zstd_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-zstd-ohos-qsort.patch"
+  grep -q '__OHOS__' lib/dictBuilder/cover.c
+  make -C lib -j"$jobs" libzstd.a CC="$llvm_bin/clang" AR="$llvm_bin/llvm-ar" CFLAGS="-fPIC -O2" \
+    >"$NPMBUILD_WORK_DIR/zstd-build.log" 2>&1 || {
+      tail -n 120 "$NPMBUILD_WORK_DIR/zstd-build.log" >&2
+      return 1
+    }
+  test -s "$zstd_dir/lib/libzstd.a"
+
+  cd "$zlib_dir"
+  CC="$llvm_bin/clang" AR="$llvm_bin/llvm-ar" RANLIB="$llvm_bin/llvm-ranlib" CFLAGS="-fPIC -O2" \
+    ./configure --static >"$NPMBUILD_WORK_DIR/zlib-configure.log" 2>&1 || {
+      tail -n 120 "$NPMBUILD_WORK_DIR/zlib-configure.log" >&2
+      return 1
+    }
+  make -j"$jobs" libz.a >"$NPMBUILD_WORK_DIR/zlib-build.log" 2>&1 || {
+    tail -n 120 "$NPMBUILD_WORK_DIR/zlib-build.log" >&2
+    return 1
+  }
+  test -s "$zlib_dir/libz.a"
+
+  # Build the pinned RocksDB static library from source for OpenHarmony.
+  cd "$rocksdb_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-rocksdb-clang22-warning.patch"
+  grep -q '(void)args;' util/compression.cc
+  # The Node binding expects HarperFast's optimistic conflict-check export,
+  # which is also present in the pinned RocksDB prebuilds.
+  patch -p1 <"$NPMBUILD_DIR/patches/0004-rocksdb-conflict-check.patch"
+  grep -q 'ROCKSDB_HAS_CHECK_OPTIMISTIC_TRANSACTION_FOR_CONFLICTS' include/rocksdb/utilities/optimistic_transaction_db.h
+  make -j"$jobs" static_lib DEBUG_LEVEL=0 USE_CLANG=1 PORTABLE=1 \
+    EXTRA_CFLAGS="-fPIC -I$zlib_dir -I$brew_prefix/include" \
+    EXTRA_CXXFLAGS="-fPIC -I$zlib_dir -I$brew_prefix/include" \
+    EXTRA_LDFLAGS="-L$brew_prefix/lib" \
+    >"$NPMBUILD_WORK_DIR/rocksdb-build.log" 2>&1 || {
+      tail -n 120 "$NPMBUILD_WORK_DIR/rocksdb-build.log" >&2
+      return 1
+    }
+  test -s "$rocksdb_dir/librocksdb.a"
+
+  # Install the verified RocksDB tree and its static compression libraries
+  # into the upstream binding build layout, with the pinned version marker so
+  # configure-rocksdb.mjs does not download a desktop prebuild.
+  mkdir -p "$source_dir/deps/rocksdb/lib"
+  ln -sfn "$rocksdb_dir/include" "$source_dir/deps/rocksdb/include"
+  cp "$rocksdb_dir/librocksdb.a" "$source_dir/deps/rocksdb/lib/librocksdb.a"
+  for archive in liblz4.a libbz2.a; do
+    test -s "$brew_prefix/lib/$archive"
+    cp "$brew_prefix/lib/$archive" "$source_dir/deps/rocksdb/lib/$archive"
+  done
+  cp "$zstd_dir/lib/libzstd.a" "$source_dir/deps/rocksdb/lib/libzstd.a"
+  cp "$zlib_dir/libz.a" "$source_dir/deps/rocksdb/lib/libz.a"
+  printf '{"version":"%s"}\n' "$rocksdb_version" >"$source_dir/deps/rocksdb/rocksdb.json"
+
+  cd "$source_dir"
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock \
+    >"$NPMBUILD_WORK_DIR/npm-install.log" 2>&1 || {
+      tail -n 120 "$NPMBUILD_WORK_DIR/npm-install.log" >&2
+      return 1
+    }
+  export PATH="$source_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs="$jobs" \
+    >"$NPMBUILD_WORK_DIR/binding-build.log" 2>&1 || {
+      tail -n 160 "$NPMBUILD_WORK_DIR/binding-build.log" >&2
+      return 1
+    }
+  test -s build/Release/rocksdb-js.node
+
+  # Verify the freshly built addon loads and links the expected RocksDB.
+  node - "$source_dir/build/Release/rocksdb-js.node" "$rocksdb_version" <<'NODE'
+const assert = require('node:assert/strict');
+const binding = require(process.argv[2]);
+assert.equal(binding.version, process.argv[3]);
+assert.equal(binding.fatalAsserts, false);
+assert.equal(typeof binding.Database, 'function');
+assert.equal(typeof binding.Transaction, 'function');
+assert.equal(typeof binding.TransactionLog, 'function');
+assert.equal(typeof binding.BackgroundError, 'function');
+for (const algorithm of ['none', 'lz4', 'zstd', 'zlib', 'bzip2']) {
+  assert.ok(binding.supportedCompression.includes(algorithm), `missing compression ${algorithm}: ${binding.supportedCompression.join(',')}`);
+}
+NODE
+
+  # Run the complete upstream test suite against the freshly built addon.
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0005-openharmony-signal-status.patch"
+  grep -q 'result.status === 130' benchmark/cli/src/commands/run.ts
+  patch -p1 <"$NPMBUILD_DIR/patches/0006-openharmony-child-process-groups.patch"
+  grep -q 'readdirSync' benchmark/cli/src/child.ts
+  grep -q "state !== 'Z' && state !== 'X'" benchmark/cli/test/child.test.ts
+  npm run build:bundle >"$NPMBUILD_WORK_DIR/upstream-bundle.log" 2>&1 || {
+    tail -n 120 "$NPMBUILD_WORK_DIR/upstream-bundle.log" >&2
+    return 1
+  }
+  CI=1 node --expose-gc ./node_modules/vitest/vitest.mjs --reporter=verbose \
+    >"$NPMBUILD_WORK_DIR/upstream-tests.log" 2>&1 || {
+      tail -n 200 "$NPMBUILD_WORK_DIR/upstream-tests.log" >&2
+      return 1
+    }
+}
+
+slot_openharmony_arm64_package() {
+  local addon_file="$slot_package_dir/$native_binary"
+  local built_addon="$source_dir/build/Release/rocksdb-js.node"
+  local brew_prefix llvm_bin
+
+  test -s "$built_addon"
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$built_addon" "$addon_file"
+  chmod 0644 "$addon_file"
+  "$llvm_bin/llvm-strip" --strip-all "$addon_file"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "./rocksdb-js.node",
+  "exports": {
+    ".": "./rocksdb-js.node",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "rocksdb-js.node",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  }
+}
+EOF
+
+  test -s "$addon_file"
+  test ! -L "$addon_file"
+  test -s "$slot_package_dir/LICENSE"
+  test -s "$slot_package_dir/package.json"
+
+  node - "$slot_package_dir" "$native_binary" "$version" "$rocksdb_version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary, version, rocksdbVersion] = process.argv.slice(2);
+const addonPath = path.join(root, binary);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, `./${binary}`);
+assert.deepEqual(pkg.exports, {
+  '.': `./${binary}`,
+  './package.json': './package.json',
+});
+assert.deepEqual(pkg.files, [binary, 'LICENSE']);
+
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+assert.ok(stat.size > 0, 'addon must not be empty');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(fs.readFileSync(addonPath).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+
+const addon = require(addonPath);
+assert.equal(addon.version, rocksdbVersion);
+assert.equal(addon.fatalAsserts, false);
+assert.equal(typeof addon.Database, 'function');
+assert.equal(typeof addon.Transaction, 'function');
+assert.equal(typeof addon.TransactionLog, 'function');
+for (const algorithm of ['none', 'lz4', 'zstd', 'zlib', 'bzip2']) {
+  assert.ok(addon.supportedCompression.includes(algorithm), `missing compression ${algorithm}`);
+}
+NODE
+}

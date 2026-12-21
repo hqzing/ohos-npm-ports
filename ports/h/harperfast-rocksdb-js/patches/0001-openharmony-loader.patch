@@ -1,0 +1,46 @@
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -72,9 +72,12 @@
+-		}
++		}
+-		runtime = isMusl ? "-musl" : "-glibc";
++		runtime = isMusl ? "-musl" : "-glibc";
+-	}
++	}
++	const packageName = process.platform === "openharmony"
++		? `@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}`
++		: `@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}`;
+-	/* v8 ignore next 10 -- @preserve */
++	/* v8 ignore next 10 -- @preserve */
+-	try {
++	try {
+-		return require.resolve(`@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}`);
++		return require.resolve(packageName);
+-	} catch {}
++	} catch {}
+-	throw new Error("Unable to locate rocksdb-js native binding");
++	throw new Error("Unable to locate rocksdb-js native binding");
+ }
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -47,9 +47,12 @@
+-		}
++		}
+-		runtime = isMusl ? "-musl" : "-glibc";
++		runtime = isMusl ? "-musl" : "-glibc";
+-	}
++	}
++	const packageName = process.platform === "openharmony"
++		? `@ohos-npm-ports/harperfast-rocksdb-js-${process.platform}-${process.arch}`
++		: `@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}`;
+-	/* v8 ignore next 10 -- @preserve */
++	/* v8 ignore next 10 -- @preserve */
+-	try {
++	try {
+-		return __require.resolve(`@harperfast/rocksdb-js-${process.platform}-${process.arch}${runtime}`);
++		return __require.resolve(packageName);
+-	} catch {}
++	} catch {}
+-	throw new Error("Unable to locate rocksdb-js native binding");
++	throw new Error("Unable to locate rocksdb-js native binding");
+ }

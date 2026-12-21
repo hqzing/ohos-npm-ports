@@ -1,0 +1,66 @@
+--- a/benchmark/cli/src/child.ts
++++ b/benchmark/cli/src/child.ts
+@@ -1,2 +1,3 @@
+ import { type ChildProcess, spawn, spawnSync, type SpawnOptions } from 'node:child_process';
++import { readdirSync, readFileSync } from 'node:fs';
+ import { setTimeout as delay } from 'node:timers/promises';
+@@ -38,3 +39,2 @@
+ 		process.kill(-pid, 0);
+-		return true;
+ 	} catch (error) {
+@@ -42,2 +42,36 @@
+ 	}
++	if (process.platform !== 'linux' && process.platform !== 'openharmony') {
++		return true;
++	}
++	// Some init processes do not reap orphaned descendants. A zombie still makes
++	// kill(..., 0) succeed even though it has already exited, so ignore members
++	// of the group that are only zombies.
++	try {
++		for (const entry of readdirSync('/proc')) {
++			if (!/^[0-9]+$/.test(entry)) {
++				continue;
++			}
++			let stat: string;
++			try {
++				stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
++			} catch (error) {
++				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
++					return true;
++				}
++				continue;
++			}
++			const end = stat.lastIndexOf(')');
++			if (end === -1) {
++				continue;
++			}
++			const fields = stat.slice(end + 2).split(' ');
++			if (fields[0] !== 'Z' && fields[0] !== 'X' && Number(fields[2]) === pid) {
++				return true;
++			}
++		}
++		return false;
++	} catch {
++		// No usable /proc: fall back to the signal probe above.
++		return true;
++	}
+ }
+--- a/benchmark/cli/test/child.test.ts
++++ b/benchmark/cli/test/child.test.ts
+@@ -10,3 +10,16 @@
+ 		process.kill(pid, 0);
++	} catch {
++		return false;
++	}
++	if (process.platform !== 'linux' && process.platform !== 'openharmony') {
+ 		return true;
++	}
++	try {
++		const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
++		const end = stat.lastIndexOf(')');
++		if (end === -1) {
++			return true;
++		}
++		const state = stat.slice(end + 2).split(' ')[0];
++		return state !== 'Z' && state !== 'X';
+ 	} catch {
