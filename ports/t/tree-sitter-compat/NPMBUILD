@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter-compat"
+upstream="tree-sitter-compat"
+version="0.1.7"
+revision=1
+source="https://registry.npmjs.org/tree-sitter-compat/-/tree-sitter-compat-0.1.7.tgz"
+sha256="251a0c44e43cbb5314bd76f245d029a084ad1c1f7d77e60842b80c19bde3b65f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's default
+  # clang 15 libc++ lacks. Build with the same llvm@22 toolchain as node.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local brew_prefix llvm_bin node_abi prebuild resolved_path platform abi
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$package_dir/node_modules/.bin:$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-node26-v8-internal-field.patch"
+  grep -q "NODE_MAJOR_VERSION >= 26" src/compat.cc
+  grep -q "v8::kEmbedderDataTypeTagDefault" src/compat.cc
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/tree-sitter-compat.node
+
+  # The module uses the V8 API directly and checks NODE_MODULE_VERSION, so
+  # publish it in the ABI-specific prebuild slot resolved by node-gyp-build.
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild="prebuilds/openharmony-arm64/tree-sitter-compat.abi${node_abi}.node"
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree-sitter-compat.node "$prebuild"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+
+  # Remove the local build tree so loader checks exercise the published
+  # prebuild layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  resolved_path="$(node -p "require('node-gyp-build').path(process.cwd())")"
+  case "$resolved_path" in
+    */"$prebuild") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  for platform in darwin-arm64 darwin-x64 linux-x64 win32-x64; do
+    for abi in 127 137; do
+      test -s "prebuilds/${platform}/tree-sitter-compat.abi${abi}.node"
+    done
+  done
+
+  node --check index.js
+
+  # Verify the staged AArch64 addon layout and the real installed-package API.
+  node - "$prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuild = process.argv[2];
+const expected = path.resolve(process.cwd(), prebuild);
+const stat = fs.lstatSync(expected);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+const loader = require('node-gyp-build');
+assert.equal(path.resolve(loader.path(process.cwd())), expected);
+const compat = require('./');
+const binding = require('./index.js');
+assert.equal(compat.convertLanguage, binding.convertLanguage);
+assert.equal(typeof compat.convertLanguage, 'function');
+assert.equal(compat.convertLanguage, require(expected).convertLanguage);
+assert.throws(() => compat.convertLanguage(), /Wrong number of arguments/);
+for (const value of [undefined, null, 1, 'language', {}, { language: {} }]) {
+  assert.throws(() => compat.convertLanguage(value), /Invalid language object/);
+}
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(expected.replaceAll('\\', '/')), 'loader did not load the OpenHarmony prebuild');
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi prebuild platform abi
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuild="prebuilds/openharmony-arm64/tree-sitter-compat.abi${node_abi}.node"
+
+  test -s "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  if find prebuilds -type l | grep -q .; then
+    echo "prebuilds must contain regular files, not symbolic links" >&2
+    exit 1
+  fi
+
+  # Keep every upstream desktop prebuild for non-OpenHarmony consumers.
+  for platform in darwin-arm64 darwin-x64 linux-x64 win32-x64; do
+    for abi in 127 137; do
+      test -s "prebuilds/${platform}/tree-sitter-compat.abi${abi}.node"
+    done
+  done
+
+  grep -q "NODE_MAJOR_VERSION >= 26" src/compat.cc
+  grep -q "v8::kEmbedderDataTypeTagDefault" src/compat.cc
+  node --check index.js
+
+  node - "$prebuild" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.type, 'commonjs');
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.exports?.default, './index.js');
+assert.equal(pkg.exports?.types, './index.d.ts');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['binding.gyp', 'index.js', 'index.d.ts', 'src/**', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+
+const prebuild = process.argv[2];
+const expected = path.resolve(process.cwd(), prebuild);
+const stat = fs.lstatSync(expected);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expected, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const loader = require('node-gyp-build');
+assert.equal(path.resolve(loader.path(process.cwd())), expected);
+const compat = require('./');
+assert.equal(typeof compat.convertLanguage, 'function');
+assert.equal(compat.convertLanguage, require(expected).convertLanguage);
+assert.throws(() => compat.convertLanguage(), /Wrong number of arguments/);
+assert.throws(() => compat.convertLanguage(undefined), /Invalid language object/);
+assert.throws(() => compat.convertLanguage({}), /Invalid language object/);
+assert.throws(() => compat.convertLanguage({ language: {} }), /Invalid language object/);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}

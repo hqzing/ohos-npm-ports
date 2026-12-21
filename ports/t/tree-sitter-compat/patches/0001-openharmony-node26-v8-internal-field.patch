@@ -1,0 +1,17 @@
+--- a/src/compat.cc
++++ b/src/compat.cc
+@@ -32,7 +32,14 @@
+       V8LocalValueFromJsValue(value)
+     );
+     if (object->InternalFieldCount() == 1) {
++#if NODE_MAJOR_VERSION >= 26
++      // Node 26 requires an explicit embedder data type tag for V8 internal
++      // fields; legacy wrappers store their pointer with the default tag.
++      return object->GetAlignedPointerFromInternalField(
++        0, v8::kEmbedderDataTypeTagDefault);
++#else
+       return object->GetAlignedPointerFromInternalField(0);
++#endif
+     }
+   }
+   return nullptr;
