@@ -71,6 +71,7 @@ export default async function test({
     }
     assert.equal(pkg.scripts?.install, 'node scripts/install.js');
     assert.equal(pkg.scripts?.prepare, undefined, 'prepare must not run on install');
+    assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
     assert.ok(pkg.dependencies?.bindings, 'bindings dependency missing');
     assert.ok(pkg.dependencies?.nan, 'nan dependency missing for desktop fallback builds');
   }
