@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+pkgname="thesidedoor-flock"
+upstream="thesidedoor-flock"
+version="0.8.1"
+revision=1
+source="https://registry.npmjs.org/${upstream}/-/thesidedoor-flock-${version}.tgz"
+sha256="5f2f7202005aab0bce6025987f2b72cf3b4b5cbf7e0525ea5e7837ea3af58b08"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_binary="build/Release/fs_ext.node"
+
+prepare() {
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # default OHOS SDK clang 15 lacks. Use llvm@22 to match the libc++ ABI of the
+  # OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  # Upstream builds fs-ext.cc with node-gyp during npm install. Install the
+  # NAN dependency and node-gyp without lifecycle scripts, then compile the
+  # addon from source for the OpenHarmony arm64 target.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  "$llvm_bin/llvm-strip" --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Verify the freshly built addon and the upstream entry point before changing
+  # the package layout.
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [nativeBinary] = process.argv.slice(2);
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const addon = require('./');
+assert.equal(typeof addon.flock, 'function');
+assert.match(Function.prototype.toString.call(addon.flock), /\[native code\]/);
+for (const name of ['LOCK_SH', 'LOCK_EX', 'LOCK_NB', 'LOCK_UN']) {
+  assert.equal(typeof addon.constants[name], 'number', `missing constant: ${name}`);
+}
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file.endsWith('/build/Release/fs_ext.node')),
+  `OpenHarmony loader did not select packaged addon: ${shared.join(', ')}`,
+);
+
+const tempDir = fs.mkdtempSync(path.join(process.env.NPMBUILD_WORK_DIR, 'build-smoke-'));
+try {
+  const file = path.join(tempDir, 'lock-target');
+  fs.writeFileSync(file, 'OpenHarmony');
+  const first = fs.openSync(file, 'r+');
+  const second = fs.openSync(file, 'r+');
+  try {
+    addon.flock(first, addon.constants.LOCK_EX | addon.constants.LOCK_NB);
+    assert.throws(
+      () => addon.flock(second, addon.constants.LOCK_EX | addon.constants.LOCK_NB),
+      (error) => error instanceof Error && ['EAGAIN', 'EWOULDBLOCK'].includes(error.code),
+    );
+    addon.flock(first, addon.constants.LOCK_UN);
+    addon.flock(first, addon.constants.LOCK_SH | addon.constants.LOCK_NB);
+    addon.flock(second, addon.constants.LOCK_SH | addon.constants.LOCK_NB);
+    addon.flock(first, addon.constants.LOCK_UN);
+    addon.flock(second, addon.constants.LOCK_UN);
+  } finally {
+    fs.closeSync(second);
+    fs.closeSync(first);
+  }
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+
+  # Keep only the packaged addon; remove node-gyp intermediates, build-only
+  # inputs, and the install-time compiler dependency.
+  mv "$native_binary" "$NPMBUILD_WORK_DIR/fs_ext.node"
+  rm -rf build node_modules package-lock.json binding.gyp fs-ext.cc
+  mkdir -p build/Release
+  mv "$NPMBUILD_WORK_DIR/fs_ext.node" "$native_binary"
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json nan
+  manifest_set_files package.json \
+    index.cjs \
+    index.d.ts \
+    LICENSE \
+    README.md \
+    "$native_binary"
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+  cp "$NPMBUILD_DIR/README.md" README.md
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e binding.gyp
+  test ! -e fs-ext.cc
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test ! -e build/Release/obj.target
+  test ! -e build/Makefile
+  test ! -e build/config.gypi
+  test "$(find build -type f | wc -l)" -eq 1
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  grep -Fq "createRequire(__filename)('./build/Release/fs_ext.node')" index.cjs
+  node --check index.cjs
+
+  node - "${version}" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version, 'artifacts must keep the upstream version before normalize');
+assert.equal(pkg.main, 'index.cjs');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+assert.equal(pkg.dependencies?.nan, undefined, 'build-only nan dependency must not be published');
+assert.deepEqual(pkg.files, ['index.cjs', 'index.d.ts', 'LICENSE', 'README.md', nativeBinary]);
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+
+for (const file of ['index.cjs', 'index.d.ts', 'LICENSE', 'README.md', nativeBinary]) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+}
+for (const removed of ['binding.gyp', 'fs-ext.cc', 'node_modules', 'package-lock.json']) {
+  assert.equal(fs.existsSync(removed), false, `${removed} must not be published`);
+}
+
+const binaryPath = path.resolve(nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const headerFd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(headerFd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(headerFd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+
+const addon = require('./');
+assert.equal(typeof addon.flock, 'function');
+assert.match(Function.prototype.toString.call(addon.flock), /\[native code\]/);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === binaryPath),
+  'upstream loader did not require the packaged OpenHarmony addon',
+);
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file.endsWith('/build/Release/fs_ext.node')),
+  `OpenHarmony addon is not loaded in the process: ${shared.join(', ')}`,
+);
+
+const tempDir = fs.mkdtempSync(path.join(process.env.NPMBUILD_WORK_DIR, 'package-smoke-'));
+try {
+  const file = path.join(tempDir, 'lock-target');
+  fs.writeFileSync(file, 'OpenHarmony');
+  const first = fs.openSync(file, 'r+');
+  const second = fs.openSync(file, 'r+');
+  try {
+    addon.flock(first, addon.constants.LOCK_EX | addon.constants.LOCK_NB);
+    assert.throws(
+      () => addon.flock(second, addon.constants.LOCK_EX | addon.constants.LOCK_NB),
+      (error) => error instanceof Error && ['EAGAIN', 'EWOULDBLOCK'].includes(error.code),
+    );
+    addon.flock(first, addon.constants.LOCK_UN);
+    addon.flock(first, addon.constants.LOCK_SH | addon.constants.LOCK_NB);
+    addon.flock(second, addon.constants.LOCK_SH | addon.constants.LOCK_NB);
+    addon.flock(first, addon.constants.LOCK_UN);
+    addon.flock(second, addon.constants.LOCK_UN);
+  } finally {
+    fs.closeSync(second);
+    fs.closeSync(first);
+  }
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+}
