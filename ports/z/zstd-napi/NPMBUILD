@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+pkgname="zstd-napi"
+upstream="zstd-napi"
+version="0.0.13"
+revision=1
+source="https://registry.npmjs.org/zstd-napi/-/zstd-napi-${version}.tgz"
+sha256="5b76defc67c808989c5f3920e14f662d6318b84b8d53ac3e94b99463d8d65e76"
+dist_tag="latest"
+
+resource "darwin_arm64" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-darwin-arm64.tar.gz" \
+  "20d01b922e8a722bddef274b7f2914e120d466ac431e192111a8b5a6a1a980a1"
+resource "darwin_x64" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-darwin-x64.tar.gz" \
+  "82662f008a6032a92c684b7abc437c66dab6174b3f431c6fc0407e709b9442a5"
+resource "linux_arm" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-linux-arm.tar.gz" \
+  "1d2480cf57556afae323bceb70b49a5bbcdb5a7d7d7c4a8df0cd9f61df75d096"
+resource "linux_arm64" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-linux-arm64.tar.gz" \
+  "e646c890a16204d09acb90618c7ac7cd8c7a14c0e740da31464d07c8910032a9"
+resource "linux_x64" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-linux-x64.tar.gz" \
+  "89070087e19ff271cdbd670818898756c073254331e8e3bd301e0077d421acf8"
+resource "win32_ia32" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-win32-ia32.tar.gz" \
+  "b1f17fc0f94b5967b8783182afc146a6120aca4ff0df6dd96b584d1ebb17ad3c"
+resource "win32_x64" \
+  "https://github.com/drakedevel/zstd-napi/releases/download/v${version}/zstd-napi-v${version}-napi-v8-win32-x64.tar.gz" \
+  "8be832575c69cb96f8f2288f794ead93f5c8c00a853c7fd7c878ff1b4f943435"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  local platform
+
+  extract_source "$package_dir"
+  # Bundle the verified upstream desktop prebuilds so consumers do not fetch
+  # release assets during installation.
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linux-arm linux-arm64 linux-x64 \
+    win32-ia32 win32-x64; do
+    extract_resource "${platform//-/_}" "$package_dir/prebuilds/$platform" \
+      --strip-components=2 --wildcards 'build/Release/binding.node'
+  done
+}
+
+build() {
+  local node_gyp_version
+  local node_prefix
+  local platform
+
+  cd "$package_dir"
+
+  # 0001: prefer packaged prebuilds while preserving the upstream build/
+  # fallback for platforms without a bundled binary.
+  # 0002: route installation through install.js so bundled prebuilds skip
+  # remote downloads and compilation, keeping the upstream fallback elsewhere.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuild-loader.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-install-script.patch"
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+
+  grep -q "prebuilds" binding.js
+  grep -q "binding.node" binding.js
+  grep -q '"install": "node install.js"' package.json
+  node --check binding.js
+  node --check install.js
+
+  # Keep only production dependencies needed for the desktop source fallback
+  # and install the matching node-gyp for the OpenHarmony source build.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --omit=dev
+  node_gyp_version="$(node -p 'require("./package.json").devDependencies?.["node-gyp"] ?? ""')"
+  rm -rf "$NPMBUILD_WORK_DIR/tools"
+  if [ -n "$node_gyp_version" ]; then
+    npm install --prefix "$NPMBUILD_WORK_DIR/tools" --ignore-scripts --no-save \
+      --no-audit --no-fund --no-package-lock "node-gyp@${node_gyp_version}"
+  else
+    npm install --prefix "$NPMBUILD_WORK_DIR/tools" --ignore-scripts --no-save \
+      --no-audit --no-fund --no-package-lock node-gyp
+  fi
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
+
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/binding.node
+
+  # Exercise the freshly compiled OpenHarmony addon before installing it in
+  # the packaged prebuild slot.
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.version, process.argv[2]);
+const zstd = require('./');
+const binding = require('./binding');
+assert.equal(binding.versionString(), '1.5.7');
+assert.equal(binding.versionNumber(), 10507);
+const input = Buffer.from('OpenHarmony zstd-napi build check '.repeat(256));
+const compressed = zstd.compress(input);
+assert.ok(compressed.length < input.length);
+assert.deepEqual(zstd.decompress(compressed), input);
+NODE
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/binding.node prebuilds/openharmony-arm64/binding.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/binding.node
+  chmod 0644 prebuilds/*/binding.node
+
+  # Remove local build outputs so loader checks exercise the packaged prebuild.
+  rm -rf build node_modules package-lock.json
+
+  manifest_remove_script package.json prepare
+  manifest_add_files package.json prebuilds install.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const version = process.argv[2];
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(!pkg.scripts?.prepare, 'prepare script must be removed');
+for (const entry of ['prebuilds', 'install.js', 'binding.js', 'binding.gyp', 'src', 'deps', 'dist']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+
+const platforms = [
+  'darwin-arm64', 'darwin-x64',
+  'linux-arm', 'linux-arm64', 'linux-x64',
+  'win32-ia32', 'win32-x64', 'openharmony-arm64',
+];
+for (const platform of platforms) {
+  const file = `prebuilds/${platform}/binding.node`;
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} is empty`);
+  assert.equal(stat.mode & 0o111, 0, `${file} must not be executable`);
+}
+
+const ohos = fs.readFileSync('prebuilds/openharmony-arm64/binding.node').subarray(0, 20);
+assert.deepEqual([...ohos.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(ohos[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(ohos[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(ohos.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+
+const zstd = require('./');
+const binding = require('./binding');
+assert.equal(typeof zstd.compress, 'function');
+assert.equal(typeof zstd.decompress, 'function');
+assert.equal(binding.versionString(), '1.5.7');
+const input = Buffer.from('OpenHarmony packaged zstd-napi check '.repeat(256));
+const compressed = zstd.compress(input);
+assert.ok(compressed.length < input.length);
+assert.deepEqual(zstd.decompress(compressed), input);
+const prebuiltPath = path.resolve('prebuilds', 'openharmony-arm64', 'binding.node').replaceAll('\\', '/');
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(sharedObjects.includes(prebuiltPath), 'loader did not load the OpenHarmony prebuild');
+NODE
+}
+
+package() {
+  local platform
+
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  for platform in \
+    darwin-arm64 darwin-x64 \
+    linux-arm linux-arm64 linux-x64 \
+    win32-ia32 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/$platform/binding.node"
+    test ! -L "prebuilds/$platform/binding.node"
+  done
+
+  grep -q "prebuilds" binding.js
+  grep -q "binding.node" binding.js
+  grep -q '"install": "node install.js"' package.json
+  node --check binding.js
+  node --check install.js
+  node --check dist/index.js
+  node --check dist/compress.js
+  node --check dist/decompress.js
+  node --check dist/simple.js
+  node --check dist/util.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const version = process.argv[2];
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.scripts?.install, 'node install.js');
+assert.ok(!pkg.scripts?.prepare, 'prepare script must be removed');
+for (const entry of ['prebuilds', 'install.js', 'binding.js', 'binding.gyp', 'src', 'deps', 'dist']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is required for source fallback');
+assert.ok(pkg.dependencies?.['prebuild-install'], 'prebuild-install dependency is required for source fallback');
+
+function elfHeader(file) {
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], file);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  return { bits: header[4], machine: header.readUInt16LE(18) };
+}
+
+assert.deepEqual(elfHeader('prebuilds/openharmony-arm64/binding.node'), { bits: 2, machine: 183 });
+assert.deepEqual(elfHeader('prebuilds/linux-arm64/binding.node'), { bits: 2, machine: 183 });
+assert.deepEqual(elfHeader('prebuilds/linux-x64/binding.node'), { bits: 2, machine: 62 });
+assert.deepEqual(elfHeader('prebuilds/linux-arm/binding.node'), { bits: 1, machine: 40 });
+assert.equal(fs.readFileSync('prebuilds/darwin-arm64/binding.node').readUInt32LE(0), 0xfeedfacf);
+assert.equal(fs.readFileSync('prebuilds/darwin-x64/binding.node').readUInt32LE(0), 0xfeedfacf);
+for (const file of ['prebuilds/win32-ia32/binding.node', 'prebuilds/win32-x64/binding.node']) {
+  const header = fs.readFileSync(file).subarray(0, 2);
+  assert.equal(header[0], 0x4d, file);
+  assert.equal(header[1], 0x5a, file);
+}
+
+const zstd = require('./');
+const binding = require('./binding');
+assert.equal(typeof zstd.compress, 'function');
+assert.equal(typeof zstd.decompress, 'function');
+assert.equal(typeof zstd.Compressor, 'function');
+assert.equal(typeof zstd.Decompressor, 'function');
+assert.equal(typeof zstd.CompressStream, 'function');
+assert.equal(typeof zstd.DecompressStream, 'function');
+assert.equal(binding.versionString(), '1.5.7');
+assert.equal(binding.versionNumber(), 10507);
+assert.equal(binding.defaultCLevel(), 3);
+const input = Buffer.from('OpenHarmony packaged zstd-napi check '.repeat(256));
+const compressed = zstd.compress(input);
+assert.ok(compressed.length < input.length);
+assert.deepEqual(zstd.decompress(compressed), input);
+const prebuiltPath = path.resolve('prebuilds', 'openharmony-arm64', 'binding.node').replaceAll('\\', '/');
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(sharedObjects.includes(prebuiltPath), 'loader did not load the OpenHarmony prebuild');
+NODE
+}

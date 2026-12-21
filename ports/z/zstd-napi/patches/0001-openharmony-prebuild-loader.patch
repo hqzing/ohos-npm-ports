@@ -1,0 +1,12 @@
+--- a/binding.js
++++ b/binding.js
+@@ -1,3 +1,8 @@
++const { existsSync } = require('node:fs');
++const { join } = require('node:path');
+ const buildType =
+   process.config.target_defaults?.default_configuration ?? 'Release';
+-module.exports = require(`./build/${buildType}/binding.node`);
++const prebuilt = join('prebuilds', `${process.platform}-${process.arch}`, 'binding.node');
++module.exports = existsSync(join(__dirname, prebuilt))
++  ? require(join(__dirname, prebuilt))
++  : require(`./build/${buildType}/binding.node`);
