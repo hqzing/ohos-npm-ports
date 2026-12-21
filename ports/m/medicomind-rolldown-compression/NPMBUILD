@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+pkgname="medicomind-rolldown-compression"
+upstream="@medicomind/rolldown-compression"
+version="2.6.4"
+revision=1
+source="https://registry.npmjs.org/@medicomind/rolldown-compression/-/rolldown-compression-${version}.tgz"
+sha256="926bf56926b0e4a7a01e53e2a720bf5a5bb0bc050dcb080275c9fe27ca01fa58"
+resource "source_archive" \
+  "https://github.com/Medico-Mind/rolldown-compression/archive/refs/tags/v${version}.tar.gz" \
+  "748c5a3f2ad3412592d8a56b4c51bfcf81da8eb40026e8f1a4743dd9c5e50241"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "source_archive" "$NPMBUILD_WORK_DIR/source"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/source"
+  local node_file="rolldown-compression.openharmony-arm64.node"
+
+  # Upstream publishes desktop prebuilds and a WASI fallback but no
+  # OpenHarmony artifact. This container's rustc host triple is
+  # aarch64-unknown-linux-ohos, so build the napi-rs cdylib from the pinned
+  # source tag directly without cross-compilation.
+  cd "$source_dir"
+  cargo build --locked --release
+  test -s target/release/librolldown_compression.so
+
+  cd "$package_dir"
+  cp "$source_dir/target/release/librolldown_compression.so" "$node_file"
+  chmod 0644 "$node_file"
+  llvm-strip --strip-all "$node_file"
+
+  # The generated napi-rs loader already probes
+  # ./rolldown-compression.openharmony-arm64.node first on OpenHarmony; ship
+  # the built binary in the main package and include it in the published set.
+  manifest_add_files package.json "$node_file"
+
+  node --check index.js
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${node_file}')" index.js
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const pkg = require("./package.json");
+  assert.equal(pkg.main, "./dist/index.cjs");
+  assert.equal(pkg.module, "./dist/index.mjs");
+  assert.ok(pkg.files.includes(process.argv[1]), "files must include the OpenHarmony binding");
+  assert.ok(pkg.files.includes("dist"));
+  assert.ok(pkg.files.includes("index.js"));
+  const header = fs.readFileSync(process.argv[1]).subarray(0, 20);
+  assert.equal(header.toString("hex", 0, 4), "7f454c46");
+  assert.equal(header[4], 2, "expected 64-bit ELF");
+  assert.equal(header[5], 1, "expected little-endian ELF");
+  assert.equal(header.readUInt16LE(18), 183, "expected AArch64 ELF");
+  ' "$node_file"
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_file="rolldown-compression.openharmony-arm64.node"
+
+  cd "$package_dir"
+  test -f "$node_file"
+  test -s "$node_file"
+  test ! -L "$node_file"
+
+  node --check index.js
+  node --check dist/index.cjs
+  node --check dist/index.mjs
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./${node_file}')" index.js
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const pkg = require("./package.json");
+  assert.equal(pkg.main, "./dist/index.cjs");
+  assert.equal(pkg.module, "./dist/index.mjs");
+  assert.equal(pkg.types, "./dist/index.d.cts");
+  assert.ok(pkg.files.includes(process.argv[1]), "files must include the OpenHarmony binding");
+  for (const file of ["dist", "index.js", "index.d.ts", "CHANGELOG.md", process.argv[1]]) {
+    assert.ok(pkg.files.includes(file), `files must include ${file}`);
+  }
+  for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+    assert.equal(range, pkg.version, `optionalDependencies["${name}"] must track ${pkg.version}`);
+  }
+  assert.ok(!pkg.scripts?.install, "install script must not be present");
+  assert.ok(!pkg.scripts?.postinstall, "postinstall script must not be present");
+  assert.ok(!pkg.scripts?.prepare, "prepare script must not be present");
+  const header = fs.readFileSync(process.argv[1]).subarray(0, 20);
+  assert.equal(header.toString("hex", 0, 4), "7f454c46");
+  assert.equal(header[4], 2, "expected 64-bit ELF");
+  assert.equal(header[5], 1, "expected little-endian ELF");
+  assert.equal(header.readUInt16LE(18), 183, "expected AArch64 ELF");
+  ' "$node_file"
+}
