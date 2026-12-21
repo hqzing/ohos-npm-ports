@@ -1,0 +1,82 @@
+--- a/binding.cc
++++ b/binding.cc
+@@ -6,6 +6,9 @@
+ #include <arpa/nameser.h>
+ #include <resolv.h>
+ #include <stdexcept>
++#if defined(__OHOS__)
++#include <mutex>
++#endif
+
+ namespace {
+
+@@ -75,7 +78,11 @@
+   DNSController(const DNSController&) = delete;
+   DNSController& operator=(const DNSController&) = delete;
+
++#if defined(__OHOS__)
++  // The OpenHarmony musl resolver exposes only the legacy global state API.
++#else
+   struct __res_state state_;
++#endif
+ };
+
+ ResourceRecord::ResourceRecord(ns_msg* msg, size_t pos)
+@@ -226,16 +233,22 @@
+ }
+
+ DNSController::DNSController() {
++#if defined(__OHOS__)
++  // res_init() is called while holding the mutex in Lookup().
++#else
+   errno = 0;
+   if (res_ninit(&state_) != 0) {
+     throw std::runtime_error(
+       std::string("Could not perform DNS lookup, res_ninit() failed: ") +
+       strerror(errno));
+   }
++#endif
+ }
+
+ DNSController::~DNSController() {
++#if !defined(__OHOS__)
+   res_nclose(&state_);
++#endif
+ }
+
+ DNSResponse DNSController::Lookup(
+@@ -243,6 +256,26 @@
+     QueryClass cls,
+     QueryType type) {
+   std::vector<uint8_t> answer(65536);
++#if defined(__OHOS__)
++  // OpenHarmony's musl libc provides res_init()/res_search() but not the
++  // glibc res_n* reentrant variants. Serialize access to the legacy resolver
++  // state so concurrent worker-thread lookups remain safe.
++  static std::mutex resolver_mutex;
++  std::lock_guard<std::mutex> lock(resolver_mutex);
++  errno = 0;
++  if (res_init() != 0) {
++    throw std::runtime_error(
++        std::string("Could not perform DNS lookup, res_init() failed: ") +
++        strerror(errno));
++  }
++  h_errno = 0;
++  int result = res_search(
++    name.c_str(),
++    static_cast<int>(cls),
++    static_cast<int>(type),
++    answer.data(),
++    static_cast<int>(answer.size()));
++#else
+   h_errno = 0;
+   int result = res_nsearch(
+     &state_,
+@@ -251,6 +284,7 @@
+     static_cast<int>(type),
+     &answer[0],
+     answer.size());
++#endif
+   if (result < 0) {
+     throw std::runtime_error(
+       std::string("Failed to look up \"") + name + "\": " + hstrerror(h_errno));

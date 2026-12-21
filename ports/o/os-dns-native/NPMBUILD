@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+pkgname="os-dns-native"
+upstream="os-dns-native"
+version="2.1.6"
+revision=1
+source="https://registry.npmjs.org/os-dns-native/-/os-dns-native-2.1.6.tgz"
+sha256="d9994d0e162edb8605b16e511d79791cdbb6cb324b185092396f3dcb19b1519f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$source_dir"
+
+  # OpenHarmony's musl resolver exposes res_init()/res_search() instead of
+  # the glibc res_n* reentrant API used by upstream.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-resolver.patch"
+  grep -q '^#if defined(__OHOS__)$' binding.cc
+  grep -q 'static std::mutex resolver_mutex;' binding.cc
+  grep -q 'int result = res_search(' binding.cc
+
+  # Keep the upstream source-build fallback for desktop platforms; build the
+  # OpenHarmony addon from source with the container's OHOS/arm64 toolchain.
+  npm install --ignore-scripts --omit=dev --no-save --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$source_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+
+  test -s build/Release/os_dns_native.node
+  llvm-strip --strip-all build/Release/os_dns_native.node
+  chmod 0644 build/Release/os_dns_native.node
+
+  # Keep only the release addon inside build/; node-gyp intermediates are not
+  # part of the published package.
+  find build -mindepth 1 -maxdepth 1 ! -name Release -exec rm -rf {} +
+  find build/Release -mindepth 1 ! -name os_dns_native.node -exec rm -rf {} +
+
+  cp "$NPMBUILD_DIR/ohos-install.js" ohos-install.js
+  manifest_remove_script package.json install prepack prepublishOnly
+  manifest_add_files package.json 'build/Release/os_dns_native.node' 'ohos-install.js'
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.gypfile = false;
+pkg.scripts.install = 'node ohos-install.js';
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonPath = path.resolve('build/Release/os_dns_native.node');
+const header = fs.readFileSync(addonPath).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const native = require(addonPath);
+assert.equal(typeof native.lookup, 'function');
+for (const key of ['INTERNET', 'A', 'AAAA', 'SRV', 'TXT', 'CNAME']) {
+  assert.equal(typeof native.constants[key], 'number');
+}
+const osDns = require('./');
+assert.equal(typeof osDns.promises.resolve4, 'function');
+assert.ok(
+  process.report.getReport().sharedObjects.some((file) => path.resolve(file) === addonPath),
+  'loader did not load the OpenHarmony addon',
+);
+NODE
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$source_dir"
+
+  test -s build/Release/os_dns_native.node
+  test -s ohos-install.js
+  grep -q '^#if defined(__OHOS__)$' binding.cc
+  grep -q 'int result = res_search(' binding.cc
+  grep -q "require('./build/Release/os_dns_native.node')" index.js
+
+  node --check index.js
+  node --check .esm-wrapper.mjs
+  node --check ohos-install.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.scripts?.install, 'node ohos-install.js');
+assert.equal(pkg.scripts?.prepack, undefined);
+assert.equal(pkg.scripts?.prepublishOnly, undefined);
+for (const file of [
+  'build/Release/os_dns_native.node',
+  'ohos-install.js',
+  'binding.cc',
+  'binding.gyp',
+  'index.js',
+  'index.d.ts',
+  '.esm-wrapper.mjs',
+]) {
+  assert.ok(pkg.files.includes(file), `missing published file entry: ${file}`);
+}
+const native = require('./build/Release/os_dns_native.node');
+assert.equal(typeof native.lookup, 'function');
+const osDns = require('./');
+assert.equal(typeof osDns.resolve4, 'function');
+assert.equal(typeof osDns.promises.resolve, 'function');
+const addonPath = path.resolve('build/Release/os_dns_native.node');
+assert.ok(
+  process.report.getReport().sharedObjects.some((file) => path.resolve(file) === addonPath),
+  'loader did not select the packaged addon',
+);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
