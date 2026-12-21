@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+pkgname="unsafe-pointer"
+upstream="unsafe-pointer"
+version="0.2.0"
+revision=1
+source="https://registry.npmjs.org/unsafe-pointer/-/unsafe-pointer-0.2.0.tgz"
+sha256="9c9795688a9e224759468aeee2ff88d917fadc65f7b3480e62571f0853eaa446"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_dir="prebuilds/openharmony-arm64"
+prebuild_name="unsafe-pointer.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Install the runtime loader dependency and a build-only node-gyp without
+  # running lifecycle scripts or fetching the upstream git devDependencies.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$NPMBUILD_WORK_DIR/tools"
+  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" --no-audit --no-fund --no-package-lock node-gyp
+  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$(pwd)/node_modules/.bin:$PATH"
+
+  node-gyp rebuild --jobs=max
+  test -s build/Release/node_unsafe_pointer.node
+
+  # The upstream tarball only carries desktop prebuilds. Build the N-API addon
+  # from source and stage it where node-gyp-build resolves OpenHarmony arm64,
+  # preserving the upstream desktop prebuild matrix for other consumers.
+  mkdir -p "$prebuild_dir"
+  cp build/Release/node_unsafe_pointer.node "${prebuild_dir}/${prebuild_name}"
+  chmod 0644 "${prebuild_dir}/${prebuild_name}"
+  rm -rf build
+
+  manifest_add_files package.json "${prebuild_dir}/${prebuild_name}"
+
+  test -s "${prebuild_dir}/${prebuild_name}"
+  grep -qF 'require("node-gyp-build")(__dirname)' index.js
+  node --check index.js
+  node --check index.mjs
+
+  resolved_path=$(node -e 'process.stdout.write(require("./node_modules/node-gyp-build").path(process.cwd()))')
+  [ "$resolved_path" = "${package_dir}/${prebuild_dir}/${prebuild_name}" ] || {
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+  }
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const api = require(process.argv[2]);
+for (const name of ['unsafePointerOf', 'unsafeBigIntPointerOf', 'unsafeArrayBufferAt', 'unsafeCountNonNullBytes']) {
+  assert.equal(typeof api[name], 'function', `missing API: ${name}`);
+  assert.match(Function.prototype.toString.call(api[name]), /\[native code\]/, `${name} must be native`);
+}
+const view = new Uint8Array([1, 2, 3, 4, 0, 6]);
+const pointer = api.unsafePointerOf(view);
+const bigPointer = api.unsafeBigIntPointerOf(view);
+assert.equal(typeof pointer, 'number');
+assert.equal(typeof bigPointer, 'bigint');
+assert.equal(bigPointer, BigInt(pointer));
+const alias = new Uint8Array(api.unsafeArrayBufferAt(bigPointer, 1, 2));
+assert.deepEqual([...alias], [2, 3]);
+alias[0] = 99;
+assert.equal(view[1], 99);
+assert.equal(api.unsafeCountNonNullBytes(pointer, -1), 4);
+assert.equal(api.unsafeCountNonNullBytes(pointer, 4), -1);
+assert.equal(api.unsafeCountNonNullBytes(pointer, 5), 4);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "${prebuild_dir}/${prebuild_name}"
+  test ! -e build
+  if find prebuilds -type l | grep -q .; then
+    echo "prebuilds must contain regular files, not symbolic links" >&2
+    exit 1
+  fi
+
+  for prebuild in \
+    darwin-arm64/unsafe-pointer.node \
+    darwin-x64/unsafe-pointer.node \
+    linux-arm64/unsafe-pointer.glibc.node \
+    linux-arm64/unsafe-pointer.musl.node \
+    linux-x64/unsafe-pointer.glibc.node \
+    linux-x64/unsafe-pointer.musl.node \
+    win32-arm64/unsafe-pointer.node \
+    win32-x64/unsafe-pointer.node \
+    openharmony-arm64/unsafe-pointer.node; do
+    test -s "prebuilds/${prebuild}"
+  done
+
+  node --check index.js
+  node --check index.mjs
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.types, './index.d.ts');
+assert.equal(pkg.exports?.require, './index.js');
+assert.equal(pkg.exports?.import, './index.mjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.ok(pkg.files.includes('prebuilds/openharmony-arm64/unsafe-pointer.node'));
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+NODE
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const packageDir = process.argv[2];
+const expected = path.join(packageDir, 'prebuilds', 'openharmony-arm64', 'unsafe-pointer.node');
+const resolved = path.resolve(require('./node_modules/node-gyp-build').path(packageDir));
+assert.equal(resolved, expected);
+const api = require(packageDir);
+const native = require(expected);
+assert.equal(api, native);
+const view = new Uint8Array([7, 8, 9]);
+const pointer = api.unsafePointerOf(view);
+assert.equal([...new Uint8Array(api.unsafeArrayBufferAt(pointer, 1, 2))].join(','), '8,9');
+assert.equal(api.unsafeCountNonNullBytes(api.unsafeBigIntPointerOf(view), 3), -1);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
