@@ -15,7 +15,12 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const image = 'ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest';
-const requestLabel = 'request-ai-bump';
+
+export function requestLabelForBranch(branch) {
+  if (branch.startsWith('automation/bump-')) return 'request-ai-bump';
+  if (branch.startsWith('automation/port-')) return 'request-ai-port-repair';
+  throw new Error('AI repair only accepts automated bump and port branches');
+}
 
 function run(command, args) {
   execFileSync(command, args, { stdio: 'inherit' });
@@ -179,10 +184,10 @@ function prepare(env = process.env) {
   }
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const pr = event.pull_request;
-  if (event.label?.name !== requestLabel) throw new Error(`Missing ${requestLabel} label`);
   if (pr.base.ref !== 'main') throw new Error('AI bump only accepts PRs targeting main');
   if (pr.head.repo?.full_name !== env.GITHUB_REPOSITORY) throw new Error('AI bump only accepts same-repository PRs');
-  if (!pr.head.ref.startsWith('automation/bump-')) throw new Error('AI bump only accepts automated bump branches');
+  const requestLabel = requestLabelForBranch(pr.head.ref);
+  if (event.label?.name !== requestLabel) throw new Error(`Missing ${requestLabel} label`);
   if (pr.user.type !== 'Bot') throw new Error('AI bump only accepts bot-authored PRs');
 
   const permission = output('gh', [
@@ -229,13 +234,14 @@ function prepare(env = process.env) {
 }
 
 function promptFor(state) {
-  return `Repair an automatic upstream upgrade PR for an npm package ported to OpenHarmony.
+  const kind = state.headRef.startsWith('automation/port-') ? 'new-port' : 'upstream upgrade';
+  return `Repair an automatic ${kind} PR for an npm package ported to OpenHarmony.
 
 Repository: /workspace
 PR title: ${state.title}
 Modify only source files already tracked by Git inside ${state.portDirectory}/. If you need to add a source file, copy its final contents to /report/new-files/ using its repository-relative path, such as /report/new-files/${state.portDirectory}/test.mjs or /report/new-files/${state.portDirectory}/ohos/helper.cjs. Undeclared files in the worktree are treated as build outputs and removed. Keep the target upstream version at ${state.port.version}. Never downgrade, delete tests, skip checks, or suppress errors to create a passing result.
 ${state.failureContext ? `\nLatest completed failed CI for the current commit:\n${state.failureContext}\n` : ''}
-Analyze the failure first, then run npm-ports package ${state.portDirectory} to reproduce it. For consumer failures, inspect the logs for the relevant platform and test.mjs. Review git diff HEAD^ HEAD to understand the upgrade, inspect existing patches and build arguments, and compare against upstream source and changes at the same version when needed. Preserve existing OpenHarmony adaptations. Do not modify other ports, the CLI, documentation, or workflows. Do not run git commit or git push, and do not read or print DEEPSEEK_API_KEY.
+Analyze the failure first, then run npm-ports package ${state.portDirectory} to reproduce it. For consumer failures, inspect the logs for the relevant platform and test.mjs. Review git diff HEAD^ HEAD to understand the PR changes, inspect existing patches and build arguments, and compare against upstream source and changes at the same version when needed. Preserve existing OpenHarmony adaptations. Do not modify other ports, the CLI, documentation, or workflows. Do not run git commit or git push, and do not read or print DEEPSEEK_API_KEY.
 
 Every committed file must be free of trailing whitespace. In a patch file, an added blank line must contain only "+" and must not be written as "+ " (a plus sign followed by a space). Do not introduce blank lines at the end of any file. In a patch, the final hunk must end with its last content line, not an added line containing only "+". Check this before copying declared files. The host runs "git diff --cached --check" and rejects trailing whitespace.
 

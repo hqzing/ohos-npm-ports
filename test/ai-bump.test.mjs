@@ -8,6 +8,7 @@ import {
   assertPortPaths,
   assertTargetVersion,
   collectFailureContext,
+  requestLabelForBranch,
   singlePortDirectory,
   stageRepair,
 } from '../.github/scripts/ai-bump.mjs';
@@ -27,6 +28,15 @@ test('AI bump accepts exactly one port including a version-line slot', () => {
   ]), /exactly one/);
   assert.throws(() => singlePortDirectory(['.github/workflows/ci.yml']), /one port/);
   assert.throws(() => singlePortDirectory([]), /no changed files/);
+});
+
+test('AI repair labels preserve bump and new-port intent', () => {
+  assert.equal(requestLabelForBranch('automation/bump-bufferutil-4.1.0'), 'request-ai-bump');
+  assert.equal(requestLabelForBranch('automation/port-bufferutil-4.1.0'), 'request-ai-port-repair');
+  assert.throws(() => requestLabelForBranch('feature/manual-port'), /bump and port/);
+  assert.match(workflow, /github\.event\.label\.name == 'request-ai-port-repair'/);
+  const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function repair'));
+  assert.match(prompt, /Repair an automatic \$\{kind\} PR/);
 });
 
 test('AI repair accepts any source file inside the selected port only', () => {
@@ -155,7 +165,7 @@ test('AI repair collects logs from the latest completed failure', () => {
   ] })), '');
 });
 
-test('AI bump is a label-triggered same-repository workflow without status labels', () => {
+test('AI repair is a label-triggered same-repository workflow without status labels', () => {
   assert.match(workflow, /types: \[labeled\]/);
   assert.match(workflow, /github\.event\.label\.name == 'request-ai-bump'/);
   assert.match(workflow, /head\.repo\.full_name == github\.repository/);
