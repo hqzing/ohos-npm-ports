@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+pkgname="win-export-certificate-and-key"
+upstream="win-export-certificate-and-key"
+version="3.0.2"
+revision=1
+source="https://registry.npmjs.org/win-export-certificate-and-key/-/win-export-certificate-and-key-${version}.tgz"
+sha256="7a46259816059b1694068e20c85b2b0371081ae423eeefa31fd2ec9b945eb65b"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/win_export_cert.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the Windows bindings fallback for source parity and select the packaged
+  # OpenHarmony addon on OpenHarmony.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "prebuilds/openharmony-arm64/win_export_cert.node" index.js
+  node --check index.js
+
+  # Build the OpenHarmony N-API addon from the ported OpenSSL-backed Windows
+  # certificate store replacement. OpenSSL symbols resolve from the Node runtime.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${prebuild_path%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -o "$prebuild_path" "$NPMBUILD_DIR/ohos-export-certificate.cc"
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  cp "$NPMBUILD_DIR/README.md" README.md
+  rm -rf src binding.gyp package-lock.json node_modules
+
+  # Publish only the runtime package with the OpenHarmony prebuild and without
+  # install-time node-gyp or node-addon-api dependencies.
+  manifest_set_files package.json '.esm-wrapper.mjs' 'LICENSE' 'README.md' 'index.d.ts' 'index.js' 'prebuilds'
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_remove_dependency devDependencies package.json gen-esm-wrapper mocha
+
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.gypfile = false;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) {
+  delete pkg.devDependencies;
+}
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.gypfile, false);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(typeof pkg.dependencies?.bindings, 'string');
+assert.equal(pkg.devDependencies, undefined);
+assert.deepEqual(pkg.files, ['.esm-wrapper.mjs', 'LICENSE', 'README.md', 'index.d.ts', 'index.js', 'prebuilds']);
+NODE
+
+  node - "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+process.env.OHOS_CERTIFICATE_STORE_PATH = '/etc/ssl/certs/cacert.pem';
+process.env.OHOS_KEYCHAIN_PATH = '';
+const api = require('./');
+assert.equal(typeof api, 'function');
+assert.equal(api.exportCertificateAndPrivateKey, api);
+assert.equal(typeof api.exportCertificateAndPrivateKeyAsync, 'function');
+assert.equal(typeof api.exportSystemCertificates, 'function');
+assert.equal(typeof api.exportSystemCertificatesAsync, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+const certificates = api.exportSystemCertificates();
+assert.ok(Array.isArray(certificates) && certificates.length > 0, 'system CA bundle must be readable');
+for (const certificate of certificates) {
+  assert.match(certificate, /^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\n$/);
+}
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ subject: 'missing' }),
+  /Could not find a matching certificate/,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e src
+  test ! -e binding.gyp
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s index.js
+  test -s index.d.ts
+  test -s .esm-wrapper.mjs
+  test -s README.md
+  test -s LICENSE
+  node --check index.js
+  node --check .esm-wrapper.mjs
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "prebuilds/openharmony-arm64/win_export_cert.node" index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$prebuild_path" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { X509Certificate } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const [prebuildRelative, version] = process.argv.slice(2);
+const prebuild = path.resolve(prebuildRelative);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.equal(pkg.exports?.require, './index.js');
+assert.equal(pkg.exports?.import, './.esm-wrapper.mjs');
+assert.equal(pkg.gypfile, false);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.devDependencies, undefined);
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined);
+assert.equal(typeof pkg.dependencies?.bindings, 'string');
+assert.deepEqual(pkg.files, ['.esm-wrapper.mjs', 'LICENSE', 'README.md', 'index.d.ts', 'index.js', 'prebuilds']);
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+process.env.OHOS_CERTIFICATE_STORE_PATH = '/etc/ssl/certs/cacert.pem';
+process.env.OHOS_KEYCHAIN_PATH = '';
+const api = require('./');
+assert.equal(typeof api, 'function');
+assert.equal(api.exportCertificateAndPrivateKey, api);
+assert.equal(typeof api.exportCertificateAndPrivateKeyAsync, 'function');
+assert.equal(typeof api.exportSystemCertificates, 'function');
+assert.equal(typeof api.exportSystemCertificatesAsync, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'loader must select the packaged OpenHarmony prebuild',
+);
+const certificates = api.exportSystemCertificates();
+assert.ok(Array.isArray(certificates) && certificates.length > 0, 'system CA bundle must be readable');
+for (const certificate of certificates) {
+  assert.match(certificate, /^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\n$/);
+}
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ subject: 'missing' }),
+  /Could not find a matching certificate/,
+);
+assert.throws(
+  () => api.exportCertificateAndPrivateKey({ thumbprint: Buffer.alloc(3) }),
+  /Could not find a matching certificate/,
+);
+
+const native = require(prebuild);
+assert.equal(typeof native.exportCertificateAndKey, 'function');
+assert.equal(typeof native.exportCertificateAndKeyAsync, 'function');
+assert.equal(typeof native.exportAllCertificates, 'function');
+assert.equal(typeof native.exportAllCertificatesAsync, 'function');
+assert.deepEqual(native.storeTypes, {
+  CERT_SYSTEM_STORE_CURRENT_SERVICE: 0x00040000,
+  CERT_SYSTEM_STORE_CURRENT_USER: 0x00010000,
+  CERT_SYSTEM_STORE_CURRENT_USER_GROUP_POLICY: 0x00070000,
+  CERT_SYSTEM_STORE_LOCAL_MACHINE: 0x00020000,
+  CERT_SYSTEM_STORE_LOCAL_MACHINE_ENTERPRISE: 0x00090000,
+  CERT_SYSTEM_STORE_LOCAL_MACHINE_GROUP_POLICY: 0x00080000,
+  CERT_SYSTEM_STORE_SERVICES: 0x00050000,
+  CERT_SYSTEM_STORE_USERS: 0x00060000,
+});
+const encoded = native.exportAllCertificates('ROOT', native.storeTypes.CERT_SYSTEM_STORE_LOCAL_MACHINE);
+assert.ok(Array.isArray(encoded) && encoded.length > 0);
+assert.ok(encoded.every((item) => Buffer.isBuffer(item)));
+assert.ok(new X509Certificate(encoded[0]).raw.length > 0);
+NODE
+}

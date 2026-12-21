@@ -1,0 +1,13 @@
+--- a/index.js
++++ b/index.js
+@@ -5,7 +5,9 @@
+   exportAllCertificates,
+   exportAllCertificatesAsync,
+   storeTypes
+-} = require('bindings')('win_export_cert');
++} = process.platform === 'openharmony'
++  ? require('./prebuilds/openharmony-arm64/win_export_cert.node')
++  : require('bindings')('win_export_cert');
+ const { randomBytes, X509Certificate } = require('crypto');
+ const util = require('util');
+ const { promisify } = util;
