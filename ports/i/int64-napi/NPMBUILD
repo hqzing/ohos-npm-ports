@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+pkgname="int64-napi"
+upstream="int64-napi"
+version="5.0.0"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="ece0a8f15baf222b01bfc2f527615257468970a00135f5b222a9f3cecb8b01a8"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+target_dir="$build_dir/target"
+napi_cli_version="3.9.1"
+native_binary="index.openharmony-arm64.node"
+native_relative="native/${native_binary}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Upstream's npm tarball ships only Rust sources and runs `napi build` from
+  # its install script. Build the napi-rs binding during the port build so
+  # OpenHarmony consumers receive a ready-to-load AArch64 addon without a
+  # source toolchain or install-time compilation.
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save "@napi-rs/cli@${napi_cli_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+
+  # @napi-rs/cli assumes cross-compilation and points at $OHOS_SDK_PATH/undefined
+  # for this host triple; override cargo's native linker with the container cc.
+  export CARGO_TARGET_DIR="$target_dir"
+  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$(command -v cc)"
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  napi build --release --platform --output-dir native \
+    --js index.cjs --dts index.d.cts --format commonjs --no-const-enum -- --locked
+
+  test -s "native/${native_binary}"
+  test ! -L "native/${native_binary}"
+  test -s native/index.cjs
+  test -s native/index.d.cts
+  llvm-strip --strip-all "native/${native_binary}"
+  chmod 0644 "native/${native_binary}"
+
+  # Generated napi-rs loader already probes ./index.openharmony-arm64.node
+  # before optional desktop packages; no loader patch is required.
+  node --check native/index.cjs
+  grep -q "process.platform === 'openharmony'" native/index.cjs
+  grep -qF "require('./${native_binary}')" native/index.cjs
+  grep -qF 'from "../native/index.cjs"' lib/index.js
+
+  manifest_add_files package.json native/index.cjs native/index.d.cts "$native_relative"
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json '@napi-rs/cli'
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['lib', 'native/index.cjs', 'native/index.d.cts', `native/${binary}`]) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'build and install scripts must be removed');
+assert.equal(pkg.dependencies?.['@napi-rs/cli'], undefined, '@napi-rs/cli must not be a consumer dependency');
+
+const binaryPath = path.resolve('native', binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const native = require(binaryPath);
+assert.equal(typeof native.Int64, 'function');
+assert.equal(native.add(1, 2).toDecimal(), '3');
+assert.equal(new native.Int64('0x10').multiply(3).toDecimal(), '48');
+assert.deepEqual([...new native.Int64(-2).toBuffer()], [254, 255, 255, 255, 255, 255, 255, 255]);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "native/${native_binary}"
+  test ! -L "native/${native_binary}"
+  test -s native/index.cjs
+  test -s native/index.d.cts
+  test -f "$native_relative"
+  test ! -e node_modules
+  test ! -e target
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check native/index.cjs
+  node --check lib/index.js
+  grep -q "process.platform === 'openharmony'" native/index.cjs
+  grep -qF "require('./${native_binary}')" native/index.cjs
+  grep -qF 'from "../native/index.cjs"' lib/index.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+(async () => {
+  const [version, binary] = process.argv.slice(2);
+  const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(pkg.name, 'int64-napi');
+  assert.equal(pkg.version, version);
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.exports, './lib/index.js');
+  assert.equal(pkg.types, './lib/index.d.ts');
+  assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+  for (const entry of ['lib', 'src/**/*.rs', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'native/index.cjs', 'native/index.d.cts', `native/${binary}`]) {
+    assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+  }
+  assert.equal(pkg.scripts, undefined, 'development and install scripts must be removed');
+  assert.equal(pkg.dependencies?.['@napi-rs/cli'], undefined, '@napi-rs/cli must not be a consumer dependency');
+
+  const loader = fs.readFileSync('native/index.cjs', 'utf8');
+  assert.ok(loader.includes("process.platform === 'openharmony'"), 'loader must handle OpenHarmony');
+  assert.ok(loader.includes(`require('./${binary}')`), 'loader must probe the packaged OpenHarmony binding');
+  const declarations = fs.readFileSync('native/index.d.cts', 'utf8');
+  assert.match(declarations, /export declare class Int64/);
+  assert.match(declarations, /export declare function add\(/);
+
+  const binaryPath = path.resolve('native', binary);
+  const stat = fs.lstatSync(binaryPath);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+  assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(binaryPath, 'r');
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+  assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+  assert.equal(header[5], 1, 'binding must be little-endian ELF');
+  assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+  const api = await import(pathToFileURL(path.resolve('lib/index.js')).href);
+  assert.equal(typeof api.Int64, 'function');
+  assert.equal(api.add(1, 2).toDecimal(), '3');
+  assert.equal(api.multiply(6, 7).toDecimal(), '42');
+  assert.equal(new api.Int64('0b1010').toDecimal(), '10');
+  assert.equal(api.comp(1, 2), -1);
+  assert.equal(api.Ordering.Greater, 1);
+  assert.ok(
+    Object.keys(require.cache).some((file) => path.resolve(file) === binaryPath),
+    'published loader did not select the packaged OpenHarmony binding',
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
