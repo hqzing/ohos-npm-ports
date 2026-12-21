@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+pkgname="swisseph-node"
+upstream="@swisseph/node"
+version="1.6.0"
+revision=1
+source="https://registry.npmjs.org/@swisseph/node/-/node-1.6.0.tgz"
+sha256="1b3d4672868d06d762a2957a3e3a9c70770b8dd227f46a27942ffc16c0a47c72"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/swisseph.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local resolved_path
+
+  cd "$package_dir"
+
+  # The npm tarball ships only desktop prebuilds. Build the Node-API addon
+  # from the bundled Swiss Ephemeris C library and C++ binding with the
+  # container's OpenHarmony toolchain, then place it in the prebuild layout
+  # that node-gyp-build resolves for process.platform=openharmony and arm64.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+
+  test -s build/Release/swisseph.node
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/swisseph.node "$prebuild_path"
+  llvm-strip --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+
+  # Remove the local build tree so loader checks exercise the packaged
+  # prebuild layout instead of node-gyp's build/Release fast path.
+  rm -rf build
+
+  # Ship prebuilt bindings without installing a compiler toolchain. Clearing
+  # scripts and omitting binding.gyp prevents npm from falling back to an
+  # install-time node-gyp rebuild on platforms without a matching prebuild.
+  manifest_clear_scripts package.json
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (!Array.isArray(pkg.files)) throw new Error('package.json files must be an array');
+const buildOnly = new Set(['binding', 'binding.gyp', 'libswe', 'scripts']);
+pkg.files = pkg.files.filter((entry) => !buildOnly.has(entry));
+for (const required of ['dist', 'ephemeris', 'README.md', 'prebuilds']) {
+  if (!pkg.files.includes(required)) throw new Error(`package.json files must include ${required}`);
+}
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  resolved_path=$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/swisseph.node) ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node --check dist/index.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const swisseph = require('./');
+const jd = swisseph.julianDay(2000, 1, 1, 12);
+assert.equal(jd, 2451545);
+const flags = swisseph.CalculationFlag.MoshierEphemeris | swisseph.CalculationFlag.Speed;
+const sun = swisseph.calculatePosition(jd, swisseph.Planet.Sun, flags);
+assert.equal(sun.flags, flags);
+assert.ok(Math.abs(sun.longitude - 280.36891967534325) < 1e-6);
+const moon = swisseph.calculatePosition(jd, swisseph.Planet.Moon);
+assert.ok(Math.abs(moon.longitude - 223.3237512189285) < 1e-6);
+NODE
+}
+
+package() {
+  local resolved_path prebuild
+
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -e build
+  test ! -e package-lock.json
+
+  # Keep upstream desktop prebuilds available for non-OpenHarmony consumers.
+  for prebuild in \
+    prebuilds/darwin-arm64/swisseph.node \
+    prebuilds/linux-x64/swisseph.node \
+    prebuilds/win32-x64/swisseph.node \
+    "$prebuild_path"; do
+    test -s "$prebuild"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo "prebuilds must contain regular files, not symbolic links" >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+
+  resolved_path=$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/swisseph.node) ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.exports['.'].require, './dist/index.js');
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const entry of ['dist', 'ephemeris', 'README.md', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+for (const entry of ['binding', 'binding.gyp', 'libswe', 'scripts']) {
+  assert.ok(!pkg.files.includes(entry), `build-only entry must not be published: ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'build and lifecycle scripts must be removed');
+for (const dependency of ['node-addon-api', 'node-gyp-build', '@swisseph/core']) {
+  assert.ok(pkg.dependencies?.[dependency], `runtime dependency missing: ${dependency}`);
+}
+
+const addonFile = 'prebuilds/openharmony-arm64/swisseph.node';
+const stat = fs.lstatSync(addonFile);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const elf = fs.readFileSync(addonFile);
+assert.deepEqual([...elf.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(elf[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(elf[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(elf.readUInt16LE(16), 3, 'OpenHarmony prebuild must be a shared object');
+assert.equal(elf.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(elf.includes(Buffer.from('.note.ohos.ident')), 'OpenHarmony prebuild must be linked for OpenHarmony');
+
+const loader = require('./node_modules/node-gyp-build');
+assert.equal(path.resolve(loader.resolve('.')), path.resolve(addonFile));
+const addon = require(`./${addonFile}`);
+assert.equal(loader('.'), addon, 'loader must select the packaged OpenHarmony prebuild');
+assert.equal(typeof addon.julday, 'function');
+assert.match(Function.prototype.toString.call(addon.julday), /\[native code\]/);
+
+const swisseph = require('./');
+assert.equal(typeof swisseph.calculatePosition, 'function');
+const jd = swisseph.julianDay(2000, 1, 1, 12);
+assert.equal(jd, 2451545);
+const flags = swisseph.CalculationFlag.MoshierEphemeris | swisseph.CalculationFlag.Speed;
+const sun = swisseph.calculatePosition(jd, swisseph.Planet.Sun, flags);
+assert.equal(sun.flags, flags);
+assert.ok(Math.abs(sun.longitude - 280.36891967534325) < 1e-6);
+const houses = swisseph.calculateHouses(jd, 51.5, 0);
+assert.ok(Math.abs(houses.ascendant - 24.287305086198064) < 1e-6);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
