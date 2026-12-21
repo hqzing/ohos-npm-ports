@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+pkgname="fast-flow-transform"
+upstream="fast-flow-transform"
+version="0.0.3"
+revision=1
+source="https://registry.npmjs.org/fast-flow-transform/-/fast-flow-transform-0.0.3.tgz"
+sha256="95f826b7b42306a488d66c55dac1e0af2a8c28500bb4f277cba3cd08a1dd68d7"
+resource "upstream_source" \
+  "https://codeload.github.com/jbroma/fast-flow-transform/tar.gz/refs/tags/v${version}" \
+  "ae2dd9fd95310ea464879527b1b985588b329b8ff2708daf467bd3b2d396fdc8"
+# Hermes is the git submodule commit pinned by the upstream release; update it
+# together with the upstream source version.
+resource "hermes_source" \
+  "https://codeload.github.com/facebook/hermes/tar.gz/5749d170c81d0928e5b5d3676abeb422dfa77c66" \
+  "5ac6a1275b9c32199610d1e3b58a5f36f551ecbaffc85a93c0b6807aec014ef6"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+hermes_dir="$source_dir/hermes"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="binding/fast-flow-transform.openharmony-arm64.node"
+
+prepare() {
+  # Hermes compiles its C++ support and parser libraries with cmake.
+  brew install -y cmake
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "hermes_source" "$hermes_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v cmake >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-hermes-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-libc-target.patch"
+
+  grep -q 'CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos")' crates/fft_support/build.rs
+  grep -q 'CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos")' crates/hermes/build.rs
+  grep -q 'target.ends_with("-ohos")' crates/fft_support/build.rs
+  grep -q 'target.ends_with("-ohos")' crates/hermes/build.rs
+  grep -q '^version = "0.2.192"' Cargo.lock
+  test -f hermes/CMakeLists.txt
+  test -f hermes/include/hermes/VM/Runtime.h
+
+  # The npm tarball ships no OpenHarmony binary. Build the napi-rs cdylib
+  # from the matching source tag with the container's OpenHarmony toolchain
+  # and the Hermes submodule checkout pinned by the upstream release.
+  CARGO_TARGET_DIR="$build_dir/target" cargo build --locked --release -p fft_node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libfft_node.so"
+
+  mkdir -p "$package_dir/binding"
+  cp "$build_dir/target/release/libfft_node.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  # Upstream's generated loader already probes ./fast-flow-transform.openharmony-arm64.node
+  # relative to binding/bindings.cjs before falling back to platform packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly prepack postpack
+
+  # Local registry publishing must not request npm provenance or target npmjs.
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const { readFileSync, writeFileSync } = require('node:fs');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig) {
+  delete pkg.publishConfig.provenance;
+  delete pkg.publishConfig.registry;
+}
+writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+assert.ok(pkg.files.includes('binding/fast-flow-transform.openharmony-arm64.node'));
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false);
+assert.equal(Object.hasOwn(pkg.publishConfig ?? {}, 'provenance'), false);
+assert.equal(Object.hasOwn(pkg.publishConfig ?? {}, 'registry'), false);
+JS
+
+  node --check binding/bindings.cjs
+  node --check dist/index.js
+  node --check dist/cli/index.js
+  grep -q "process.platform === 'openharmony'" binding/bindings.cjs
+  grep -q "./fast-flow-transform.openharmony-arm64.node" binding/bindings.cjs
+  grep -q "\"$native_binary\"" package.json
+
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const native = require('./binding/bindings.cjs');
+const response = native.transform({
+  filename: 'smoke.js',
+  code: 'function add(a: number, b: number): number { return a + b; }\n',
+  dialect: 'flow',
+  format: 'compact',
+  comments: false,
+  reactRuntimeTarget: '19',
+  sourcemap: true,
+});
+assert.equal(response.ok, true, response.errorMessage);
+assert.equal(typeof response.code, 'string');
+assert.equal(response.code.includes(': number'), false);
+assert.equal(typeof response.mapJson, 'string');
+assert.equal(JSON.parse(response.mapJson).version, 3);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  [ "$(find . -name '*.node' -type f | wc -l)" -eq 1 ]
+
+  for file in binding/bindings.cjs dist/index.js dist/transform/*.js dist/cli/*.js dist/adapters/*.js dist/adapters/*.cjs; do
+    node --check "$file"
+  done
+
+  grep -q "process.platform === 'openharmony'" binding/bindings.cjs
+  grep -q "./fast-flow-transform.openharmony-arm64.node" binding/bindings.cjs
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin['fast-flow-transform'], 'dist/cli/index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.files.filter((entry) => entry.endsWith('.node')).length, 1);
+for (const exportName of ['webpack', 'rspack', 'rsbuild', 'rollup', 'rolldown', 'esbuild', 'vite', 'parcel']) {
+  assert.equal(typeof pkg.exports[`./${exportName}`], 'object', `missing adapter export ${exportName}`);
+}
+const expectedPlatforms = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64-gnu',
+  'linux-arm64-musl',
+  'linux-x64-gnu',
+  'linux-x64-musl',
+  'win32-arm64-msvc',
+  'win32-x64-msvc',
+];
+assert.deepEqual(Object.keys(pkg.optionalDependencies ?? {}).sort(), expectedPlatforms.map((platform) => `${pkg.name}-${platform}`).sort());
+for (const platform of expectedPlatforms) {
+  assert.equal(pkg.optionalDependencies[`${pkg.name}-${platform}`], version);
+}
+for (const script of ['prepack', 'postpack', 'prepublishOnly', 'prepare', 'preinstall', 'install', 'postinstall']) {
+  assert.equal(Object.hasOwn(pkg.scripts ?? {}, script), false, `unexpected lifecycle script ${script}`);
+}
+assert.notEqual(pkg.publishConfig?.provenance, true, 'npm provenance must stay disabled for local publishing');
+assert.equal(pkg.publishConfig?.registry, undefined, 'upstream publish registry must be removed');
+assert.equal(pkg.publishConfig?.access, 'public');
+
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+JS
+
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const native = require('./binding/bindings.cjs');
+const result = native.transform({
+  filename: 'package-smoke.js',
+  code: 'component View(ref?: React.RefSetter<mixed>, ...props: ViewProps) { return props; }\n',
+  dialect: 'flow',
+  format: 'compact',
+  comments: false,
+  reactRuntimeTarget: '19',
+  sourcemap: true,
+});
+assert.equal(result.ok, true, result.errorMessage);
+assert.match(result.code, /^function View\(/);
+assert.equal(result.code.includes(': ViewProps'), false);
+assert.equal(JSON.parse(result.mapJson).version, 3);
+JS
+}

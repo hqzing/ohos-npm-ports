@@ -1,0 +1,50 @@
+--- a/crates/fft_support/build.rs
++++ b/crates/fft_support/build.rs
+@@ -11,6 +11,9 @@
+ fn emit_cpp_runtime_link() {
+     if cfg!(target_os = "macos") {
+         println!("cargo:rustc-link-lib=c++");
++    } else if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
++        // OpenHarmony ships libc++ (matching the Node runtime ABI) rather than libstdc++.
++        println!("cargo:rustc-link-lib=c++");
+     } else if cfg!(target_os = "linux") {
+         println!("cargo:rustc-link-lib=stdc++");
+     }
+@@ -93,3 +96,11 @@
+     }
+-
++
++    if target.ends_with("-ohos") {
++        // OpenHarmony uses musl libc and ships no system ICU; select the
++        // lightweight Unicode backend and 64-bit off_t APIs like musl builds.
++        config.define("HERMES_UNICODE_LITE", "ON");
++        config.cflag("-D_LARGEFILE64_SOURCE");
++        config.cxxflag("-D_LARGEFILE64_SOURCE");
++    }
++
+     match target.as_str() {
+--- a/crates/hermes/build.rs
++++ b/crates/hermes/build.rs
+@@ -11,6 +11,9 @@
+ fn emit_cpp_runtime_link() {
+     if cfg!(target_os = "macos") {
+         println!("cargo:rustc-link-lib=c++");
++    } else if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("ohos") {
++        // OpenHarmony ships libc++ (matching the Node runtime ABI) rather than libstdc++.
++        println!("cargo:rustc-link-lib=c++");
+     } else if cfg!(target_os = "linux") {
+         println!("cargo:rustc-link-lib=stdc++");
+     }
+@@ -93,3 +96,11 @@
+     }
+-
++
++    if target.ends_with("-ohos") {
++        // OpenHarmony uses musl libc and ships no system ICU; select the
++        // lightweight Unicode backend and 64-bit off_t APIs like musl builds.
++        config.define("HERMES_UNICODE_LITE", "ON");
++        config.cflag("-D_LARGEFILE64_SOURCE");
++        config.cxxflag("-D_LARGEFILE64_SOURCE");
++    }
++
+     match target.as_str() {
