@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+pkgname="oxfmt-win32-x64"
+upstream="@oxfmt/win32-x64"
+version="0.28.0"
+revision=1
+source="https://registry.npmjs.org/@oxfmt/win32-x64/-/win32-x64-0.28.0.tgz"
+sha256="c66c103aa90ba4e8db3efcf8d2c505ea57b65458ac5d0234882bc7ddc4ef0279"
+resource "upstream_source" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxfmt_v${version}" \
+  "d516d3a8ae10cce86345a23001bafbaaad7945f64ebad7b542e3b95bbdadc881"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="oxfmt.openharmony-arm64.node"
+legacy_binary="oxfmt.win32-x64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # Upstream publishes N-API binaries only for desktop platforms. Build the
+  # matching oxfmt cdylib from the tagged source with the OpenHarmony Rust host.
+  CARGO_TARGET_DIR="$cargo_target_dir" \
+    cargo build --locked --release -p oxfmt --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/liboxfmt.so"
+
+  cd "$package_dir"
+  rm -f "$legacy_binary"
+  cp "$cargo_target_dir/release/liboxfmt.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const bytes = fs.readFileSync(binary);
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'binding must register as a Node-API module');
+const api = require(path.resolve(binary));
+assert.equal(typeof api.format, 'function');
+assert.equal(typeof api.runCli, 'function');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  rm -f "$legacy_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test -f package.json
+  test -f LICENSE
+
+  manifest_set_files package.json "$native_binary"
+  node - "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+pkg.main = binary;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+delete pkg.libc;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node - "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync } = require('node:fs');
+const path = require('node:path');
+const [binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.type, 'commonjs');
+assert.equal(pkg.license, 'MIT');
+assert.equal(pkg.author, 'Boshen and oxc contributors');
+assert.equal(pkg.homepage, 'https://oxc.rs/docs/guide/usage/formatter');
+assert.equal(pkg.bugs, 'https://github.com/oxc-project/oxc/issues');
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.files, [binary]);
+assert.equal(pkg.libc, undefined);
+assert.deepEqual(readdirSync('.').sort(), ['LICENSE', 'package.json', binary].sort());
+assert.equal(existsSync('oxfmt.win32-x64.node'), false);
+const binaryPath = path.resolve(binary);
+const stat = lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(binaryPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const api = require(path.resolve('.'));
+assert.equal(typeof api.format, 'function');
+assert.equal(typeof api.runCli, 'function');
+assert.ok(require.cache[binaryPath], 'package main must load the OpenHarmony binding');
+JS
+}
