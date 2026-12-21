@@ -1,0 +1,24 @@
+--- a/src/native/target.ts
++++ b/src/native/target.ts
+@@ -32,6 +32,9 @@
+ }
+
+ export function currentTarget(): string {
++  if (process.platform === "openharmony") {
++    return `openharmony-${process.arch}`;
++  }
+   return [process.platform, process.arch, linuxLibc()].filter(Boolean).join("-");
+ }
+
+--- a/dist/native/target.js
++++ b/dist/native/target.js
+@@ -29,6 +29,9 @@
+     return null;
+ }
+ function currentTarget() {
++    if (process.platform === "openharmony") {
++        return `openharmony-${process.arch}`;
++    }
+     return [process.platform, process.arch, linuxLibc()].filter(Boolean).join("-");
+ }
+ function platformPackageName(target) {

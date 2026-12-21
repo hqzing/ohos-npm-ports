@@ -1,0 +1,22 @@
+--- a/src/native/load.ts
++++ b/src/native/load.ts
+@@ -26,7 +26,7 @@
+     return null;
+   }
+   const installed = (require(manifest) as { version: string }).version;
+-  if (installed !== version) {
++  if (installed !== version && installed !== version.replace(/-\d+$/, "")) {
+     throw new Error(
+       `${name}@${installed} does not match @webrtc-node/webrtc@${version}. ` +
+         "Reinstall so both packages have the same version.",
+--- a/dist/native/load.js
++++ b/dist/native/load.js
+@@ -28,7 +28,7 @@
+         return null;
+     }
+     const installed = require(manifest).version;
+-    if (installed !== version) {
++    if (installed !== version && installed !== version.replace(/-\d+$/, "")) {
+         throw new Error(`${name}@${installed} does not match @webrtc-node/webrtc@${version}. ` +
+             "Reinstall so both packages have the same version.");
+     }

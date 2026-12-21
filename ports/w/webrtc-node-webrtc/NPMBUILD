@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+pkgname="webrtc-node-webrtc"
+upstream="@webrtc-node/webrtc"
+version="0.3.6"
+revision=1
+source="https://registry.npmjs.org/@webrtc-node/webrtc/-/webrtc-${version}.tgz"
+sha256="83e656ad64b66bf9edf6310c2acd6c5c9d8fe5080da5d078335ee15e890f01e0"
+dist_tag="latest"
+
+# Pinned libdatachannel checkout and Node-API headers used by upstream's CMake build.
+libdatachannel_commit="04cb44035381344fa80fc7a85214baa75f4f2bb7"
+plog_commit="94899e0b926ac1b0f4750bfbd495167b4a6ae9ef"
+usrsctp_commit="6a768c4618ca2442cfda21064075f84ff94c1863"
+libjuice_commit="2b70fb6d16ae6430226478bd6f8de0fbfa5dec61"
+node_api_headers_version="1.9.0"
+node_addon_api_version="8.9.0"
+
+resource "libdatachannel" \
+  "https://codeload.github.com/webrtc-node/libdatachannel/tar.gz/${libdatachannel_commit}" \
+  "bf20c82142da67d8b9e85427cc54b581ef18ce5f850bda52dcb4abd21616ce49"
+resource "plog" \
+  "https://codeload.github.com/SergiusTheBest/plog/tar.gz/${plog_commit}" \
+  "92a08bce559b5f28aa88d3fd9071567414b9f43a83fe2a05a6dd14f1da536072"
+resource "usrsctp" \
+  "https://codeload.github.com/paullouisageneau/usrsctp/tar.gz/${usrsctp_commit}" \
+  "ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed"
+resource "libjuice" \
+  "https://codeload.github.com/webrtc-node/libjuice/tar.gz/${libjuice_commit}" \
+  "3d5a15a6b7d7e349fcbd9ff09a3fa4882ba7f4d35f7ec989c92f4654c2e1a429"
+resource "node_api_headers" \
+  "https://registry.npmjs.org/node-api-headers/-/node-api-headers-${node_api_headers_version}.tgz" \
+  "6cbfac49542194ae2c8f1dee5fa2dc00d66bec9cbf3b59e3a4e5f16d14eb0d19"
+resource "node_addon_api" \
+  "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${node_addon_api_version}.tgz" \
+  "19b87e2ce3a77fec0121ac97d7db088aae28aacfff481adab50d5f61b70e68f4"
+
+slot_dir_name="openharmony-arm64"
+slot_name="${pkgname}-${slot_dir_name}"
+slot_package="@ohos-npm-ports/${slot_name}"
+slot_alias="@webrtc-node/webrtc-${slot_dir_name}"
+native_binary="webrtc_node.node"
+packages=(
+  "${slot_package}:slots/${slot_dir_name}/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$build_dir/${pkgname}-${version}"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+libdatachannel_dir="$build_dir/libdatachannel-source"
+build_tools_dir="$build_dir/build-tools"
+native_artifact="$main_build_dir/${native_binary}"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "libdatachannel" "$libdatachannel_dir"
+  extract_resource "plog" "$libdatachannel_dir/deps/plog"
+  extract_resource "usrsctp" "$libdatachannel_dir/deps/usrsctp"
+  extract_resource "libjuice" "$libdatachannel_dir/deps/libjuice"
+  extract_resource "node_api_headers" "$build_tools_dir/node_modules/node-api-headers"
+  extract_resource "node_addon_api" "$build_tools_dir/node_modules/node-addon-api"
+}
+
+build() {
+  local cmake_bin_dir openssl_prefix
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openssl4-x509-const.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-platform-target.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-platform-package-version-compat.patch"
+  grep -q 'const_cast<X509_NAME \*>(X509_get_subject_name' src/native/certificate.cc
+  grep -q 'process.platform === "openharmony"' src/native/target.ts
+  grep -q 'process.platform === "openharmony"' dist/native/target.js
+  grep -q 'installed !== version.replace' src/native/load.ts
+  grep -q 'installed !== version.replace' dist/native/load.js
+  node --check dist/native/target.js
+  node --check dist/native/load.js
+  node --check dist/native/binding.js
+  node --check dist/index.js
+
+  grep -q "set(LIBDATACHANNEL_PINNED_COMMIT \"${libdatachannel_commit}\"" CMakeLists.txt
+
+  # Route OpenHarmony to the source-built slot package under the upstream
+  # platform package name; other platforms keep their upstream prebuilds.
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_alias" "npm:${slot_package}@${version}"
+  manifest_clear_scripts package.json
+
+  if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; then
+    cmake_bin_dir="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    test -x "$cmake_bin_dir/cmake"
+    test -x "$cmake_bin_dir/ninja"
+    export PATH="$cmake_bin_dir:$PATH"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+  command -v llvm-strip >/dev/null
+  openssl_prefix="$(brew --prefix openssl)"
+
+  export CMAKE_GENERATOR=Ninja
+  export NODE_PATH="$build_tools_dir/node_modules"
+  node src/native/build.js \
+    "--CDLIBDATACHANNEL_SOURCE_DIR=$libdatachannel_dir" \
+    --CDLIBDATACHANNEL_VERIFY_PINNED_COMMIT=OFF \
+    --CDWEBRTC_NODE_STATIC_OPENSSL=ON \
+    "--CDOPENSSL_ROOT_DIR=$openssl_prefix" \
+    "--CDCMAKE_PREFIX_PATH=$openssl_prefix"
+
+  test -s "build/Release/${native_binary}"
+  llvm-strip --strip-all "build/Release/${native_binary}"
+  chmod 0644 "build/Release/${native_binary}"
+  cp "build/Release/${native_binary}" "$native_artifact"
+  rm -rf build
+
+  node - "$native_artifact" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'native addon must be a regular file');
+assert.ok(stat.size > 0, 'native addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(file, 'r');
+try { assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'native addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'native addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'native addon must target AArch64');
+const addon = require(file);
+for (const name of [
+  'NativeDataChannel',
+  'NativeIceUdpMuxListener',
+  'NativePeerConnection',
+  'generateCertificate',
+  'takeDefaultCertificate',
+  'stopCertificatePool',
+  'importCertificate',
+  'cleanup',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native addon export: ${name}`);
+}
+const material = addon.generateCertificate({ algorithm: 'ECDSA' });
+assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
+assert.match(material.keyPem, /BEGIN PRIVATE KEY/);
+assert.equal(material.fingerprints[0].algorithm, 'sha-256');
+const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
+assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'main package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle a native binding; the OpenHarmony binding belongs to the slot package' >&2
+    exit 1
+  fi
+
+  for file in \
+    dist/index.js \
+    dist/native/binding.js \
+    dist/native/load.js \
+    dist/native/target.js \
+    CMakeLists.txt \
+    index.d.ts \
+    src/native/certificate.cc \
+    src/native/load.ts \
+    src/native/target.ts; do
+    test -s "$file"
+  done
+  node --check dist/index.js
+  node --check dist/native/binding.js
+  node --check dist/native/load.js
+  node --check dist/native/target.js
+  grep -q 'process.platform === "openharmony"' src/native/target.ts
+  grep -q 'process.platform === "openharmony"' dist/native/target.js
+  grep -q 'installed !== version.replace' dist/native/load.js
+  grep -q 'const_cast<X509_NAME \*>(X509_get_subject_name' src/native/certificate.cc
+
+  node - "$version" "$slot_alias" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotAlias, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const upstreamPlatforms = [
+  'linux-x64-glibc',
+  'linux-x64-musl',
+  'linux-arm64-glibc',
+  'linux-arm64-musl',
+  'darwin-x64',
+  'darwin-arm64',
+  'win32-x64',
+  'win32-arm64',
+];
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.exports['.'].require, './dist/index.js');
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.deepEqual(pkg.scripts, undefined, 'development scripts must be removed');
+assert.ok(pkg.dependencies?.['detect-libc'], 'detect-libc runtime dependency is missing');
+for (const platform of upstreamPlatforms) {
+  const name = `@webrtc-node/webrtc-${platform}`;
+  assert.equal(pkg.optionalDependencies?.[name], version, `optionalDependencies["${name}"] must stay ${version}`);
+}
+assert.equal(
+  pkg.optionalDependencies?.[slotAlias],
+  `npm:${slotPackage}@${version}`,
+  'OpenHarmony optional dependency must alias the source-built slot package',
+);
+for (const entry of ['dist', 'src', 'tsconfig.build.json', 'CMakeLists.txt', 'index.d.ts']) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  test -s "$native_artifact"
+  test -s "$main_build_dir/${pkgname}-${version}/LICENSE"
+
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$native_artifact" "$slot_package_dir/$native_binary"
+  cp "$main_build_dir/${pkgname}-${version}/LICENSE" "$slot_package_dir/LICENSE"
+  chmod 0644 "$slot_package_dir/$native_binary" "$slot_package_dir/LICENSE"
+
+  node - "$slot_package_dir/package.json" "$version" "$native_binary" <<'NODE'
+const { writeFileSync } = require('node:fs');
+const [manifestPath, version, binary] = process.argv.slice(2);
+writeFileSync(manifestPath, `${JSON.stringify({
+  version,
+  license: 'MPL-2.0',
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  main: binary,
+  files: [binary, 'LICENSE'],
+  engines: { node: '>=20' },
+}, null, 2)}\n`);
+NODE
+
+  if find "$slot_package_dir" -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$slot_package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, binaryName);
+assert.equal(pkg.license, 'MPL-2.0');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.deepEqual(pkg.files, [binaryName, 'LICENSE']);
+assert.deepEqual(fs.readdirSync(root).sort(), ['LICENSE', 'package.json', binaryName].sort());
+
+const binary = path.join(root, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const addon = require(binary);
+for (const name of [
+  'NativeDataChannel',
+  'NativeIceUdpMuxListener',
+  'NativePeerConnection',
+  'generateCertificate',
+  'takeDefaultCertificate',
+  'stopCertificatePool',
+  'importCertificate',
+  'cleanup',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native addon export: ${name}`);
+}
+const material = addon.generateCertificate({ algorithm: 'ECDSA' });
+assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
+const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
+assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+NODE
+}
+
+slot_openharmony_arm64_package() {
+  cd "$slot_package_dir"
+
+  if find . -type l | grep -q .; then
+    echo 'slot package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  test -s "$native_binary"
+  test -s LICENSE
+  test ! -e build
+  test ! -e node_modules
+
+  node - "$slot_package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, binaryName);
+assert.equal(pkg.license, 'MPL-2.0');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.deepEqual(pkg.files, [binaryName, 'LICENSE']);
+assert.deepEqual(fs.readdirSync(root).sort(), ['LICENSE', 'package.json', binaryName].sort());
+const binary = path.join(root, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const addon = require(binary);
+assert.equal(typeof addon.NativePeerConnection, 'function');
+assert.equal(typeof addon.NativeDataChannel, 'function');
+assert.equal(typeof addon.generateCertificate, 'function');
+assert.equal(typeof addon.importCertificate, 'function');
+NODE
+}

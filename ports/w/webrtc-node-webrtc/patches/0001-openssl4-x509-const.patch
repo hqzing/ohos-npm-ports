@@ -1,0 +1,5 @@
+--- a/src/native/certificate.cc
++++ b/src/native/certificate.cc
+@@ -178 +178 @@
+-	X509_NAME *name = X509_get_subject_name(certificate.get());
++	X509_NAME *name = const_cast<X509_NAME *>(X509_get_subject_name(certificate.get()));
