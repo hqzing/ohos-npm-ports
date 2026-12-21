@@ -1,0 +1,19 @@
+--- a/bin/domino.js
++++ b/bin/domino.js
+@@ -3,2 +3,3 @@
+ const { spawnSync } = require('child_process')
++const { join } = require('node:path')
+ const { platform, arch } = process
+@@ -26,6 +27,12 @@
+       gnu: `@front-ops/domino-darwin-arm64/${BIN_NAME}`,
+     },
+   },
++  openharmony: {
++    arm64: {
++      musl: join(__dirname, '..', BIN_NAME),
++      gnu: join(__dirname, '..', BIN_NAME),
++    },
++  },
+   linux: {
+     x64: {
+       musl: `@front-ops/domino-linux-x64-musl/${BIN_NAME}`,

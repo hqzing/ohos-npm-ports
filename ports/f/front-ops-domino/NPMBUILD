@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+pkgname="front-ops-domino"
+upstream="@front-ops/domino"
+version="2.2.2"
+revision=1
+source="https://registry.npmjs.org/@front-ops/domino/-/domino-${version}.tgz"
+sha256="246153a81ae93063522894fe3412cf5a4c9349570cf840a0fbd7b1f9774bbfd7"
+resource "upstream_source" \
+  "https://codeload.github.com/frontops-dev/domino/tar.gz/refs/tags/v${version}" \
+  "59575c8179ca1f7613e0bc1e134adc3f300a066229b72135a62ce0a732d7e1e6"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/cargo-target"
+native_binary="domino.openharmony-arm64.node"
+cli_binary="domino"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  rm -f rust-toolchain.toml
+
+  # The npm tarball is version 2.2.2 while the matching source tag still has
+  # the previous Cargo version; upstream's release workflow syncs this before
+  # compiling so --version and report headers match the published package.
+  node - "$version" <<'NODE'
+const fs = require('node:fs');
+const version = process.argv[2];
+const manifest = fs.readFileSync('Cargo.toml', 'utf8');
+const pattern = /^(version\s*=\s*)".*"/m;
+if (!pattern.test(manifest)) throw new Error('Cargo.toml package version is missing');
+fs.writeFileSync('Cargo.toml', manifest.replace(pattern, `$1"${version}"`));
+NODE
+  grep -Eq "^version[[:space:]]*=[[:space:]]*\"${version}\"" Cargo.toml
+
+  export CARGO_HOME="$build_dir/cargo-home"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --release --lib --bin domino -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libdomino.so"
+  test -s "$target_dir/release/domino"
+
+  cargo test --no-default-features --lib -j "${CARGO_BUILD_JOBS:-2}"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-cli.patch"
+  grep -q "  openharmony: {" bin/domino.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+
+  # The generated NAPI-RS loader already probes the local OpenHarmony binding,
+  # and the published files glob includes domino*; ship both native artifacts
+  # in the main package so require() and the CLI work without a slot package.
+  cp "$target_dir/release/libdomino.so" "$native_binary"
+  cp "$target_dir/release/domino" "$cli_binary"
+  llvm-strip --strip-all "$native_binary" "$cli_binary"
+  chmod 0644 "$native_binary"
+  chmod 0755 "$cli_binary"
+  test -s "$native_binary"
+  test -s "$cli_binary"
+
+  manifest_add_files package.json "$native_binary" "$cli_binary"
+  manifest_remove_script package.json prepublishOnly prepare version preversion artifacts
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # The upstream Yarn 4 packageManager pin cannot be installed on OpenHarmony.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.packageManager;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  node --check bin/domino.js
+  grep -q "\"$native_binary\"" package.json
+  grep -q "\"$cli_binary\"" package.json
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const api = require('./index.js');
+assert.equal(typeof api.discoverProjects, 'function');
+assert.equal(typeof api.findAffected, 'function');
+const versionRun = spawnSync(process.execPath, ['bin/domino.js', '--version'], { encoding: 'utf8' });
+assert.equal(versionRun.status, 0, versionRun.stderr);
+assert.equal(versionRun.stdout.trim(), `domino ${process.argv[2]}`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test -s "$cli_binary"
+  test ! -L "$native_binary"
+  test ! -L "$cli_binary"
+  test -x "$cli_binary"
+  test ! -x "$native_binary"
+  node --check index.js
+  node --check bin/domino.js
+  grep -q "  openharmony: {" bin/domino.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "require('./$native_binary')" index.js
+
+  node - "$version" "$native_binary" "$cli_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const [version, nativeBinary, cliBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.bin, './bin/domino.js');
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+for (const file of ['bin', 'domino*', 'index.d.ts', 'index.js', nativeBinary, cliBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.ok(!Object.hasOwn(pkg, 'packageManager'), 'packageManager must be removed');
+for (const script of ['prepublishOnly', 'prepare', 'version', 'preversion', 'artifacts']) {
+  assert.ok(!Object.hasOwn(pkg.scripts ?? {}, script), `${script} script must be removed`);
+}
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 7, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of optional) {
+  assert.ok(name.startsWith('@front-ops/domino-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, header, 0, header.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit`);
+  assert.equal(header[5], 1, `${file} is not little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64`);
+}
+assertAarch64Elf(nativeBinary);
+assertAarch64Elf(cliBinary);
+assert.equal(fs.statSync(nativeBinary).mode & 0o111, 0, 'binding must not be executable');
+assert.notEqual(fs.statSync(cliBinary).mode & 0o111, 0, 'CLI binary must be executable');
+assert.ok(fs.readFileSync(nativeBinary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const api = require('./index.js');
+assert.equal(typeof api.discoverProjects, 'function');
+assert.equal(typeof api.findAffected, 'function');
+const versionRun = spawnSync(process.execPath, ['bin/domino.js', '--version'], { encoding: 'utf8' });
+assert.equal(versionRun.status, 0, versionRun.stderr);
+assert.equal(versionRun.stdout.trim(), `domino ${version}`);
+NODE
+}
