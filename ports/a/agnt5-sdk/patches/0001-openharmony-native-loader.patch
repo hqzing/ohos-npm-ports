@@ -1,0 +1,35 @@
+--- a/dist/native-loader.node.js
++++ b/dist/native-loader.node.js
+@@ -44,6 +44,10 @@
+             else if (arch === 'x64')
+                 pkgName = '@agnt5/sdk-linux-x64-gnu';
+             break;
++        case 'openharmony':
++            if (arch === 'arm64')
++                pkgName = '@agnt5/sdk-openharmony-arm64';
++            break;
+     }
+     if (!pkgName) {
+         throw new Error(`Unsupported platform ${platform}-${arch}`);
+--- a/dist/memory.js
++++ b/dist/memory.js
+@@ -24,6 +24,8 @@
+         const __dirname = dirname(__filename);
+         const require = createRequire(import.meta.url);
+         const paths = [
++            join(__dirname, '../../native/agnt5-sdk-native.openharmony-arm64.node'),
++            join(__dirname, '../native/agnt5-sdk-native.openharmony-arm64.node'),
+             join(__dirname, '../../native/agnt5-sdk-native.darwin-arm64.node'),
+             join(__dirname, '../native/agnt5-sdk-native.darwin-arm64.node'),
+             join(__dirname, '../../native/agnt5-sdk-native.linux-x64-gnu.node'),
+--- a/dist/sandbox.js
++++ b/dist/sandbox.js
+@@ -26,6 +26,8 @@
+     const __dirname = dirname(__filename);
+     const require = createRequire(import.meta.url);
+     const paths = [
++        join(__dirname, '../../native/agnt5-sdk-native.openharmony-arm64.node'),
++        join(__dirname, '../native/agnt5-sdk-native.openharmony-arm64.node'),
+         join(__dirname, '../../native/agnt5-sdk-native.darwin-arm64.node'),
+         join(__dirname, '../native/agnt5-sdk-native.darwin-arm64.node'),
+         join(__dirname, '../../native/agnt5-sdk-native.linux-x64-gnu.node'),

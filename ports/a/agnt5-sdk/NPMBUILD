@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+pkgname="agnt5-sdk"
+upstream="@agnt5/sdk"
+version="0.13.3"
+revision=1
+source="https://registry.npmjs.org/@agnt5/sdk/-/sdk-${version}.tgz"
+sha256="7520f6aeb33a08602ad829b94615eb22a505ba155bad3c028ee33a5bd749a86f"
+resource "upstream" \
+  "https://codeload.github.com/agnt5dev/sdk-typescript/tar.gz/refs/tags/v${version}" \
+  "fd76a901e0bd5dcbfad80d5caa557d096ee88b4a838c5a530bdc2ccf593d1b80"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+target_dir="$NPMBUILD_WORK_DIR/target"
+native_binding="native/agnt5-sdk-native.openharmony-arm64.node"
+sqlite_binding="npm:@ohos-npm-ports/better-sqlite3@13.2.0-1"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-2}"
+  local ohos_cmake_bin
+
+  if ! command -v cmake >/dev/null 2>&1; then
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+
+  # The native crate builds for the container's aarch64-unknown-linux-ohos
+  # host, including the SDK-core protobuf schemas and embedded WASM sandbox.
+  cd "$source_dir/native"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p agnt5-sdk-native -j "$jobs"
+  test -s "$target_dir/release/libagnt5_sdk_native.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -q "case 'openharmony'" dist/native-loader.node.js
+  grep -q "pkgName = '@agnt5/sdk-openharmony-arm64'" dist/native-loader.node.js
+  grep -qF "agnt5-sdk-native.openharmony-arm64.node" dist/memory.js
+  grep -qF "agnt5-sdk-native.openharmony-arm64.node" dist/sandbox.js
+  node --check dist/native-loader.node.js
+  node --check dist/memory.js
+  node --check dist/sandbox.js
+
+  mkdir -p native
+  cp "$target_dir/release/libagnt5_sdk_native.so" "$native_binding"
+  llvm-strip --strip-all "$native_binding"
+  chmod 0644 "$native_binding"
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+
+  # Ship the source-built binding in the main package and drop dev/build
+  # scripts that assume an upstream source checkout and unpublished toolchain.
+  manifest_add_files package.json "$native_binding"
+  manifest_clear_scripts package.json
+  # Use the OpenHarmony SQLite port for the optional SQLite storage backend
+  # instead of trying to build upstream's desktop addon during npm install.
+  manifest_set_dependency optionalDependencies package.json better-sqlite3 "$sqlite_binding"
+
+  node --input-type=module - "$package_dir" "$version" <<'NODE'
+import assert from 'node:assert/strict';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [packageDir, version] = process.argv.slice(2);
+const bindingRel = 'native/agnt5-sdk-native.openharmony-arm64.node';
+const bindingPath = path.join(packageDir, ...bindingRel.split('/'));
+const pkg = JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(bindingRel));
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.optionalDependencies['better-sqlite3'], 'npm:@ohos-npm-ports/better-sqlite3@13.2.0-1');
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = openSync(bindingPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const loader = await import(pathToFileURL(path.join(packageDir, 'dist/native-loader.node.js')).href);
+const native = loader.loadNativeBindings();
+assert.equal(native.getVersion(), version);
+assert.equal(loader.tryLoadNativeBindings(), native);
+assert.equal(typeof native.Worker, 'function');
+assert.equal(typeof native.MCPClientCore, 'function');
+const passed = JSON.parse(native.structuredAssertions(JSON.stringify({
+  output: [1, 2, 3],
+  expected: { expected_length: 3 },
+  config: { assertions: [
+    { name: 'unique_ids', expr: 'unique(output_json)' },
+    { name: 'count', expr: 'size(output_json) == expected.expected_length' },
+  ] },
+})));
+assert.equal(passed.passed, true);
+assert.equal(passed.score, 1);
+
+const { GraphMemory } = await import(pathToFileURL(path.join(packageDir, 'dist/memory.js')).href);
+const graph = GraphMemory.fromNapi('port-build');
+assert.ok(graph._native, 'GraphMemory must load the packaged OpenHarmony binding');
+await graph.upsertNode('alice', 'User', { name: 'Alice' });
+await graph.upsertNode('rust', 'Topic', { name: 'Rust' });
+await graph.relate('alice', 'rust', 'likes');
+const traversal = await graph.traverse('alice', 1);
+assert.equal(traversal.nodes.length, 2);
+assert.equal(traversal.relationships.length, 1);
+
+const { Sandbox } = await import(pathToFileURL(path.join(packageDir, 'dist/sandbox.js')).href);
+const sandbox = new Sandbox({ backend: 'remote', endpoint: 'http://127.0.0.1:9', timeoutSecs: 1 });
+assert.equal(sandbox.backend, 'remote');
+assert.ok(Array.isArray(sandbox.capabilities().languages));
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check dist/index.js
+  node --check dist/native-loader.node.js
+  node --check dist/memory.js
+  node --check dist/sandbox.js
+  grep -q "case 'openharmony'" dist/native-loader.node.js
+  grep -qF "agnt5-sdk-native.openharmony-arm64.node" dist/memory.js
+  grep -qF "agnt5-sdk-native.openharmony-arm64.node" dist/sandbox.js
+  grep -qF "\"$native_binding\"" package.json
+
+  node --input-type=module - "$package_dir" "$version" <<'NODE'
+import assert from 'node:assert/strict';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [packageDir, version] = process.argv.slice(2);
+const bindingRel = 'native/agnt5-sdk-native.openharmony-arm64.node';
+const bindingPath = path.join(packageDir, ...bindingRel.split('/'));
+const pkg = JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.imports['#native-loader'].default, './dist/native-loader.node.js');
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['dist', 'native/*.node', 'wasm/*.wasm', 'README.md', bindingRel]) {
+  assert.ok(pkg.files.includes(entry), `published files are missing ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.optionalDependencies['better-sqlite3'], 'npm:@ohos-npm-ports/better-sqlite3@13.2.0-1');
+assert.equal(pkg.optionalDependencies['@agnt5/sdk-linux-arm64-gnu'], version);
+assert.equal(pkg.optionalDependencies['@agnt5/sdk-linux-x64-gnu'], version);
+assert.equal(pkg.optionalDependencies['@agnt5/sdk-darwin-arm64'], version);
+assert.equal(pkg.dependencies.ajv, '^8.17.1');
+assert.ok(existsSync(bindingPath));
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = openSync(bindingPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const loader = await import(pathToFileURL(path.join(packageDir, 'dist/native-loader.node.js')).href);
+const native = loader.loadNativeBindings();
+assert.equal(native.getVersion(), version);
+assert.equal(typeof native.Worker, 'function');
+NODE
+}
