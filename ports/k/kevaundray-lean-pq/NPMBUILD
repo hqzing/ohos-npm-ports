@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+pkgname="kevaundray-lean-pq"
+upstream="@kevaundray/lean-pq"
+version="0.26.0"
+revision=1
+source="https://registry.npmjs.org/@kevaundray/lean-pq/-/lean-pq-${version}.tgz"
+sha256="64410b6181b0d357f035f28c617279a24aa69481ec38914c827214cf78ef5f03"
+resource "source_archive" \
+  "https://codeload.github.com/leanEthereum/leanVM/tar.gz/refs/tags/bindings-v${version}" \
+  "b5a60158a1bbd881f43117ffd62b0902be2a51e17eb3000edcae220c322ffb80"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="lean_pq_node.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  # proved-sphincs assembles the committed AArch64 assembly with clang and
+  # renames its entry symbols with llvm-objcopy --set-symbol-visibility,
+  # which requires LLVM 19 or newer.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22
+
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  local llvm_bin
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+  export CLANG="$llvm_bin/clang"
+  export LLVM_OBJCOPY="$llvm_bin/llvm-objcopy"
+  export LLVM_AR="$llvm_bin/llvm-ar"
+
+  cd "$source_dir"
+  # OpenHarmony's libc allocator is used instead of jemalloc: jemalloc's
+  # thread-exit TSD cleanup crashes in tcache_destroy on OpenHarmony.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-system-allocator.patch"
+  grep -q 'not(target_env = "ohos")' bindings/rust/src/lib.rs
+  grep -q 'target_env = "ohos"' bindings/rust/src/aggregate.rs
+
+  cd "$source_dir/bindings"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p lean-pq-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liblean_pq_node.so"
+
+  # Upstream's generated loader checks process.platform === 'openharmony' and
+  # requires this local file before falling back to platform packages.
+  cp "$CARGO_TARGET_DIR/release/liblean_pq_node.so" "$package_dir/$native_binary"
+  "$llvm_bin/llvm-strip" --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+
+  cd "$package_dir"
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  # Local registry publishing cannot generate npm provenance.
+  node - package.json <<'JS'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (pkg.publishConfig) delete pkg.publishConfig.provenance;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  node --check index.js
+  node --check facade.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./lean_pq_node.openharmony-arm64.node')" index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { lstatSync } = require('node:fs');
+const version = process.argv[2];
+const nativeBinary = process.argv[3];
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'facade.js');
+assert.equal(pkg.types, 'facade.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+assert.equal(pkg.publishConfig?.provenance, undefined, 'upstream provenance flag must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@kevaundray/lean-pq-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must be ${version}`);
+}
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+const lpq = require(process.cwd());
+assert.ok(Number.isInteger(lpq.PROTOCOL_VERSION) && lpq.PROTOCOL_VERSION >= 1);
+for (const name of ['setup', 'setLowMemory', 'warmMemory', 'xmssVerify', 'sphincsVerify', 'vrfVerify', 'aggregate']) {
+  assert.equal(typeof lpq[name], 'function', `missing function export ${name}`);
+}
+for (const name of ['XmssSecretKey', 'SphincsSecretKey', 'VrfKey', 'Aggregate']) {
+  assert.equal(typeof lpq[name], 'function', `missing class export ${name}`);
+}
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -f facade.js
+  test -f index.js
+
+  node --check index.js
+  node --check facade.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./lean_pq_node.openharmony-arm64.node')" index.js
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { closeSync, lstatSync, openSync, readSync } = require('node:fs');
+const version = process.argv[2];
+const nativeBinary = process.argv[3];
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'facade.js');
+assert.equal(pkg.types, 'facade.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+for (const file of ['facade.js', 'facade.d.ts', 'index.js', 'index.d.ts', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+assert.equal(pkg.publishConfig?.provenance, undefined, 'upstream provenance flag must be removed');
+assert.equal(pkg.optionalDependencies?.['@kevaundray/lean-pq-linux-arm64-gnu'], version);
+assert.equal(pkg.optionalDependencies?.['@kevaundray/lean-pq-darwin-arm64'], version);
+assert.equal(pkg.optionalDependencies?.['@kevaundray/lean-pq-win32-x64-msvc'], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@kevaundray/lean-pq-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must be ${version}`);
+}
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+const header = Buffer.alloc(20);
+const fd = openSync(nativeBinary, 'r');
+try {
+  assert.equal(readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony binding must be an ELF file');
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const lpq = require(process.cwd());
+assert.ok(Number.isInteger(lpq.PROTOCOL_VERSION) && lpq.PROTOCOL_VERSION >= 1);
+(async () => {
+  const message = Buffer.alloc(40, 0x42);
+  const key = await lpq.XmssSecretKey.fromSeedPruned(Buffer.alloc(32, 1), 3);
+  const signature = await key.sign(message, 2);
+  lpq.xmssVerify(key.publicKey, message, signature);
+  const vrfKey = await lpq.VrfKey.fromSeedPruned(Buffer.alloc(32, 9), 100, 103);
+  const root = vrfKey.root();
+  const proof = vrfKey.proof(102);
+  lpq.vrfVerify(root, 102, proof);
+  assert.equal(proof.length, 1320);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+JS
+}

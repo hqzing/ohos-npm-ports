@@ -1,0 +1,44 @@
+--- a/bindings/rust/src/lib.rs
++++ b/bindings/rust/src/lib.rs
+@@ -4,8 +4,8 @@
+     doc = "leanXMSS and leanSPHINCS signatures and the consensus VRF tree."
+ )]
+
+-// Idle memory returns to the kernel (`aggregate::KEEP`). Windows keeps the system allocator.
+-#[cfg(all(unix, feature = "aggregation"))]
++// Idle memory returns to the kernel (`aggregate::KEEP`). Windows and OpenHarmony keep the system allocator.
++#[cfg(all(unix, feature = "aggregation", not(target_env = "ohos")))]
+ #[global_allocator]
+ static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
+
+--- a/bindings/rust/src/aggregate.rs
++++ b/bindings/rust/src/aggregate.rs
+@@ -35,7 +35,7 @@
+
+ /// How long memory stays after the last aggregation, one Ethereum slot: an aggregation in that time
+ /// reuses it.
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_env = "ohos")))]
+ const KEEP: std::time::Duration = std::time::Duration::from_secs(12);
+
+ /// Lets one aggregation or warm-up run at a time, and holds the release that follows the last
+@@ -149,7 +149,7 @@
+ }
+
+ /// Returns freed memory to the kernel [`KEEP`] from now, on another thread, unless cancelled.
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_env = "ohos")))]
+ fn release_later() -> Option<Release> {
+     let (cancel, cancelled) = std::sync::mpsc::channel();
+     let spawned = std::thread::Builder::new()
+@@ -165,8 +165,8 @@
+         .ok()
+ }
+
+-/// Windows keeps the system allocator.
+-#[cfg(not(unix))]
++/// Windows and OpenHarmony keep the system allocator.
++#[cfg(any(not(unix), target_env = "ohos"))]
+ fn release_later() -> Option<Release> {
+     None
+ }
