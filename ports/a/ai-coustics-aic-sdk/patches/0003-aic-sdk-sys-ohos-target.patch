@@ -1,0 +1,10 @@
+--- a/native-static-libs.txt
++++ b/native-static-libs.txt
+@@ -17,6 +17,7 @@
+ aarch64-pc-windows-msvc ntdll.lib advapi32.lib credui.lib kernel32.lib secur32.lib legacy_stdio_definitions.lib bcrypt.lib advapi32.lib kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib
+ aarch64-unknown-linux-gnu -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
+ aarch64-unknown-linux-musl -lgcc_s -lc
++aarch64-unknown-linux-ohos -lc
+ armv7-linux-androideabi -ldl -llog -lunwind -ldl -lm -lc
+ x86_64-apple-darwin -framework IOKit -framework CoreFoundation -framework Security -framework CoreFoundation -liconv -lSystem -lc -lm
+ x86_64-apple-ios-macabi -framework Security -framework CoreFoundation -liconv -lSystem -lc -lm

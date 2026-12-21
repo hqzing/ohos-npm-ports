@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+pkgname="ai-coustics-aic-sdk"
+upstream="@ai-coustics/aic-sdk"
+version="0.27.0"
+revision=1
+source="https://registry.npmjs.org/@ai-coustics/aic-sdk/-/aic-sdk-${version}.tgz"
+sha256="a27cfe1d2da4bdb94633125ab996a2110a20ac90dec0123191070c1ac8d0ea7a"
+resource "upstream" \
+  "https://codeload.github.com/ai-coustics/aic-sdk-node/tar.gz/refs/tags/${version}" \
+  "ba1fa21fa7baaecfdf7c580cccedcff998aa3ef14326300fbbd8477c47efacc7"
+resource "aic_sdk_sys" \
+  "https://static.crates.io/crates/aic-sdk-sys/aic-sdk-sys-${version}.crate" \
+  "ffb10a4aadf62dd19783e68e06df4638c1439a0b3b7e34da9b00046a4224cf16"
+resource "aic_sdk_lib" \
+  "https://github.com/ai-coustics/aic-sdk-c/releases/download/${version}/aic-sdk-aarch64-unknown-linux-musl-${version}.tar.gz" \
+  "03b4fbf7b678e381df2a32d3130be30473b5b9eeb54fd953e74e9385f4c2bbd1"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/source"
+package_dir="$work_dir/${pkgname}-${version}"
+vendor_dir="$source_dir/vendor/aic-sdk-sys"
+sdk_lib_dir="$work_dir/aic-sdk-linux-musl"
+native_binary="aic-sdk.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+  extract_resource "aic_sdk_sys" "$vendor_dir"
+  # The GitHub release archive has lib/, include/ and docs/ at its root.
+  extract_resource "aic_sdk_lib" "$sdk_lib_dir" --strip-components=0
+}
+
+build() {
+  # The Node bindings are N-API (napi-rs) Rust sources. OpenHarmony is an
+  # aarch64-unknown-linux-ohos musl host here, so compile the addon from source
+  # instead of using any prebuilt desktop or Android Node binary.
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  # Upstream publishes no OpenHarmony core SDK archive, but the proprietary C
+  # SDK ships a static aarch64 Linux-musl archive from the same release, which
+  # matches OpenHarmony's musl ABI. Its header must match the sys crate's header.
+  test -s "$sdk_lib_dir/lib/libaic.a"
+  cmp "$sdk_lib_dir/include/aic.h" "$vendor_dir/include/aic.h"
+
+  # Let aic-sdk-sys accept the OpenHarmony target, and patch the crate in via
+  # Cargo so aic-sdk links the verified static SDK with the OHOS host rustc.
+  (cd "$vendor_dir" && patch -p1 <"$port_dir/patches/0003-aic-sdk-sys-ohos-target.patch")
+  grep -q '^aarch64-unknown-linux-ohos -lc$' "$vendor_dir/native-static-libs.txt"
+
+  cd "$source_dir"
+  patch -p1 <"$port_dir/patches/0001-cargo-ohos-vendor.patch"
+  patch -p1 <"$port_dir/patches/0002-cargo-lock-ohos-vendor.patch"
+  grep -q '\[patch.crates-io\]' Cargo.toml
+  grep -q 'aic-sdk-sys = { path = "vendor/aic-sdk-sys" }' Cargo.toml
+
+  export AIC_LIB_PATH="$sdk_lib_dir/lib"
+  export CARGO_TARGET_DIR="$work_dir/target"
+  cargo build --release --locked
+  test -s "$CARGO_TARGET_DIR/release/libaic_sdk_node.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libaic_sdk_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+
+  # The generated napi-rs loader already probes ./aic-sdk.openharmony-arm64.node
+  # before the optional platform package, so ship the binding in the main package.
+  manifest_add_files package.json "$native_binary"
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+  ! grep -q '"packageManager"' package.json
+
+  # Real source-built binding load through the upstream package entry point.
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const binary = process.argv[2];
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(pkg.files.includes(binary), `package.json files must include ${binary}`);
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.equal(header[0], 0x7f, "binding is not ELF");
+assert.equal(header[1], 0x45, "binding is not ELF");
+assert.equal(header[2], 0x4c, "binding is not ELF");
+assert.equal(header[3], 0x46, "binding is not ELF");
+assert.equal(header[4], 2, "binding is not 64-bit ELF");
+assert.equal(header[5], 1, "binding is not little-endian ELF");
+assert.equal(header.readUInt16LE(18), 183, "binding is not AArch64 ELF");
+const sdk = require("./index.js");
+assert.match(sdk.getVersion(), /^\d+\.\d+\.\d+/);
+assert.ok(Number.isInteger(sdk.getCompatibleModelVersion()) && sdk.getCompatibleModelVersion() > 0);
+for (const name of ["Analyzer", "Enhancer", "EnhancerAsync", "Model", "Vad", "VadAsync", "_setSdkId"]) {
+  assert.equal(typeof sdk[name], "function", `missing export ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith(".node"));
+assert.ok(
+  loaded.some((file) => path.basename(file) === binary),
+  `loader did not select ${binary}: ${loaded.join(", ")}`,
+);
+console.log(`loaded ${binary} via index.js (sdk ${sdk.getVersion()}, package ${version})`);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./aic-sdk.openharmony-arm64.node" index.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const binary = process.argv[2];
+const version = process.argv[3];
+assert.equal(pkg.main, "index.js");
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), "OpenHarmony binding missing from files");
+assert.equal("packageManager" in pkg, false, "packageManager pin must be removed");
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 8, "upstream platform optionalDependencies must be preserved");
+for (const [name, range] of optional) {
+  if (name.startsWith("@ai-coustics/aic-sdk-") && range !== version) {
+    throw new Error(`${name} drifted from upstream version ${version}: ${range}`);
+  }
+}
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.equal(header[0], 0x7f);
+assert.equal(header[1], 0x45);
+assert.equal(header[2], 0x4c);
+assert.equal(header[3], 0x46);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const sdk = require("./index.js");
+assert.match(sdk.getVersion(), /^\d+\.\d+\.\d+/);
+assert.ok(Number.isInteger(sdk.getCompatibleModelVersion()) && sdk.getCompatibleModelVersion() > 0);
+assert.equal(typeof sdk.Model.fromFile, "function");
+assert.equal(typeof sdk.experimental.BatchEnhancer, "function");
+NODE
+}

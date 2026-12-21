@@ -1,0 +1,11 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -38,8 +38,6 @@
+ [[package]]
+ name = "aic-sdk-sys"
+ version = "0.27.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ffb10a4aadf62dd19783e68e06df4638c1439a0b3b7e34da9b00046a4224cf16"
+ dependencies = [
+  "flate2",
+  "quote",
