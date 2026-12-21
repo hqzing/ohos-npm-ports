@@ -1,0 +1,21 @@
+--- a/js/index.js
++++ b/js/index.js
+@@ -47,2 +47,8 @@
+ function loadBackend() {
++  // OpenHarmony has no prebuilt NAPI package; use the bundled Node.js WASM
++  // backend directly instead of probing desktop native addons.
++  if (process.platform === 'openharmony') {
++    return require('./load-wasm.js')();
++  }
++
+   var triple = platformTriple();
+--- a/js/elk-worker.js
++++ b/js/elk-worker.js
+@@ -56,2 +56,7 @@
+   }
++  // OpenHarmony has no prebuilt NAPI package; callers fall back to the bundled
++  // Node.js WASM backend.
++  if (typeof process !== 'undefined' && process.platform === 'openharmony') {
++    return null;
++  }
+   var triple = platformTriple();

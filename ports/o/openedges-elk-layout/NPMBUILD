@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+pkgname="openedges-elk-layout"
+upstream="@openedges/elk-layout"
+version="0.12.7"
+revision=1
+source="https://registry.npmjs.org/@openedges/elk-layout/-/elk-layout-${version}.tgz"
+sha256="5d126c121ea033809a9df94da4b656a58a694a98492ac02f65764445dd649770"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships desktop NAPI optional packages plus a bundled Node.js WASM
+  # backend. On OpenHarmony route both the main entry and worker script directly
+  # to the bundled WASM backend; desktop platforms keep their native addon path.
+  patch -p1 <"$port_dir/patches/0001-openharmony-wasm-loader.patch"
+
+  grep -q "process.platform === 'openharmony'" js/index.js
+  grep -q "require('./load-wasm.js')()" js/index.js
+  grep -q "process.platform === 'openharmony'" js/elk-worker.js
+  grep -q "return null;" js/elk-worker.js
+
+  test -s dist/wasm-node/org_eclipse_elk_wasm.js
+  test -s dist/wasm-node/org_eclipse_elk_wasm_bg.wasm
+  test ! -L dist/wasm-node/org_eclipse_elk_wasm_bg.wasm
+  node --check js/index.js
+  node --check js/elk-worker.js
+  node --check js/load-wasm.js
+  node --check js/elk-api.js
+  node --check js/binary-codec.js
+  node --check js/wasm-stack-guard.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root] = process.argv.slice(2);
+const wasm = fs.readFileSync(path.join(root, 'dist/wasm-node/org_eclipse_elk_wasm_bg.wasm'));
+assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], 'Node.js WASM module is missing its header');
+const ELK = require(path.join(root, 'js/index.js'));
+(async () => {
+  const elk = new ELK();
+  const result = await elk.layout({
+    id: 'root',
+    layoutOptions: { 'elk.algorithm': 'layered' },
+    children: [
+      { id: 'n1', width: 30, height: 30 },
+      { id: 'n2', width: 30, height: 30 },
+    ],
+    edges: [{ id: 'e1', sources: ['n1'], targets: ['n2'] }],
+  });
+  const [n1, n2] = result.children;
+  assert.equal(result.id, 'root');
+  assert.ok(Number.isFinite(n1.x) && Number.isFinite(n1.y), 'first node was not laid out');
+  assert.ok(Number.isFinite(n2.x) && Number.isFinite(n2.y), 'second node was not laid out');
+  assert.ok(n2.x >= n1.x + n1.width || n2.y >= n1.y + n1.height, 'layered nodes overlap');
+  const algorithms = await elk.knownLayoutAlgorithms();
+  assert.ok(algorithms.some((entry) => entry.id === 'org.eclipse.elk.layered'), 'layered algorithm is missing');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  test -s js/index.js
+  test -s js/elk-worker.js
+  test -s js/load-wasm.js
+  test -s dist/wasm-node/org_eclipse_elk_wasm.js
+  test -s dist/wasm-node/org_eclipse_elk_wasm_bg.wasm
+  test -s dist/wasm/org_eclipse_elk_wasm.js
+  test -s dist/wasm/org_eclipse_elk_wasm_bg.wasm
+  test ! -L dist/wasm-node/org_eclipse_elk_wasm_bg.wasm
+  test ! -L dist/wasm/org_eclipse_elk_wasm_bg.wasm
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "process.platform === 'openharmony'" js/index.js
+  grep -q "require('./load-wasm.js')()" js/index.js
+  grep -q "process.platform === 'openharmony'" js/elk-worker.js
+  node --check js/index.js
+  node --check js/elk-worker.js
+  node --check js/load-wasm.js
+  node --check js/elk-api.js
+  node --check js/binary-codec.js
+  node --check js/wasm-stack-guard.js
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'js/index.js');
+assert.equal(pkg.browser, 'js/index.browser.js');
+assert.equal(pkg.types, 'typings/elk-api.d.ts');
+assert.deepEqual(pkg.exports['.'].require.default, './js/index.js');
+assert.equal(pkg.exports['./js/elk-worker.js'].require.default, './js/elk-worker.js');
+assert.equal(pkg.exports['./package.json'], './package.json');
+assert.ok(Array.isArray(pkg.files), 'published files must be declared');
+for (const entry of ['js/', 'dist/wasm/', 'dist/wasm-node/', 'typings/', 'LICENSE.md', 'NOTICE', 'README.md']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 6, 'upstream desktop optional packages must remain declared');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optional dependency ${name} drifted from upstream version`);
+}
+for (const relative of [
+  'js/index.js',
+  'js/elk-worker.js',
+  'js/load-wasm.js',
+  'dist/wasm-node/org_eclipse_elk_wasm.js',
+  'dist/wasm-node/org_eclipse_elk_wasm_bg.wasm',
+  'dist/wasm/org_eclipse_elk_wasm.js',
+  'dist/wasm/org_eclipse_elk_wasm_bg.wasm',
+]) {
+  const stat = lstatSync(path.join(root, relative));
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, `${relative} must be a non-empty regular file`);
+}
+for (const relative of [
+  'dist/wasm-node/org_eclipse_elk_wasm_bg.wasm',
+  'dist/wasm/org_eclipse_elk_wasm_bg.wasm',
+]) {
+  const wasm = readFileSync(path.join(root, relative));
+  assert.deepEqual([...wasm.subarray(0, 4)], [0x00, 0x61, 0x73, 0x6d], `${relative} must be a WebAssembly binary`);
+}
+NODE
+}
