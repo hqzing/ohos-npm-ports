@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+pkgname="tursodatabase-sync"
+upstream="@tursodatabase/sync"
+version="0.8.4"
+revision=1
+source="https://registry.npmjs.org/@tursodatabase/sync/-/sync-${version}.tgz"
+sha256="d6b87762f5d9e24597b1d849d1711f2b19b2df4cf39955c29ef398c7563f6dd3"
+resource "upstream_source" \
+  "https://codeload.github.com/tursodatabase/turso/tar.gz/refs/tags/v${version}" \
+  "c678c98a1f7a7ed1cf609bfbc5655198de4c6e19d62a941875d4d161584aecde"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="$work_dir/upstream-source"
+package_dir="$work_dir/${pkgname}-${version}"
+target_dir="$work_dir/cargo-target"
+native_binary="sync.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  # The npm tarball only contains the generated napi-rs loader and the JS
+  # wrapper. Build the matching sync napi-rs cdylib from the source tag on the
+  # OpenHarmony aarch64 host.
+  cd "$source_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-disable-simd.patch"
+  patch -p1 <"$port_dir/patches/0002-rust-allocator-compat.patch"
+  ! grep -q '"simd",' core/Cargo.toml
+  grep -q 'TursoVecInExt<u8, DynAllocator>' core/index_method/fts/directory.rs
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --release -p turso_sync_js -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libturso_sync_js.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libturso_sync_js.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Keep the generated loader's OpenHarmony arm64 probe pointed at the
+  # bundled source-built binding and ship it in the main package.
+  if ! grep -q "process.platform === 'openharmony'" index.js; then
+    echo 'upstream loader is missing the OpenHarmony branch' >&2
+    exit 1
+  fi
+  if ! grep -qF "require('./${native_binary}')" index.js; then
+    echo 'upstream loader does not probe the packaged OpenHarmony binding' >&2
+    exit 1
+  fi
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+
+  node --check index.js
+  node --check dist/promise.js
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check dist/promise.js
+  if ! grep -q "process.platform === 'openharmony'" index.js; then
+    echo 'loader must keep the OpenHarmony branch' >&2
+    exit 1
+  fi
+  if ! grep -qF "require('./${native_binary}')" index.js; then
+    echo 'loader must probe the packaged OpenHarmony binding' >&2
+    exit 1
+  fi
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/promise.js');
+assert.equal(pkg.module, './dist/promise.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.exports['.'], './dist/promise.js');
+assert.ok(pkg.dependencies['@tursodatabase/database-common']);
+assert.ok(pkg.dependencies['@tursodatabase/sync-common']);
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+for (const file of ['index.js', 'dist/**', 'README.md', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'desktop optional dependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@tursodatabase/sync-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must stay at ${version}`);
+}
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const binding = require(`./${binary}`);
+for (const name of [
+  'BatchExecutor',
+  'Database',
+  'Statement',
+  'GeneratorHolder',
+  'JsDataCompletion',
+  'JsProtocolIo',
+  'JsProtocolRequestBytes',
+  'SyncEngine',
+  'SyncEngineChanges',
+]) {
+  assert.equal(typeof binding[name], 'function', `missing native binding export ${name}`);
+}
+for (const name of ['EncryptionCipher', 'DatabaseChangeTypeJs', 'SyncEngineProtocolVersion']) {
+  assert.equal(typeof binding[name], 'object', `missing native binding export ${name}`);
+}
+JS
+}

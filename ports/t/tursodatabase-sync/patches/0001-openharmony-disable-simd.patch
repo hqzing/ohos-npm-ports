@@ -1,0 +1,18 @@
+--- a/core/Cargo.toml
++++ b/core/Cargo.toml
+@@ -19,12 +19,13 @@
+ [features]
++# OpenHarmony's clang toolchain cannot assemble simsimd's Arm system-register
++# probes; Turso ships equivalent pure-Rust vector distance fallbacks.
+ default = [
+     "fs",
+     "uuid",
+     "time",
+     "json",
+     "series",
+     "encryption",
+     "percentile",
+     "autovacuum",
+-    "simd",
+ ]
+ tracing_release = ["tracing/release_max_level_info"]
