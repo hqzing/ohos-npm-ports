@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+pkgname="rclnodejs"
+upstream="rclnodejs"
+version="2.3.2"
+revision=1
+source="https://registry.npmjs.org/rclnodejs/-/rclnodejs-2.3.2.tgz"
+sha256="25ade316a1df4454802cc049d3c77e69fbdb8dba33e1d7638dd5587fc02dccef"
+dist_tag="latest"
+
+resource "ros_humble_action_msgs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-action-msgs/ros-humble-action-msgs_1.2.3-1jammy.20261106.132507_arm64.deb" \
+  "f8aa990022b7e35d1e5c400d75a13f791b994c2a8e8a6e5f375e04c34b45c3b5"
+resource "ros_humble_builtin_interfaces" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-builtin-interfaces/ros-humble-builtin-interfaces_1.2.3-1jammy.20261106.130056_arm64.deb" \
+  "444fc495e0ec854f153bbdd3e891b09c7f2983d22a7d0c19f8482d9db6d5364d"
+resource "ros_humble_lifecycle_msgs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-lifecycle-msgs/ros-humble-lifecycle-msgs_1.2.3-1jammy.20261106.130509_arm64.deb" \
+  "c35ac9e17563edb0d7e1ed1e914eef839280a5cc1c2bdf902cc4213cfe8fe378"
+resource "ros_humble_rcl" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcl/ros-humble-rcl_5.3.13-1jammy.20261106.152443_arm64.deb" \
+  "9682813e3deba73238779f44e480f09261f4862138250a4e87c4a771ed0a25c8"
+resource "ros_humble_rcl_action" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcl-action/ros-humble-rcl-action_5.3.13-1jammy.20261106.154140_arm64.deb" \
+  "af324ea20b61fbcca428269446eae4fc0cc22f2d83250918a7842318af529782"
+resource "ros_humble_rcl_interfaces" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcl-interfaces/ros-humble-rcl-interfaces_1.2.3-1jammy.20261106.131220_arm64.deb" \
+  "e68d0adf55fd37db3776b5b6667bf0dbafaf93a7971f99b6997de0deb4eaf40f"
+resource "ros_humble_rcl_lifecycle" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcl-lifecycle/ros-humble-rcl-lifecycle_5.3.13-1jammy.20261106.154026_arm64.deb" \
+  "b068546a20e3be5bf3ad56dfe9cec19a1233d23da19af705d14918034f314a8d"
+resource "ros_humble_rcl_yaml_param_parser" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcl-yaml-param-parser/ros-humble-rcl-yaml-param-parser_5.3.13-1jammy.20261105.105329_arm64.deb" \
+  "9f102cc19da117125e9dc2b5acd8f0c3f66981257789dd2ec42605939ebb1dcf"
+resource "ros_humble_rcpputils" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcpputils/ros-humble-rcpputils_2.4.7-1jammy.20261027.223004_arm64.deb" \
+  "a3a02cea06f4e4323daa9bbdf83a38e29b10a9555733f83d2f7d958cecbee393"
+resource "ros_humble_rcutils" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rcutils/ros-humble-rcutils_5.1.11-1jammy.20261027.222124_arm64.deb" \
+  "7f948e73432187b6048776598ce1fca72153cf6fb1226700df1e6353212eac6e"
+resource "ros_humble_rmw" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rmw/ros-humble-rmw_6.1.4-1jammy.20261105.104748_arm64.deb" \
+  "49481052c0608363cbd6b6bae8a0f431a57e16693585be5528fd3a15170e48d7"
+resource "ros_humble_rmw_dds_common" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rmw-dds-common/ros-humble-rmw-dds-common_1.6.0-2jammy.20261106.145835_arm64.deb" \
+  "5f9efba1c81fa81b715175bbc77a7d5cf25ac0d4c1cd6c7b2833dae1de45be3c"
+resource "ros_humble_rosidl_adapter" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rosidl-adapter/ros-humble-rosidl-adapter_3.1.10-1jammy.20261104.161600_arm64.deb" \
+  "b813c5f762e126880839999550f95726350938b276b900d283cd29ce2bfe7f84"
+resource "ros_humble_rosidl_runtime_c" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rosidl-runtime-c/ros-humble-rosidl-runtime-c_3.1.10-1jammy.20261105.103303_arm64.deb" \
+  "383d990073240c1551b9db8e9aea6818ead9c19776f069e3b86b3d4877d0846c"
+resource "ros_humble_rosidl_typesupport_interface" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-rosidl-typesupport-interface/ros-humble-rosidl-typesupport-interface_3.1.10-1jammy.20261104.161654_arm64.deb" \
+  "638177712a56c2968fac59482b58d07b9d6d12db76c4f4270494d684d19b2111"
+resource "ros_humble_std_msgs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-std-msgs/ros-humble-std-msgs_4.9.2-1jammy.20261106.132026_arm64.deb" \
+  "94be6fb0c0bbd9defce9e998b5bf5863b46a3d89fefbf1ad614a4f9852e42cf2"
+resource "ros_humble_std_srvs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-std-srvs/ros-humble-std-srvs_4.9.2-1jammy.20261106.132358_arm64.deb" \
+  "bed7f5bc5c207e3d1bf9e1e51cfdf22d92ed3e06d06c631303f7a464b751de0b"
+resource "ros_humble_test_msgs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-test-msgs/ros-humble-test-msgs_1.2.3-1jammy.20261106.133441_arm64.deb" \
+  "c398bef5567ba21e914910da2215bfa43817f59bd2f7f5a1b5278bc0dd628db4"
+resource "ros_humble_unique_identifier_msgs" \
+  "https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu/pool/main/r/ros-humble-unique-identifier-msgs/ros-humble-unique-identifier-msgs_2.2.1-3jammy.20261106.132402_arm64.deb" \
+  "305c6c71806a291f6a73e19b409617b459f1e94e973f1c45c930dcfd86e78bc8"
+resource "ros2_runtime" \
+  "https://registry.npmjs.org/@ohos-ports/rclnodejs-ros2-runtime/-/rclnodejs-ros2-runtime-2.3.0-beta.0.tgz" \
+  "e98d2e9c544fa6040dedd0a4e69539996508d43475fa5e52c2a3c910f99a17ad"
+resource "ros_humble_rcl_logging_source" \
+  "https://codeload.github.com/ros2/rcl_logging/tar.gz/5bab8cf7a19c466de77aee35fa55778298563c57" \
+  "5e615b8496144460bc5c815abd3980bb503c063077265a7712c1f389639e6353"
+
+ros_humble_resources=(
+  ros_humble_action_msgs
+  ros_humble_builtin_interfaces
+  ros_humble_lifecycle_msgs
+  ros_humble_rcl
+  ros_humble_rcl_action
+  ros_humble_rcl_interfaces
+  ros_humble_rcl_lifecycle
+  ros_humble_rcl_yaml_param_parser
+  ros_humble_rcpputils
+  ros_humble_rcutils
+  ros_humble_rmw
+  ros_humble_rmw_dds_common
+  ros_humble_rosidl_adapter
+  ros_humble_rosidl_runtime_c
+  ros_humble_rosidl_typesupport_interface
+  ros_humble_std_msgs
+  ros_humble_std_srvs
+  ros_humble_test_msgs
+  ros_humble_unique_identifier_msgs
+)
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+runtime_dir="$work_dir/ros2-runtime"
+ros_root="$work_dir/ros-humble"
+ros_logging_dir="$work_dir/rcl-logging-source"
+deb_dir="$work_dir/ros-debs"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  local deb_name deb_file deb_member
+
+  extract_source "$package_dir"
+  extract_resource "ros2_runtime" "$runtime_dir"
+  extract_resource "ros_humble_rcl_logging_source" "$ros_logging_dir"
+
+  rm -rf "$ros_root" "$deb_dir"
+  mkdir -p "$ros_root" "$deb_dir"
+  for deb_name in "${ros_humble_resources[@]}"; do
+    deb_file="$deb_dir/${deb_name}.deb"
+    fetch_resource "$deb_name" "$deb_file"
+    deb_member="$(ar t "$deb_file" | grep '^data\.tar')"
+    ar p "$deb_file" "$deb_member" | zstd -dc | tar -xf - -C "$ros_root"
+  done
+
+  # The git source archive provides the rcl_logging_interface headers without
+  # depending on its package version, which matches the upstream port version.
+  mkdir -p "$ros_root/opt/ros/humble/include/rcl_logging_interface"
+  cp -R "$ros_logging_dir/rcl_logging_interface/include/rcl_logging_interface" \
+    "$ros_root/opt/ros/humble/include/rcl_logging_interface/"
+}
+
+build() {
+  local node_include addon_include ros_include
+  local include_dir rs_typesupport_lib
+  local -a sources includes libraries
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-runtime-defaults.patch"
+
+  manifest_remove_script package.json install postinstall prepare
+  manifest_set_dependency optionalDependencies package.json \
+    "@ohos-ports/rclnodejs-ros2-runtime" "2.3.0-beta.0"
+  manifest_set_files package.json \
+    lib dist generated types web rosocket scripts rosidl_parser rosidl_gen \
+    rostsd_gen bin build/Release/rclnodejs.node src third_party index.js \
+    tsconfig.json LICENSE README.md
+  node - <<'NODE'
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+pkg.gypfile = false;
+fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  npm install --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund --no-package-lock
+
+  # Build the N-API addon against the ROS 2 Humble headers and the OpenHarmony
+  # arm64 runtime bundle that the installed package resolves at runtime.
+  node_include="$(brew --prefix)/include/node"
+  addon_include="$(node -e "process.stdout.write(require('path').resolve(require('node-addon-api').include_dir))")"
+  ros_include="$ros_root/opt/ros/humble/include"
+  sources=(
+    "$package_dir/src/addon.cpp"
+    "$package_dir/src/executor.cpp"
+    "$package_dir/src/handle_manager.cpp"
+    "$package_dir/src/rcl_action_client_bindings.cpp"
+    "$package_dir/src/rcl_action_goal_bindings.cpp"
+    "$package_dir/src/rcl_action_server_bindings.cpp"
+    "$package_dir/src/rcl_bindings.cpp"
+    "$package_dir/src/rcl_client_bindings.cpp"
+    "$package_dir/src/clock_event.cpp"
+    "$package_dir/src/rcl_context_bindings.cpp"
+    "$package_dir/src/rcl_graph_bindings.cpp"
+    "$package_dir/src/rcl_guard_condition_bindings.cpp"
+    "$package_dir/src/rcl_handle.cpp"
+    "$package_dir/src/rcl_lifecycle_bindings.cpp"
+    "$package_dir/src/rcl_logging_bindings.cpp"
+    "$package_dir/src/rcl_names_bindings.cpp"
+    "$package_dir/src/rcl_node_bindings.cpp"
+    "$package_dir/src/rcl_publisher_bindings.cpp"
+    "$package_dir/src/rcl_serialization_bindings.cpp"
+    "$package_dir/src/rcl_service_bindings.cpp"
+    "$package_dir/src/rcl_subscription_bindings.cpp"
+    "$package_dir/src/rcl_time_point_bindings.cpp"
+    "$package_dir/src/rcl_timer_bindings.cpp"
+    "$package_dir/src/rcl_utilities.cpp"
+    "$package_dir/src/shadow_node.cpp"
+    "$package_dir/third_party/ref-napi/src/ref_napi_bindings.cpp"
+  )
+  includes=(
+    "-I$package_dir"
+    "-I$package_dir/third_party/ref-napi/src"
+    "-I$node_include"
+    "-I$addon_include"
+    "-I$ros_include"
+  )
+  for include_dir in "$ros_include"/*; do
+    includes+=("-I$include_dir")
+  done
+  libraries=(-L"$runtime_dir/lib" -Wl,--no-as-needed)
+  # musl dlopen() resolves typesupport libraries by short name, so preload all
+  # bundled rosidl typesupport entry libraries as DT_NEEDED entries.
+  for rs_typesupport_lib in \
+    "$runtime_dir"/lib/lib*__rosidl_typesupport_c.so \
+    "$runtime_dir"/lib/lib*__rosidl_typesupport_cpp.so; do
+    libraries+=("-l:$(basename "$rs_typesupport_lib")")
+  done
+  libraries+=(
+    -lrcl -lrcl_action -lrcl_lifecycle -lrcutils -lrcl_logging_interface
+    -lrcl_yaml_param_parser -lrcpputils -lrmw -lrosidl_runtime_c
+  )
+  mkdir -p build/Release
+  clang++ -std=c++17 -O2 -fPIC -shared -DNDEBUG -DROS_VERSION=2205 -DOS_LINUX \
+    -fstack-protector-strong -Wformat -Wformat-security -Wextra \
+    -Wno-cast-function-type -Wno-unused-parameter \
+    -Wl,-rpath,'$ORIGIN/../../../@ohos-ports/rclnodejs-ros2-runtime/lib:$ORIGIN/../../../../@ohos-ports/rclnodejs-ros2-runtime/lib:$ORIGIN/../../node_modules/@ohos-ports/rclnodejs-ros2-runtime/lib' \
+    "${includes[@]}" "${sources[@]}" "${libraries[@]}" \
+    -o build/Release/rclnodejs.node
+  chmod 0644 build/Release/rclnodejs.node
+  test -s build/Release/rclnodejs.node
+
+  export ROS_DISTRO="humble"
+  export AMENT_PREFIX_PATH="$ros_root/opt/ros/humble"
+  export PYTHONPATH="$ros_root/opt/ros/humble/local/lib/python3.10/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+  export LD_LIBRARY_PATH="$runtime_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  node scripts/generate_messages.cjs
+  node scripts/generate_tsd.cjs
+  rm -rf generated/srv_msg prebuilds binding.gyp
+  find . -type d -name __pycache__ -prune -exec rm -rf {} +
+
+  # Verify the freshly built addon loads, exports the native API, and defaults
+  # to the bundled Humble/CycloneDDS runtime on OpenHarmony.
+  env -u ROS_DISTRO -u RMW_IMPLEMENTATION node - "$package_dir" <<'NODE'
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const packageDir = process.argv[2];
+const rclnodejs = require(path.join(packageDir, "dist/index.cjs"));
+assert.equal(rclnodejs.DistroUtils.getDistroName(), "humble");
+assert.equal(rclnodejs.RMWUtils.getRMWName(), "rmw_cyclonedds_cpp");
+assert.equal(new rclnodejs.Duration(2n, 3n).nanoseconds, 2000000003n);
+const message = rclnodejs.createMessage("std_msgs/msg/String");
+message.data = "OpenHarmony";
+assert.equal(message.toPlainObject().data, "OpenHarmony");
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+assert.ok(shared.some((file) => file.endsWith("/build/Release/rclnodejs.node")));
+assert.ok(shared.some((file) => file.endsWith("/lib/librcl.so")));
+assert.ok(shared.some((file) => file.endsWith("/lib/librmw_cyclonedds_cpp.so")));
+NODE
+
+  # Keep production dependencies outside the package tree for package checks.
+  rm -rf "$work_dir/node_modules"
+  mv node_modules "$work_dir/node_modules"
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f build/Release/rclnodejs.node
+  test -s build/Release/rclnodejs.node
+  test ! -L build/Release/rclnodejs.node
+  test ! -e node_modules
+  test ! -e prebuilds
+  test ! -e binding.gyp
+  test ! -e package-lock.json
+  test -z "$(find . -name '*.pyc' -o -name __pycache__)"
+  if find build generated third_party lib dist -type l | grep -q .; then
+    echo "published package must not contain symbolic links" >&2
+    exit 1
+  fi
+  node --check lib/native_loader.js
+  node --check dist/index.cjs
+  node --check dist/index.js
+  node --check dist/web.cjs
+  node --check dist/web.js
+  node --check scripts/generate_messages.cjs
+  grep -q "process.platform === 'openharmony'" lib/distro.js
+  grep -q "process.platform === 'openharmony'" lib/rmw.js
+  grep -q 'process.platform === "openharmony"' dist/index.cjs
+  grep -q 'process.platform === "openharmony"' dist/index.js
+  grep -q 'process.platform === "openharmony"' dist/client-P6m7jMI2.cjs
+  grep -q 'process.platform === "openharmony"' dist/client-Cm2y-wAM.js
+
+  node - "$package_dir" "${version}" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const packageDir = path.resolve(process.argv[2]);
+const version = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.gypfile, false, "implicit node-gyp rebuild must be disabled");
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.scripts?.postinstall, undefined);
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.equal(pkg.optionalDependencies?.["@ohos-ports/rclnodejs-ros2-runtime"], "2.3.0-beta.0");
+for (const entry of ["lib", "dist", "generated", "src", "third_party", "build/Release/rclnodejs.node"]) {
+  assert.ok(pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not trigger implicit node-gyp builds");
+const addon = path.join(packageDir, "build/Release/rclnodejs.node");
+const stat = fs.lstatSync(addon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "addon must be a regular file");
+assert.ok(stat.size > 0, "addon must not be empty");
+assert.equal(stat.mode & 0o111, 0, "addon must not be executable");
+const header = fs.readFileSync(addon).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, "addon must be 64-bit ELF");
+assert.equal(header[5], 1, "addon must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "addon must target AArch64");
+for (const directory of ["build", "generated", "third_party", "lib", "dist"]) {
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      assert.ok(!entry.isSymbolicLink(), `symbolic link is not allowed: ${full}`);
+    }
+  };
+  walk(path.join(packageDir, directory));
+}
+for (const messageFile of [
+  "generated/std_msgs/std_msgs__msg__String.js",
+  "generated/std_srvs/std_srvs__srv__Trigger_Request.js",
+  "generated/test_msgs/test_msgs__action__Fibonacci.js",
+  "generated/lifecycle_msgs/lifecycle_msgs__msg__State.js",
+  "generated/rcl_interfaces/rcl_interfaces__msg__Parameter.js",
+  "generated/rmw_dds_common/rmw_dds_common__msg__Gid.js",
+  "generated/unique_identifier_msgs/unique_identifier_msgs__msg__UUID.js",
+]) {
+  assert.ok(fs.existsSync(path.join(packageDir, messageFile)), `missing generated interface: ${messageFile}`);
+}
+const countJs = (directory) => fs.readdirSync(directory, { withFileTypes: true })
+  .reduce((total, entry) => entry.isDirectory()
+    ? total + countJs(path.join(directory, entry.name))
+    : total + (entry.name.endsWith(".js") ? 1 : 0), 0);
+assert.equal(countJs(path.join(packageDir, "generated")), 140);
+NODE
+
+  env -u ROS_DISTRO -u RMW_IMPLEMENTATION \
+    LD_LIBRARY_PATH="$runtime_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    node - "$package_dir" <<'NODE'
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const packageDir = process.argv[2];
+const rclnodejs = require(path.join(packageDir, "dist/index.cjs"));
+assert.equal(typeof rclnodejs.init, "function");
+assert.equal(rclnodejs.DistroUtils.getDistroName(), "humble");
+assert.equal(rclnodejs.RMWUtils.getRMWName(), "rmw_cyclonedds_cpp");
+assert.equal(new rclnodejs.Duration(2n, 3n).nanoseconds, 2000000003n);
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll("\\", "/"));
+assert.ok(shared.some((file) => file.endsWith("/build/Release/rclnodejs.node")));
+assert.ok(shared.some((file) => file.endsWith("/lib/librcl.so")));
+assert.ok(shared.some((file) => file.endsWith("/lib/librmw_cyclonedds_cpp.so")));
+NODE
+
+  PACKAGE_DIR="$package_dir" env -u ROS_DISTRO -u RMW_IMPLEMENTATION \
+    LD_LIBRARY_PATH="$runtime_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    node --input-type=module - <<'NODE'
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+const root = process.env.PACKAGE_DIR;
+const module = await import(pathToFileURL(`${root}/dist/index.js`).href);
+const rclnodejs = module.default;
+assert.equal(typeof rclnodejs.init, "function");
+assert.equal(rclnodejs.DistroUtils.getDistroName(), "humble");
+assert.equal(rclnodejs.RMWUtils.getRMWName(), "rmw_cyclonedds_cpp");
+NODE
+}

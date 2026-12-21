@@ -1,0 +1,119 @@
+diff -ruN a/binding.gyp b/binding.gyp
+--- a/binding.gyp	2026-12-21 22:46:12.161816386 +0000
++++ b/binding.gyp	2026-12-21 22:46:12.199247954 +0000
+@@ -82,7 +82,9 @@
+       ],
+       'conditions': [
+         [
+-          'OS=="linux"', {
++          # OpenHarmony is Linux/musl-like and uses the same POSIX APIs and
++          # shared-library naming as Linux.
++          'OS=="linux" or OS=="openharmony"', {
+             'defines': [
+               'OS_LINUX'
+             ],
+diff -ruN a/dist/client-Cm2y-wAM.js b/dist/client-Cm2y-wAM.js
+--- a/dist/client-Cm2y-wAM.js	2026-12-21 22:46:12.174229311 +0000
++++ b/dist/client-Cm2y-wAM.js	2026-12-21 22:46:12.199533493 +0000
+@@ -52,7 +52,7 @@
+ 	* @return {string|undefined} Return the name of the ROS distribution or undefined if unable to identify the distro.
+ 	*/
+ 	getDistroName: function(distroId) {
+-		if (!distroId) return process.env.ROS_DISTRO;
++		if (!distroId) return process.env.ROS_DISTRO || (process.platform === "openharmony" ? "humble" : void 0);
+ 		const result = [...DistroNameIdMap].find(([, val]) => val == distroId);
+ 		return result ? result[0] : void 0;
+ 	},
+diff -ruN a/dist/client-P6m7jMI2.cjs b/dist/client-P6m7jMI2.cjs
+--- a/dist/client-P6m7jMI2.cjs	2026-12-21 22:46:12.177652760 +0000
++++ b/dist/client-P6m7jMI2.cjs	2026-12-21 22:46:12.199783693 +0000
+@@ -57,7 +57,7 @@
+ 	* @return {string|undefined} Return the name of the ROS distribution or undefined if unable to identify the distro.
+ 	*/
+ 	getDistroName: function(distroId) {
+-		if (!distroId) return process.env.ROS_DISTRO;
++		if (!distroId) return process.env.ROS_DISTRO || (process.platform === "openharmony" ? "humble" : void 0);
+ 		const result = [...DistroNameIdMap].find(([, val]) => val == distroId);
+ 		return result ? result[0] : void 0;
+ 	},
+diff -ruN a/dist/index.cjs b/dist/index.cjs
+--- a/dist/index.cjs	2026-12-21 22:46:12.170430474 +0000
++++ b/dist/index.cjs	2026-12-21 22:46:12.201354912 +0000
+@@ -35,7 +35,9 @@
+ const RMWUtils = {
+ 	RMWNames,
+ 	getRMWName: function() {
+-		return process.env.RMW_IMPLEMENTATION ? process.env.RMW_IMPLEMENTATION : DefaultRosRMWNameMap.get(require_client.DistroUtils.getDistroName()) || RMWNames.FASTRTPS;
++		if (process.env.RMW_IMPLEMENTATION) return process.env.RMW_IMPLEMENTATION;
++		if (process.platform === "openharmony") return RMWNames.CYCLONEDDS;
++		return DefaultRosRMWNameMap.get(require_client.DistroUtils.getDistroName()) || RMWNames.FASTRTPS;
+ 	}
+ };
+ // lib/duration.js
+diff -ruN a/dist/index.js b/dist/index.js
+--- a/dist/index.js	2026-12-21 22:46:12.166507820 +0000
++++ b/dist/index.js	2026-12-21 22:46:12.200564777 +0000
+@@ -29,7 +29,9 @@
+ const RMWUtils = {
+ 	RMWNames,
+ 	getRMWName: function() {
+-		return process.env.RMW_IMPLEMENTATION ? process.env.RMW_IMPLEMENTATION : DefaultRosRMWNameMap.get(DistroUtils.getDistroName()) || RMWNames.FASTRTPS;
++		if (process.env.RMW_IMPLEMENTATION) return process.env.RMW_IMPLEMENTATION;
++		if (process.platform === "openharmony") return RMWNames.CYCLONEDDS;
++		return DefaultRosRMWNameMap.get(DistroUtils.getDistroName()) || RMWNames.FASTRTPS;
+ 	}
+ };
+ // lib/duration.js
+diff -ruN a/lib/distro.js b/lib/distro.js
+--- a/lib/distro.js	2026-12-21 22:46:12.152214115 +0000
++++ b/lib/distro.js	2026-12-21 22:46:12.198936349 +0000
+@@ -67,7 +67,10 @@
+    */
+   getDistroName: function (distroId) {
+     if (!distroId) {
+-      return process.env.ROS_DISTRO;
++      return (
++        process.env.ROS_DISTRO ||
++        (process.platform === 'openharmony' ? 'humble' : undefined)
++      );
+     }
+
+     const result = [...DistroNameIdMap].find(([, val]) => val == distroId);
+diff -ruN a/lib/rmw.js b/lib/rmw.js
+--- a/lib/rmw.js	2026-12-21 22:46:12.155828544 +0000
++++ b/lib/rmw.js	2026-12-21 22:46:12.199089244 +0000
+@@ -34,10 +34,16 @@
+   RMWNames: RMWNames,
+
+   getRMWName: function () {
+-    return process.env.RMW_IMPLEMENTATION
+-      ? process.env.RMW_IMPLEMENTATION
+-      : DefaultRosRMWNameMap.get(DistroUtils.getDistroName()) ||
+-          RMWNames.FASTRTPS;
++    if (process.env.RMW_IMPLEMENTATION) {
++      return process.env.RMW_IMPLEMENTATION;
++    }
++    // The OpenHarmony runtime bundle ships CycloneDDS as its RMW provider.
++    if (process.platform === 'openharmony') {
++      return RMWNames.CYCLONEDDS;
++    }
++    return (
++      DefaultRosRMWNameMap.get(DistroUtils.getDistroName()) || RMWNames.FASTRTPS
++    );
+   },
+ };
+
+diff -ruN a/scripts/config.cjs b/scripts/config.cjs
+--- a/scripts/config.cjs	2026-12-21 22:46:12.159260332 +0000
++++ b/scripts/config.cjs	2026-12-21 22:46:12.199161112 +0000
+@@ -44,6 +44,10 @@
+     let ros2Path = execSync(command).toString().trim();
+     return path.dirname(path.dirname(ros2Path));
+   } catch (error) {
++    const amentPrefixPath = process.env.AMENT_PREFIX_PATH;
++    if (amentPrefixPath) {
++      return amentPrefixPath.split(path.delimiter)[0];
++    }
+     console.error(`Error: ${error.message}`);
+   }
+ }
