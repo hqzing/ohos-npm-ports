@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+pkgname="dpdm-fast"
+upstream="dpdm-fast"
+version="2.0.2"
+revision=1
+source="https://registry.npmjs.org/dpdm-fast/-/dpdm-fast-${version}.tgz"
+sha256="b04a9052c44e9616aef532d70dde4db95c196050ffb831dff04b3200f5d90773"
+resource "upstream_source" \
+  "https://codeload.github.com/GrinZero/dpdm-fast/tar.gz/refs/tags/v${version}" \
+  "d6ea40868d7ee75e33f9770e97197c6e5f3e41870ef9166ef24173d2ebde01aa"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/upstream-source"
+package_dir="$build_dir/${pkgname}-${version}"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="native/openharmony-arm64/dpdm.node"
+
+prepare() {
+  extract_resource "upstream_source" "$source_dir"
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # The npm tarball ships the generated JS loader only. Build the matching
+  # N-API addon from the verified upstream tag with the container's OHOS Rust.
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  rm -f rust-toolchain.toml rust-toolchain
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release --lib --features napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$cargo_target_dir/release/libdpdm.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  mkdir -p native/openharmony-arm64
+  cp "$cargo_target_dir/release/libdpdm.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-unneeded "$native_binary"
+
+  # The upstream loader already knows the generic native/<platform>-<arch>
+  # layout; expose the bundled binding through the published files list and
+  # assert the OpenHarmony branch selects it before optional platform packages.
+  manifest_add_files package.json "$native_binary"
+  node --check lib/native.js
+  node --check lib/native.mjs
+  node --check lib/index.js
+  node --check scripts/dpdm.js
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const root = process.argv[2];
+const binary = path.join(root, 'native', 'openharmony-arm64', 'dpdm.node');
+const binding = require(path.join(root, 'lib', 'native.js')).getNativeBinding();
+
+assert.equal(typeof binding.parseDependencyTree, 'function');
+assert.equal(typeof binding.runCli, 'function');
+assert.ok(require.cache[require.resolve(binary)], 'loader did not select the bundled OpenHarmony binding');
+assert.deepEqual(
+  binding.parseCircular({
+    'a.ts': [{ issuer: 'a.ts', request: './b', kind: 'StaticImport', id: 'b.ts' }],
+    'b.ts': [{ issuer: 'b.ts', request: './a', kind: 'StaticImport', id: 'a.ts' }],
+  }),
+  [['a.ts', 'b.ts']],
+);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  node --check lib/native.js
+  node --check lib/native.mjs
+  node --check scripts/dpdm.js
+
+  node - "$package_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const binary = path.join(root, 'native', 'openharmony-arm64', 'dpdm.node');
+const loaderPath = path.join(root, 'lib', 'native.js');
+
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.module, 'lib/index.mjs');
+assert.equal(pkg.bin.dpdm, 'scripts/dpdm.js');
+assert.equal(pkg.bin['dpdm-fast'], 'scripts/dpdm.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('native/openharmony-arm64/dpdm.node'));
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, pkg.version, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding is empty');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const loader = fs.readFileSync(loaderPath, 'utf8');
+assert.ok(loader.includes("os_1.default.platform() === 'openharmony'"));
+assert.ok(loader.includes("'native', 'openharmony-arm64', 'dpdm.node'"));
+
+const binding = require(loaderPath).getNativeBinding();
+assert.ok(require.cache[require.resolve(binary)], 'published loader must select the bundled OpenHarmony binding');
+assert.equal(typeof binding.parseDependencyTree, 'function');
+assert.equal(typeof binding.normalizeOptions, 'function');
+assert.equal(typeof binding.runCli, 'function');
+assert.equal(binding.prettyCircular([['a.ts', 'b.ts']]).replace(/\x1b\[[0-9;]*m/g, ''), '  1) a.ts -> b.ts');
+JS
+}

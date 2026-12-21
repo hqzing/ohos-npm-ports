@@ -1,0 +1,32 @@
+--- a/lib/native.js
++++ b/lib/native.js
+@@ -98,6 +98,13 @@
+         cachedBinding = localRequire(path_1.default.resolve(envPath));
+         return cachedBinding;
+     }
++    if (os_1.default.platform() === 'openharmony' && os_1.default.arch() === 'arm64') {
++        const packagedBinding = path_1.default.join(packageRoot, 'native', 'openharmony-arm64', 'dpdm.node');
++        if (fs_1.default.existsSync(packagedBinding)) {
++            cachedBinding = localRequire(packagedBinding);
++            return cachedBinding;
++        }
++    }
+     const platformCandidates = getPlatformCandidates();
+     const triedPackages = new Set();
+     const loadErrors = [];
+--- a/lib/native.mjs
++++ b/lib/native.mjs
+@@ -92,6 +92,13 @@
+         cachedBinding = localRequire(path.resolve(envPath));
+         return cachedBinding;
+     }
++    if (os.platform() === 'openharmony' && os.arch() === 'arm64') {
++        const packagedBinding = path.join(packageRoot, 'native', 'openharmony-arm64', 'dpdm.node');
++        if (fs.existsSync(packagedBinding)) {
++            cachedBinding = localRequire(packagedBinding);
++            return cachedBinding;
++        }
++    }
+     const platformCandidates = getPlatformCandidates();
+     const triedPackages = new Set();
+     const loadErrors = [];
