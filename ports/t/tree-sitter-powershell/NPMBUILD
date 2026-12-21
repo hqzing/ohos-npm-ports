@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+pkgname="tree-sitter-powershell"
+upstream="tree-sitter-powershell"
+version="0.26.6"
+revision=1
+source="https://registry.npmjs.org/tree-sitter-powershell/-/tree-sitter-powershell-0.26.6.tgz"
+sha256="35df8e23ef28715475f9c5cd4e9f9d361aa354c260556ff7cde74ff11b9a1cae"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/tree-sitter-powershell.node"
+
+  cd "$package_dir"
+  # Upstream loads node-types.json with a dynamic import of an absolute path,
+  # which Node rejects on Windows because the drive letter looks like a URL
+  # scheme. Read the packaged JSON file directly so all platforms expose
+  # binding.nodeTypeInfo.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-windows-node-types-json.patch"
+  grep -q 'new URL("../../src/node-types.json", import.meta.url)' bindings/node/index.js
+
+  # Upstream publishes desktop prebuilds only. Build the N-API grammar binding
+  # from source with the container's OpenHarmony arm64 toolchain and place it in
+  # the prebuilds slot resolved by node-gyp-build for process.platform=openharmony.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save --omit=dev node-gyp
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+  node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/tree_sitter_powershell_binding.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tree_sitter_powershell_binding.node "$prebuild"
+  llvm-strip --strip-all "$prebuild"
+  chmod 0644 "$prebuild"
+  rm -rf build
+
+  # OpenHarmony is not Windows, so binding.gyp's non-Windows branch compiles
+  # parser.c and scanner.c with the C11 runtime expected by this grammar.
+  grep -q '"bindings/node/binding.cc"' binding.gyp
+  grep -q '"src/parser.c"' binding.gyp
+  grep -q '"src/scanner.c"' binding.gyp
+  grep -q "OS!='win'" binding.gyp
+  grep -q 'node-gyp-build' bindings/node/index.js
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  manifest_add_files package.json "$prebuild"
+
+  # Verify the packaged layout: AArch64 ELF addon, loader resolution, and the
+  # grammar metadata exposed by the installed package entry point.
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const nodeGypBuild = (await import('node-gyp-build')).default;
+const prebuild = path.join('prebuilds', 'openharmony-arm64', 'tree-sitter-powershell.node');
+const expected = path.resolve(prebuild);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.equal(path.resolve(nodeGypBuild.path(process.cwd())), expected);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/openharmony-arm64/tree-sitter-powershell.node'));
+
+const binding = (await import(pathToFileURL(path.resolve('bindings/node/index.js')).href)).default;
+assert.equal(typeof binding.language, 'object');
+assert.ok(Array.isArray(binding.nodeTypeInfo));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'script_block'));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'function_statement'));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'command'));
+assert.equal(typeof binding.HIGHLIGHTS_QUERY, 'string');
+assert.match(binding.HIGHLIGHTS_QUERY, /\(function_statement/);
+assert.ok(fs.existsSync('queries/folds.scm'));
+assert.ok(fs.existsSync('src/node-types.json'));
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild="prebuilds/openharmony-arm64/tree-sitter-powershell.node"
+
+  cd "$package_dir"
+
+  test -s "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  grep -q 'new URL("../../src/node-types.json", import.meta.url)' bindings/node/index.js
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+    test -s "prebuilds/${platform}/tree-sitter-powershell.node"
+    test ! -L "prebuilds/${platform}/tree-sitter-powershell.node"
+  done
+  grep -q '"src/scanner.c"' binding.gyp
+  grep -q "OS!='win'" binding.gyp
+  node --check bindings/node/index.js
+  node --check bindings/node/binding_test.js
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64', 'openharmony-arm64']) {
+  const file = path.join('prebuilds', platform, 'tree-sitter-powershell.node');
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} is empty`);
+}
+
+const prebuild = path.join('prebuilds', 'openharmony-arm64', 'tree-sitter-powershell.node');
+const prebuildStat = fs.lstatSync(prebuild);
+assert.equal(prebuildStat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'bindings/node');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.types, 'bindings/node');
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.ok(pkg.dependencies?.['node-addon-api']);
+assert.ok(pkg.dependencies?.['node-gyp-build']);
+assert.ok(pkg.peerDependencies?.['tree-sitter']);
+assert.equal(pkg.peerDependenciesMeta?.['tree-sitter']?.optional, true);
+for (const entry of ['grammar.js', 'tree-sitter.json', 'binding.gyp', 'prebuilds/**', 'bindings/node/*', 'queries/*', 'src/**', '*.wasm', 'prebuilds/openharmony-arm64/tree-sitter-powershell.node']) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+for (const file of ['tree-sitter.json', 'tree-sitter-powershell.wasm', 'queries/highlights.scm', 'queries/folds.scm', 'src/parser.c', 'src/scanner.c', 'src/node-types.json', 'bindings/node/index.js', 'bindings/node/index.d.ts']) {
+  assert.ok(fs.statSync(file).size > 0, `${file} is missing or empty`);
+}
+
+const nodeGypBuild = (await import('node-gyp-build')).default;
+const expected = path.resolve(prebuild);
+assert.equal(path.resolve(nodeGypBuild.path(process.cwd())), expected);
+const binding = (await import(pathToFileURL(path.resolve('bindings/node/index.js')).href)).default;
+assert.equal(binding, (await import('node:module')).createRequire(import.meta.url)(expected), 'loader must select the OpenHarmony prebuild');
+assert.equal(typeof binding.language, 'object');
+assert.ok(Array.isArray(binding.nodeTypeInfo));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'script_block'));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'function_statement'));
+assert.ok(binding.nodeTypeInfo.some((node) => node.type === 'command'));
+assert.equal(typeof binding.HIGHLIGHTS_QUERY, 'string');
+assert.equal(binding.HIGHLIGHTS_QUERY, fs.readFileSync('queries/highlights.scm', 'utf8'));
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+}
