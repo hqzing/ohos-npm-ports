@@ -1,0 +1,30 @@
+--- a/src/jsdom/native.js
++++ b/src/jsdom/native.js
+@@ -6,7 +6,8 @@
+ //
+ //   1. a native Node-API addon:
+ //      a. the local development build, src/native/jsdom-native.node (`node src/native/build.js`), or
+-//      b. the prebuilt binary from this platform's npm package (@rsdom/core-<platform>, an optionalDependency);
++//      b. the OpenHarmony arm64 binary bundled in this port on OpenHarmony, or
++//      c. the prebuilt binary from this platform's npm package (@rsdom/core-<platform>, an optionalDependency);
+ //   2. the WebAssembly build of the same crate, which runs anywhere WebAssembly does:
+ //      a. the local development build, src/native/jsdom-native.wasm
+ //         (`node src/native/build.js --target wasm32-wasip1`), or
+@@ -75,6 +76,17 @@
+       }
+     },
+     {
++      what: "the bundled OpenHarmony binary native/openharmony-arm64/jsdom-native.node",
++      missing: "is not installed",
++      load() {
++        if (process.platform !== "openharmony" || process.arch !== "arm64") {
++          return undefined;
++        }
++        const openHarmonyBuild = path.resolve(__dirname, "../../native/openharmony-arm64/jsdom-native.node");
++        return fs.existsSync(openHarmonyBuild) ? require(openHarmonyBuild) : undefined;
++      }
++    },
++    {
+       what: `the prebuilt binary package ${packageName}`,
+       missing: "is not installed",
+       load() {

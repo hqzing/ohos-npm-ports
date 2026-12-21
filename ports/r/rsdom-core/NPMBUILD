@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+pkgname="rsdom-core"
+upstream="@rsdom/core"
+version="0.1.2"
+revision=1
+source="https://registry.npmjs.org/@rsdom/core/-/core-${version}.tgz"
+sha256="c350f33dd82c8ca59cae9a2484e7c062b3d6b5ca129942d6f308314183aef677"
+resource "upstream_source" \
+  "https://codeload.github.com/sagiereder/rsdom/tar.gz/refs/tags/v${version}" \
+  "cab6733c1cbb9e28db44e23581b3d4823f4032b0b254908ff7594e4b2ffee68e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="native/openharmony-arm64/jsdom-native.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir/src/native"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libjsdom_native.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  mkdir -p "$(dirname "$native_binary")"
+  cp "$cargo_target_dir/release/libjsdom_native.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_remove_script package.json prepare prepack
+
+  node --check src/jsdom/native.js
+  grep -q 'process.platform !== "openharmony" || process.arch !== "arm64"' src/jsdom/native.js
+  grep -qF 'native/openharmony-arm64/jsdom-native.node' src/jsdom/native.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './src/api.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binaryRel));
+assert.equal(pkg.dependencies['@rsdom/core-wasm32-wasi'], version);
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8);
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@rsdom/core-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+assert.equal(pkg.scripts?.prepare, undefined, 'source prepare script must not be published');
+assert.equal(pkg.scripts?.prepack, undefined, 'source prepack script must not be published');
+const binary = path.resolve(binaryRel);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const native = require(binary);
+for (const name of [
+  'nativeVersion',
+  'parseCss',
+  'parseXml',
+  'takeXmlOps',
+  'xmlOpsBufferLength',
+  'parseHtmlDocument',
+  'parseHtmlFragment',
+  'decodeHtmlBytes',
+  'sniffXmlEncoding',
+  'sniffHtmlEncoding',
+  'parseHtmlDocumentBytes',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+assert.equal(native.nativeVersion(), '0.1.0');
+const parsed = native.parseHtmlDocument('<p>OpenHarmony</p>', true, false, false);
+assert.ok(ArrayBuffer.isView(parsed.ops) && parsed.ops.length > 0);
+assert.ok(parsed.strings.includes('OpenHarmony'));
+const fragment = native.parseHtmlFragment('<b>fragment</b>', 'div', 1, false, false, true);
+assert.ok(ArrayBuffer.isView(fragment.ops) && fragment.strings.includes('fragment'));
+const xmlBuffer = new Uint32Array(native.xmlOpsBufferLength());
+const xmlExtra = native.parseXml('<root><item/></root>', undefined, xmlBuffer);
+assert.equal(typeof xmlExtra, 'string');
+const xmlOps = xmlBuffer[0] === 0 ? native.takeXmlOps() : xmlBuffer;
+assert.ok(xmlOps.length > 0 && xmlOps[0] > 0, 'native XML parser returned no instructions');
+const css = native.parseCss('a { color: red; }', 0);
+assert.ok(css && ArrayBuffer.isView(css.ops));
+assert.equal(native.decodeHtmlBytes(new Uint8Array([0x63, 0x61, 0x66, 0xe9]), 'windows-1252'), 'café');
+assert.equal(
+  native.sniffHtmlEncoding(new Uint8Array(Buffer.from('<!doctype html><meta charset="windows-1252">')), undefined),
+  'windows-1252',
+);
+console.log('OpenHarmony native binding and manifest OK');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check src/jsdom/native.js
+  node --check src/api.js
+  grep -q 'process.platform !== "openharmony" || process.arch !== "arm64"' src/jsdom/native.js
+  grep -qF 'native/openharmony-arm64/jsdom-native.node' src/jsdom/native.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binaryRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './src/api.js');
+assert.equal(pkg.type, 'commonjs');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of [
+  'src/',
+  '!src/native/',
+  '!src/**/*.webidl',
+  'LICENSE',
+  'README.md',
+  binaryRel,
+]) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.dependencies['@rsdom/core-wasm32-wasi'], version);
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'desktop platform bindings must remain optional');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@rsdom/core-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+assert.equal(pkg.scripts?.prepare, undefined, 'source prepare script must not be published');
+assert.equal(pkg.scripts?.prepack, undefined, 'source prepack script must not be published');
+for (const entry of [
+  'src/api.js',
+  'src/jsdom/native.js',
+  'src/jsdom/browser/parser/html-native.js',
+  'src/integrations/jest.js',
+  'src/integrations/vitest.js',
+  binaryRel,
+]) {
+  assert.ok(fs.existsSync(entry), `missing published file ${entry}`);
+}
+const binary = path.resolve(binaryRel);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = fs.readFileSync(binary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const native = require(binary);
+for (const name of [
+  'nativeVersion',
+  'parseCss',
+  'parseXml',
+  'takeXmlOps',
+  'xmlOpsBufferLength',
+  'parseHtmlDocument',
+  'parseHtmlFragment',
+  'decodeHtmlBytes',
+  'sniffXmlEncoding',
+  'sniffHtmlEncoding',
+  'parseHtmlDocumentBytes',
+]) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+assert.equal(native.nativeVersion(), '0.1.0');
+const parsed = native.parseHtmlDocument('<p>OpenHarmony</p>', true, false, false);
+assert.ok(ArrayBuffer.isView(parsed.ops) && parsed.ops.length > 0);
+assert.ok(parsed.strings.includes('OpenHarmony'));
+console.log('OpenHarmony package layout and native binding OK');
+NODE
+}
