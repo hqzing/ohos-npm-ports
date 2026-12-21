@@ -1,0 +1,11 @@
+--- a/platform.cjs
++++ b/platform.cjs
+@@ -15,6 +15,8 @@
+ 		if (arch === 'arm64') return 'linux-arm64-gnu';
+ 	} else if (platform === 'win32' && arch === 'x64') {
+ 		return 'win32-x64-msvc';
++	} else if (platform === 'openharmony' && arch === 'arm64') {
++		return 'openharmony-arm64';
+ 	}
+ 	return null;
+ }

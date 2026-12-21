@@ -1,0 +1,24 @@
+--- a/index.cjs
++++ b/index.cjs
+@@ -21,12 +21,17 @@
+-const pkgName = `@rsvelte/vite-plugin-svelte-native-${triple}`;
++const localBinding = triple === 'openharmony-arm64';
++const pkgName = localBinding
++	? './rsvelte.openharmony-arm64.node'
++	: `@rsvelte/vite-plugin-svelte-native-${triple}`;
+ let binding;
+ try {
+-	binding = require(`${pkgName}/rsvelte.node`);
++	binding = require(localBinding ? pkgName : `${pkgName}/rsvelte.node`);
+ } catch (err) {
+ 	throw new Error(
+ 		`[@rsvelte/vite-plugin-svelte-native] Couldn't load the native binding "${pkgName}".\n` +
+-			`This usually means npm/pnpm skipped the optional dependency for your platform.\n` +
+-			`Try reinstalling: npm install --include=optional ${pkgName}\n\n` +
++			(localBinding
++				? `The packaged OpenHarmony binding is missing or incompatible.\n\n`
++				: `This usually means npm/pnpm skipped the optional dependency for your platform.\n` +
++					`Try reinstalling: npm install --include=optional ${pkgName}\n\n`) +
+ 			`Original error: ${err.message}`,
+ 	);
+ }

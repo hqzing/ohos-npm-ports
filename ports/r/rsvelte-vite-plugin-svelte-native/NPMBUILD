@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+pkgname="rsvelte-vite-plugin-svelte-native"
+upstream="@rsvelte/vite-plugin-svelte-native"
+version="0.3.19"
+revision=1
+source="https://registry.npmjs.org/@rsvelte/vite-plugin-svelte-native/-/vite-plugin-svelte-native-${version}.tgz"
+sha256="444a1a917db5bd0bc9ac77b9c8c67863ee719708864c43b36740e42768085af7"
+resource "upstream_source" \
+  "https://codeload.github.com/baseballyama/rsvelte/tar.gz/refs/tags/@rsvelte/vite-plugin-svelte-native@${version}" \
+  "571252de95d9cae1b8f5f94fbc3845bad7334d005d6422832130e3e21bd45402"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-source"
+cargo_target_dir="$work_dir/cargo-target"
+native_binding="rsvelte.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  # Upstream publishes desktop N-API prebuilds only. Build the cdylib from
+  # the matching source tag with the container's OpenHarmony Rust host.
+  # The dist-napi profile keeps panic=unwind so napi-rs catch_unwind works.
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export CARGO_NET_RETRY=5
+  cargo build --locked --profile dist-napi -p rsvelte_napi --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/dist-napi/librsvelte_napi.so"
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-platform.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-loader.patch"
+  grep -q "platform === 'openharmony'" platform.cjs
+  grep -q "openharmony-arm64" platform.cjs
+  grep -qF "./rsvelte.openharmony-arm64.node" index.cjs
+
+  cp "$cargo_target_dir/dist-napi/librsvelte_napi.so" "$native_binding"
+  llvm-strip --strip-all "$native_binding"
+  chmod 0644 "$native_binding"
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+
+  # Ship the source-built OpenHarmony binding inside the main package and
+  # keep the desktop optional bindings aligned with the upstream version.
+  manifest_add_files package.json "$native_binding"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --check platform.cjs
+  node --check index.cjs
+  node - "$package_dir" "$version" "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@rsvelte/vite-plugin-svelte-native');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.cjs');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of [
+  'envelope.js',
+  'parse-envelope.js',
+  'platform.cjs',
+  'lib/bounds-check.js',
+  'lib/source-map.js',
+  'index.cjs',
+  'index.d.ts',
+  nativeBinary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(Object.keys(pkg.optionalDependencies ?? {}).length, 5);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must track ${version}`);
+}
+
+const binaryPath = path.join(packageDir, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require(packageDir);
+assert.match(api.VERSION, /^\d+\.\d+\.\d+/);
+for (const name of [
+  'compile',
+  'compileModule',
+  'compileAsync',
+  'compileBatch',
+  'compileBatchAsync',
+  'compileEnvelope',
+  'compileModuleEnvelope',
+  'compileBuffers',
+  'compileModuleBuffers',
+  'compileLegacy',
+  'compileModuleLegacy',
+  'compileWithCssHash',
+  'compileBatchRaw',
+  'decodeEnvelope',
+  'decodeBatch',
+  'preprocess',
+  'svelte2tsx',
+  'hmrDiff',
+  'resolveId',
+  'buildInfo',
+  'parse',
+  'parseEnvelope',
+  'decodeParseEnvelope',
+]) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binaryPath)),
+  `loader did not select ${nativeBinary}: ${loaded.join(', ')}`,
+);
+const source = `<script>let { name = 'world' } = $props();</script><h1>Hello {name}!</h1>`;
+const result = api.compile(source, { filename: 'Build.svelte', generate: 'client' });
+assert.ok(result.js.code.includes('Hello'));
+assert.ok(result.js.map.toUrl().startsWith('data:application/json;charset=utf-8;base64,'));
+const ast = JSON.parse(api.parse(source, { modern: true }));
+assert.equal(ast.type, 'Root');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f package.json
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for file in envelope.js parse-envelope.js platform.cjs lib/bounds-check.js lib/source-map.js index.cjs index.d.ts; do
+    test -f "$file"
+  done
+  for file in envelope.js parse-envelope.js platform.cjs lib/bounds-check.js lib/source-map.js index.cjs; do
+    node --check "$file"
+  done
+  grep -q "platform === 'openharmony'" platform.cjs
+  grep -q "openharmony-arm64" platform.cjs
+  grep -qF "./rsvelte.openharmony-arm64.node" index.cjs
+
+  node - "$package_dir" "$version" "$native_binding" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.name, '@rsvelte/vite-plugin-svelte-native');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './index.cjs');
+assert.equal(pkg.types, './index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const file of [
+  'envelope.js',
+  'parse-envelope.js',
+  'platform.cjs',
+  'lib/bounds-check.js',
+  'lib/source-map.js',
+  'index.cjs',
+  'index.d.ts',
+  nativeBinary,
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, version, `optionalDependencies["${name}"] drifted from ${version}`);
+}
+
+const binaryPath = path.join(packageDir, nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(16), 3, 'binding must be a shared object');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const platform = require(path.join(packageDir, 'platform.cjs'));
+assert.equal(platform.resolveTriple({ platform: 'openharmony', arch: 'arm64' }), 'openharmony-arm64');
+assert.equal(platform.resolveTriple({ platform: 'linux', arch: 'x64', report: { getReport: () => ({ header: { glibcVersionRuntime: '2.35' } }) } }), 'linux-x64-gnu');
+assert.equal(platform.resolveTriple({ platform: 'darwin', arch: 'arm64' }), 'darwin-arm64');
+assert.equal(platform.resolveTriple({ platform: 'win32', arch: 'x64' }), 'win32-x64-msvc');
+
+const api = require(packageDir);
+assert.match(api.VERSION, /^\d+\.\d+\.\d+/);
+assert.equal(typeof api.compile, 'function');
+assert.equal(typeof api.parseEnvelope, 'function');
+assert.equal(typeof api.decodeParseEnvelope, 'function');
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  loaded.some((file) => path.resolve(file) === path.resolve(binaryPath)),
+  `loader did not select ${nativeBinary}: ${loaded.join(', ')}`,
+);
+NODE
+}
