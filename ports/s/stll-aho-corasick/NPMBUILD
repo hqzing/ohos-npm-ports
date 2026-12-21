@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+pkgname="stll-aho-corasick"
+upstream="@stll/aho-corasick"
+version="2.1.0"
+revision=1
+source="https://registry.npmjs.org/@stll/aho-corasick/-/aho-corasick-${version}.tgz"
+sha256="9fb45c59c213a88e83d6ffd1321f86f0715aafa3c6c3c362d8cabd5c1bd8d23c"
+resource "source_tag" \
+  "https://codeload.github.com/stella/aho-corasick/tar.gz/refs/tags/v${version}" \
+  "d4493983bd31bf122e2bd16f3c6b16e3fd43437b492e7f879d2e544ce2c44789"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  # The container rustc host triple is already aarch64-unknown-linux-ohos, so
+  # cargo builds the N-API cdylib natively for OpenHarmony. The npm tarball only
+  # carries the generated loader and JS distribution, not the Rust sources.
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libstella_aho_corasick.so
+
+  # Upstream's generated N-API loader already probes the package-local
+  # openharmony-arm64 binding before its optional platform package fallback.
+  grep -q "process.platform === 'openharmony'" "$package_dir/index.cjs"
+  grep -q "aho-corasick.openharmony-arm64.node" "$package_dir/index.cjs"
+}
+
+package() {
+  cd "$package_dir"
+
+  cp "$source_dir/target/release/libstella_aho_corasick.so" aho-corasick.openharmony-arm64.node
+  llvm-strip --strip-all aho-corasick.openharmony-arm64.node
+  chmod 0644 aho-corasick.openharmony-arm64.node
+  test -s aho-corasick.openharmony-arm64.node
+  test ! -L aho-corasick.openharmony-arm64.node
+
+  manifest_add_files package.json 'aho-corasick.openharmony-arm64.node'
+  manifest_remove_script package.json prepublishOnly prepare
+
+  # Bun has no OpenHarmony release, and this repackaged artifact needs no
+  # upstream publish-time scripts.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+
+  node - "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.ok(pkg.files.includes("aho-corasick.openharmony-arm64.node"), "OpenHarmony binding must be published");
+assert.equal("packageManager" in pkg, false, "packageManager pin must be removed");
+assert.equal("prepublishOnly" in (pkg.scripts ?? {}), false, "prepublishOnly script must be removed");
+assert.equal("prepare" in (pkg.scripts ?? {}), false, "prepare script must be removed");
+assert.equal(pkg.type, "module");
+assert.equal(pkg.exports["."].import, "./dist/index.mjs");
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith("@stll/aho-corasick-")) {
+    assert.equal(range, version, `${name} must track upstream version ${version}`);
+  }
+}
+const header = Buffer.alloc(20);
+const fd = fs.openSync("aho-corasick.openharmony-arm64.node", "r");
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.equal(header[0], 0x7f, "OpenHarmony binding is not ELF");
+assert.equal(header[1], 0x45);
+assert.equal(header[2], 0x4c);
+assert.equal(header[3], 0x46);
+assert.equal(header[5], 1, "OpenHarmony binding must be 64-bit");
+assert.equal(header.readUInt16LE(18), 183, "OpenHarmony binding must be AArch64");
+NODE
+
+  node --check index.cjs
+  node --check dist/index.mjs
+
+  node --input-type=module - <<'NODE'
+import assert from "node:assert/strict";
+import { AhoCorasick, StreamMatcher } from "./dist/index.mjs";
+
+const ac = new AhoCorasick(["foo", "bar"]);
+assert.equal(ac.isMatch("xx foo"), true);
+assert.deepEqual(ac.findIter("foo bar"), [
+  { pattern: 0, start: 0, end: 3, text: "foo" },
+  { pattern: 1, start: 4, end: 7, text: "bar" },
+]);
+const stream = new StreamMatcher(["needle"]);
+assert.deepEqual(stream.write(Buffer.from("nee")), []);
+assert.deepEqual(stream.write(Buffer.from("dle")), [{ pattern: 0, start: 0, end: 6 }]);
+NODE
+}
