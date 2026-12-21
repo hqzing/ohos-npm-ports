@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+pkgname="discordjs-opus"
+upstream="@discordjs/opus"
+version="0.11.0"
+revision=1
+source="https://registry.npmjs.org/@discordjs/opus/-/opus-0.11.0.tgz"
+sha256="53d937904696b662581b04b80580c1dd515e06849f24ee689a6f252e5183c8e5"
+resource "upstream" \
+  "https://codeload.github.com/discordjs/opus/tar.gz/refs/tags/v${version}" \
+  "bb9d82faaa0caf8b535f3b7eb1456788a3e74cc26819e8078fcfbdae98e37a20"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching tag.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local addon_path="prebuild/openharmony-arm64/napi-v3/opus.node"
+  local install_output
+
+  cd "$source_dir"
+
+  # Keep the node-pre-gyp loader and install script working on desktop while
+  # selecting a Node-API path that is stable on OpenHarmony (detect-libc has no
+  # libc family/version there and the node ABI changes across Node releases).
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuild-path.patch"
+  grep -q '"module_path": "./prebuild/{platform}-{arch}/napi-v{napi_build_version}/"' package.json
+  manifest_add_files package.json prebuild
+  node --check lib/index.js
+
+  # Build the N-API addon from the bundled libopus sources with the container's
+  # OpenHarmony toolchain.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  node node_modules/@discordjs/node-pre-gyp/bin/node-pre-gyp rebuild --jobs=max
+
+  test -s "$addon_path"
+  llvm-strip --strip-all "$addon_path"
+  chmod 0644 "$addon_path"
+
+  # Remove local build trees so checks exercise the shipped prebuild layout.
+  rm -rf build build-tmp-napi-v3
+
+  # Confirm the install hook detects the bundled OpenHarmony binary and exits
+  # without downloading or compiling anything.
+  install_output="$(node node_modules/@discordjs/node-pre-gyp/bin/node-pre-gyp install --fallback-to-build 2>&1)"
+  grep -q 'already installed' <<<"$install_output"
+
+  # Run the complete upstream test suite against the freshly built addon.
+  cp -R "$upstream_dir/tests" tests
+  node tests/test.js
+  rm -rf tests
+}
+
+package() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local addon_path="prebuild/openharmony-arm64/napi-v3/opus.node"
+
+  cd "$source_dir"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e build
+  test ! -e build-tmp-napi-v3
+  test ! -e tests
+
+  node --check lib/index.js
+
+  # Confirm the OpenHarmony prebuild is a regular 64-bit AArch64 ELF file.
+  node - <<'NODE'
+const fs = require('node:fs');
+const header = Buffer.alloc(20);
+const fd = fs.openSync('prebuild/openharmony-arm64/napi-v3/opus.node', 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+  throw new Error('OpenHarmony prebuild is not ELF');
+}
+if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+  throw new Error('OpenHarmony prebuild is not a 64-bit AArch64 ELF');
+}
+NODE
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'lib/index.js');
+assert.equal(pkg.binary.module_path, './prebuild/{platform}-{arch}/napi-v{napi_build_version}/');
+assert.deepEqual(pkg.binary.napi_versions, [3]);
+assert.ok(pkg.files.includes('prebuild'), 'prebuild directory must be published');
+assert.equal(pkg.scripts?.install, 'node-pre-gyp install --fallback-to-build');
+const { find } = require('@discordjs/node-pre-gyp');
+const resolved = find(require.resolve('./package.json'));
+const expected = path.resolve('prebuild/openharmony-arm64/napi-v3/opus.node');
+assert.equal(resolved, expected, 'loader must resolve the OpenHarmony prebuild');
+const addon = require('./');
+assert.equal(typeof addon.OpusEncoder, 'function');
+const encoder = new addon.OpusEncoder(48000, 2);
+const pcm = Buffer.alloc(960 * 2 * 2);
+for (let index = 0; index < 960; index += 1) {
+  const sample = Math.round(Math.sin((2 * Math.PI * 440 * index) / 48000) * 12000);
+  pcm.writeInt16LE(sample, index * 4);
+  pcm.writeInt16LE(sample, index * 4 + 2);
+}
+const encoded = encoder.encode(pcm);
+assert.ok(encoded.length > 0);
+const decoded = encoder.decode(encoded);
+assert.equal(decoded.length, pcm.length);
+encoder.setBitrate(32000);
+assert.equal(encoder.getBitrate(), 32000);
+NODE
+
+  # The packaged tarball must not rely on local node_modules or build outputs.
+  rm -rf build node_modules
+}
