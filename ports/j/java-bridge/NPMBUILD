@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+pkgname="java-bridge"
+upstream="java-bridge"
+version="2.8.1"
+revision=1
+source="https://registry.npmjs.org/java-bridge/-/java-bridge-${version}.tgz"
+sha256="4d25fb80fb93c8753451b92e262c030b8ca55f5e4d07c7ed22dc8970455887e7"
+resource "upstream_source" \
+  "https://codeload.github.com/MarkusJx/node-java-bridge/tar.gz/refs/tags/v${version}" \
+  "e17dd03b39383b347bacab04f38046cd67c986f7f7f6eaef7faaabe10108c1e9"
+# Harmonybrew's OpenHarmony OpenJDK 17 supplies the JNI headers used for the
+# native build and the libjvm.so loaded at runtime. Its version is a fixed
+# toolchain input independent of the npm package version.
+resource "ohos_jdk" \
+  "https://harmonybrew.atomgit.com/bottles/openjdk%4017-17.0.21.1_1.arm64_ohos.bottle.1.tar.gz" \
+  "67e830f95f2ac8062fadee71bf43f9f1dedd0ac7e8a0553d92120e8f6dc69450"
+dist_tag="latest"
+
+port_dir="$NPMBUILD_DIR"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="${work_dir}/${pkgname}-${version}"
+source_dir="${work_dir}/source"
+jdk_dir="${work_dir}/ohos-jdk"
+native_binary="dist/java.openharmony-arm64.node"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "ohos_jdk" "$jdk_dir" --strip-components=3 --wildcards '*/libexec/*'
+  test -x "${jdk_dir}/bin/java"
+  test -s "${jdk_dir}/include/jni.h"
+  test -s "${jdk_dir}/include/linux/jni_md.h"
+  test -s "${jdk_dir}/lib/server/libjvm.so"
+}
+
+build() {
+  cd "$source_dir"
+  patch -p1 <"${port_dir}/patches/0001-openharmony-jvm-discovery.patch"
+  export JAVA_HOME="$jdk_dir"
+  export PATH="${jdk_dir}/bin:${PATH}"
+  export CARGO_TARGET_DIR="${work_dir}/cargo-target"
+  cargo build --locked --release -p java -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "${CARGO_TARGET_DIR}/release/libjava.so"
+
+  cd "$package_dir"
+  patch -p1 <"${port_dir}/patches/0002-openharmony-native-loader.patch"
+
+  mkdir -p dist
+  cp "${CARGO_TARGET_DIR}/release/libjava.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  grep -q 'pub fn locate_jvm_library' "${source_dir}/crates/java-rs/src/java/java_vm.rs"
+  grep -q 'locate_jvm_library()' "${source_dir}/crates/java-bridge/src/lib.rs"
+  grep -q 'case"openharmony"' dist/index.prod.min.js
+  grep -qF 'java.openharmony-arm64.node' dist/index.prod.min.js
+  node --check dist/index.prod.min.js
+
+  node - "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [binary] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be a little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_add_files package.json "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -s dist/JavaBridge.jar
+  test ! -e node_modules
+  test ! -e src
+  grep -q 'case"openharmony"' dist/index.prod.min.js
+  grep -qF 'java.openharmony-arm64.node' dist/index.prod.min.js
+  node --check dist/index.prod.min.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'dist/index.prod.min.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const entry of ['dist/*.js', 'dist/*.map', 'dist/**/*.d.ts', 'dist/*.jar', binary]) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.scripts, undefined, 'build scripts must be removed from the published manifest');
+const optional = Object.entries(pkg.optionalDependencies ?? {});
+assert.equal(optional.length, 7, 'upstream desktop platform packages must be preserved');
+for (const [name, range] of optional) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must keep the upstream version`);
+}
+
+const binaryPath = path.resolve(binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const bare = require(binaryPath);
+assert.equal(typeof bare.Java, 'function');
+assert.equal(typeof bare.JavaConfig, 'function');
+assert.equal(typeof bare.getJavaLibPath, 'function');
+
+const java = require('./dist/index.prod.min.js');
+assert.equal(typeof java.ensureJvm, 'function');
+assert.equal(typeof java.importClass, 'function');
+assert.equal(typeof java.getJavaVersionSync, 'function');
+assert.equal(typeof java.newProxy, 'function');
+const jvmLibrary = java.getJavaLibPath();
+assert.ok(fs.existsSync(jvmLibrary), `JVM library not found: ${jvmLibrary}`);
+assert.ok(jvmLibrary.endsWith('/lib/server/libjvm.so'), `unexpected JVM library: ${jvmLibrary}`);
+NODE
+}
