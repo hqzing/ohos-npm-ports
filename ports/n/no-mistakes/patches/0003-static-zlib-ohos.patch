@@ -1,0 +1,26 @@
+--- a/build.rs
++++ b/build.rs
+@@ -23,13 +23,20 @@
+     }
+
+     // All android compilers should come with libz by default, so let's just use
+-    // the one already there. Likewise, Haiku and OpenHarmony always ship with libz,
+-    // so we can link to it even when cross-compiling.
+-    if target.contains("android") || target.contains("haiku") || target.ends_with("-ohos") {
++    // the one already there. Likewise, Haiku ships with libz, so we can link to
++    // it even when cross-compiling.
++    if target.contains("android") || target.contains("haiku") {
+         println!("cargo:rustc-link-lib=z");
+         return;
+     }
+
++    // OpenHarmony builds compile the bundled zlib so published binaries do not
++    // require a runtime libz.so.
++    if target.ends_with("-ohos") {
++        let mut cfg = cc::Build::new();
++        return build_zlib(&mut cfg, &target);
++    }
++
+     let want_static = should_link_static();
+     // Don't run pkg-config if we're linking statically (we'll build below) and
+     // also don't run pkg-config on FreeBSD/DragonFly. That'll end up printing

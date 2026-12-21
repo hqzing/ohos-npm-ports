@@ -1,0 +1,9 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -117,3 +117,6 @@
+ lto = true
+ codegen-units = 1
+ strip = "symbols"
++
++[patch.crates-io]
++libz-sys = { path = "vendor/libz-sys-1.1.29" }

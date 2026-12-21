@@ -1,0 +1,12 @@
+--- a/scripts/native-package.js
++++ b/scripts/native-package.js
+@@ -8,8 +8,9 @@
+ const PACKAGE_NAMES = new Map([
+   ["darwin/arm64", "no-mistakes-darwin-arm64"],
+   ["linux/arm64", "no-mistakes-linux-arm64-gnu"],
+   ["linux/x64", "no-mistakes-linux-x64-gnu"],
++  ["openharmony/arm64", "no-mistakes-openharmony-arm64"],
+   ["win32/x64", "no-mistakes-win32-x64-msvc"],
+ ]);
+
+ function nativePackageName(platform = process.platform, arch = process.arch) {

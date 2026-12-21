@@ -1,0 +1,16 @@
+--- a/crates/no-mistakes/Cargo.toml
++++ b/crates/no-mistakes/Cargo.toml
+@@ -81,5 +81,5 @@
+ globset = "0.4"
+ granit-parser = "=3.1.0"
+-git2 = "0.21"
++git2 = { version = "0.21", features = ["vendored-libgit2"] }
+ hcl-rs = "0.20"
+ ignore = "0.4"
+--- a/crates/no-mistakes-workflow-topology/Cargo.toml
++++ b/crates/no-mistakes-workflow-topology/Cargo.toml
+@@ -30,3 +30,3 @@
+ anyhow = "1"
+-git2 = "0.21"
++git2 = { version = "0.21", features = ["vendored-libgit2"] }
+ globset = "0.4"

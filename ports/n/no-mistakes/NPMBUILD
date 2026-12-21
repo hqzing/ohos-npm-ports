@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+pkgname="no-mistakes"
+upstream="no-mistakes"
+version="0.114.0"
+revision=1
+source="https://registry.npmjs.org/no-mistakes/-/no-mistakes-${version}.tgz"
+sha256="a178dd76098a63d7f3caef782c93dc152b4795a0cfe37720de9e73614675febe"
+resource "source_archive" \
+  "https://codeload.github.com/jongleberry/no-mistakes/tar.gz/refs/tags/v${version}" \
+  "03903bf337a45c4aee16fe88f0dee3931b19147b73eb3c65c592076cbdb17cbc"
+resource "libz_sys" \
+  "https://static.crates.io/crates/libz-sys/libz-sys-1.1.29.crate" \
+  "85bc9657773828b90eeb625adff10eeac83cc21bbfd8e23a03eaa8a33c9e28d9"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+slot_package_dir="$build_dir/${slot_name}-${version}"
+main_package_dir="$main_build_dir/${pkgname}-${version}"
+target_dir="$main_build_dir/cargo-target"
+cli_binary="bin/no-mistakes"
+addon_binary="bin/no-mistakes.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+  extract_resource "libz_sys" "$source_dir/vendor/libz-sys-1.1.29"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Build both the CLI and the N-API addon from the matching upstream tag with
+  # the container's aarch64-unknown-linux-ohos Rust toolchain. Upstream uses
+  # ThinLTO with 16 codegen units on ARM64 release builds to keep memory in
+  # bounds while still producing optimized native artifacts.
+  export CARGO_TARGET_DIR="$target_dir"
+  export CARGO_PROFILE_RELEASE_LTO=thin
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+  cd "$source_dir"
+  # Link the bundled libgit2 statically so the CLI and addon do not depend on
+  # a host libgit2.so that is absent from OpenHarmony devices.
+  patch -p1 <"$port_dir/patches/0002-vendor-libgit2.patch"
+  grep -Fq 'features = ["vendored-libgit2"]' crates/no-mistakes/Cargo.toml
+  grep -Fq 'features = ["vendored-libgit2"]' crates/no-mistakes-workflow-topology/Cargo.toml
+  # Link the bundled zlib statically as well: libz-sys assumes OpenHarmony
+  # always ships a runtime libz.so, which is not true in every target image.
+  (cd vendor/libz-sys-1.1.29 && patch -p1 <"$port_dir/patches/0003-static-zlib-ohos.patch")
+  grep -Fq 'return build_zlib(&mut cfg, &target);' vendor/libz-sys-1.1.29/build.rs
+  patch -p1 <"$port_dir/patches/0004-workspace-vendor-libz.patch"
+  grep -Fq 'libz-sys = { path = "vendor/libz-sys-1.1.29" }' Cargo.toml
+  patch -p1 <"$port_dir/patches/0005-lockfile-vendor-libz.patch"
+  touch -r "$source_dir/README.md" \
+    Cargo.toml Cargo.lock crates/no-mistakes/Cargo.toml \
+    crates/no-mistakes-workflow-topology/Cargo.toml vendor/libz-sys-1.1.29/build.rs
+  cargo build --locked --release -p no-mistakes -p no-mistakes-napi -j "${CARGO_BUILD_JOBS:-2}"
+
+  test -s "$target_dir/release/no-mistakes"
+  test -s "$target_dir/release/libno_mistakes_napi.so"
+  test "$("$target_dir/release/no-mistakes" --version)" = "no-mistakes ${version}"
+  for binary in "$target_dir/release/no-mistakes" "$target_dir/release/libno_mistakes_napi.so"; do
+    ! grep -Fq 'libgit2.so' "$binary"
+    ! grep -Fq 'libz.so' "$binary"
+  done
+  cp "$target_dir/release/libno_mistakes_napi.so" "$build_dir/no-mistakes-napi-smoke.node"
+  node - "$build_dir/no-mistakes-napi-smoke.node" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const addonPath = process.argv[2];
+const expectedVersion = process.argv[3];
+const addon = require(addonPath);
+(async () => {
+  assert.equal(typeof addon.version, "function");
+  assert.equal(await addon.version(), expectedVersion);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+  rm -f "$build_dir/no-mistakes-napi-smoke.node"
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-native-package.patch"
+  grep -Fq '["openharmony/arm64", "no-mistakes-openharmony-arm64"]' scripts/native-package.js
+  node --check scripts/native-package.js
+}
+
+package() {
+  cd "$package_dir"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_name" "npm:${slot_package}@${version}"
+  node --check scripts/native-package.js
+  node --check bin/no-mistakes.js
+  node --check index.js
+  node --check index.mjs
+  node --check planning.js
+  grep -Fq '["openharmony/arm64", "no-mistakes-openharmony-arm64"]' scripts/native-package.js
+
+  node - "$package_dir/package.json" "$slot_name" "$slot_package" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [manifestPath, slotName, slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+assert.equal(pkg.main, "index.js");
+assert.equal(pkg.types, "index.d.ts");
+assert.equal(pkg.bin["no-mistakes"], "bin/no-mistakes.js");
+for (const file of ["scripts/native-package.js", "index.js", "index.mjs", "planning.js", "bin/"]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(optional[slotName], `npm:${slotPackage}@${version}`);
+for (const name of [
+  "no-mistakes-darwin-arm64",
+  "no-mistakes-linux-arm64-gnu",
+  "no-mistakes-linux-x64-gnu",
+  "no-mistakes-win32-x64-msvc",
+]) {
+  assert.equal(optional[name], version, `${name} must stay pinned to upstream ${version}`);
+}
+assert.equal(Object.keys(optional).length, 5);
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  test -s "$target_dir/release/no-mistakes"
+  test -s "$target_dir/release/libno_mistakes_napi.so"
+  cp "$target_dir/release/libno_mistakes_napi.so" "$build_dir/no-mistakes-napi-smoke.node"
+  node - "$target_dir/release/no-mistakes" "$build_dir/no-mistakes-napi-smoke.node" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [cliPath, addonPath, version] = process.argv.slice(2);
+for (const file of [cliPath, addonPath]) {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, "r");
+  try {
+    assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), `${file} must be an ELF file`);
+  assert.equal(header[4], 2, `${file} must be 64-bit`);
+  assert.equal(header[5], 1, `${file} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+const { spawnSync } = require("node:child_process");
+const cli = spawnSync(cliPath, ["--version"], { encoding: "utf8" });
+assert.equal(cli.status, 0, cli.stderr);
+assert.equal(cli.stdout.trim(), `no-mistakes ${version}`);
+const addon = require(addonPath);
+(async () => {
+  assert.equal(await addon.version(), version);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+  rm -f "$build_dir/no-mistakes-napi-smoke.node"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir/bin"
+  cp "$target_dir/release/no-mistakes" "$slot_package_dir/$cli_binary"
+  cp "$target_dir/release/libno_mistakes_napi.so" "$slot_package_dir/$addon_binary"
+  chmod 0755 "$slot_package_dir/$cli_binary"
+  chmod 0644 "$slot_package_dir/$addon_binary"
+  cp "$main_package_dir/LICENSE" "$slot_package_dir/LICENSE"
+  cat >"$slot_package_dir/README.md" <<EOF
+# ${slot_name}
+
+Native CLI and N-API addon for \`${pkgname}\` on OpenHarmony ARM64.
+It is installed automatically as an optional dependency of
+\`@ohos-npm-ports/${pkgname}\`; do not install it directly.
+EOF
+  cat >"$slot_package_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${addon_binary}",
+  "files": ["bin/", "README.md", "LICENSE"],
+  "os": ["openharmony"],
+  "cpu": ["arm64"]
+}
+JSON
+
+  test -x "$slot_package_dir/$cli_binary"
+  test ! -L "$slot_package_dir/$cli_binary"
+  test ! -L "$slot_package_dir/$addon_binary"
+  node - "$slot_package_dir" "$cli_binary" "$addon_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [root, cliName, addonName, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, addonName);
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.ok(pkg.files.includes("bin/"));
+const cli = path.join(root, cliName);
+const addonPath = path.join(root, addonName);
+assert.equal(fs.statSync(cli).mode & 0o111, 0o111, "CLI must stay executable");
+const { spawnSync } = require("node:child_process");
+const result = spawnSync(cli, ["--version"], { encoding: "utf8" });
+assert.equal(result.status, 0, result.stderr);
+assert.equal(result.stdout.trim(), `no-mistakes ${version}`);
+const addon = require(addonPath);
+(async () => {
+  assert.equal(await addon.version(), version);
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
