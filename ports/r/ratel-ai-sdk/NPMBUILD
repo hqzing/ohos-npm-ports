@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+pkgname="ratel-ai-sdk"
+upstream="@ratel-ai/sdk"
+version="0.17.0"
+revision=1
+source="https://registry.npmjs.org/@ratel-ai/sdk/-/sdk-${version}.tgz"
+sha256="5a4a79033f1a05d3774831f95271aad3641aa5b26445ebe8785b92e1974e39ef"
+resource "upstream" \
+  "https://codeload.github.com/ratel-ai/ratel-sdk/tar.gz/refs/tags/sdk-ts-v${version}" \
+  "fe673c77c02acebf0da315e0559cb75fbe42bc877e7aa677f15c6ed002f5e799"
+dist_tag="latest"
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+native_lib="libratel_sdk_ts_native.so"
+binding_rel="native/ratel-sdk.openharmony-arm64.node"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  # The container's rustc host triple is already aarch64-unknown-linux-ohos,
+  # so cargo builds the N-API cdylib directly for OpenHarmony.
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  cd "$source_dir"
+  # The workspace rust-toolchain pins rustup "stable", which is not the
+  # Harmonybrew OpenHarmony-host toolchain used in this environment.
+  rm -f rust-toolchain.toml
+  cargo build --locked --release -p ratel-sdk-ts-native -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "target/release/${native_lib}"
+
+  cd "$package_dir"
+  # Upstream's generated loader already handles OpenHarmony arm64 and probes
+  # this package-local file before the @ratel-ai/sdk-* optional platform
+  # packages, so ship the source-built binding in place without a loader patch.
+  grep -q "process.platform === 'openharmony'" native/index.cjs
+  grep -q "./ratel-sdk.openharmony-arm64.node" native/index.cjs
+
+  cp "$source_dir/target/release/${native_lib}" "$binding_rel"
+  llvm-strip --strip-all "$binding_rel"
+  chmod 0644 "$binding_rel"
+  manifest_add_files package.json "$binding_rel"
+  test -s "$binding_rel"
+  test ! -L "$binding_rel"
+
+  node --check native/index.cjs
+  node - "$binding_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const bindingRel = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.files.includes(bindingRel), 'OpenHarmony binding must be published');
+const bindingPath = path.resolve(bindingRel);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const native = require('./native/index.cjs');
+for (const name of ['ToolRegistry', 'SkillRegistry', 'FactRegistry', 'IntentGraph']) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+const registry = new native.ToolRegistry();
+registry.register({
+  id: 'get_weather',
+  name: 'get_weather',
+  description: 'Get the current weather for a city.',
+  inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
+  outputSchema: { type: 'object' },
+});
+assert.equal(registry.search('What is the weather in Rome?', 3)[0].toolId, 'get_weather');
+const graph = new native.IntentGraph();
+assert.equal(native.IntentGraph.fromJson(graph.toJson()).clusterCount, 0);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  # Local registry publishing in CI cannot generate npm provenance.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.publishConfig?.provenance) {
+  pkg.publishConfig.provenance = false;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+}
+NODE
+
+  test -s "$binding_rel"
+  test ! -L "$binding_rel"
+  for entry in \
+    dist/index.js \
+    dist/testkit/index.js \
+    dist/platform/index.js \
+    dist/platform/testing/index.js \
+    dist/platform/otel/index.js \
+    dist/serve/index.js \
+    dist/tools/index.js \
+    native/index.cjs; do
+    test -f "$entry"
+    node --check "$entry"
+  done
+
+  node - "$version" "$binding_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, bindingRel] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, './dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.ok(pkg.files.includes('dist'));
+assert.ok(pkg.files.includes('native/index.cjs'));
+assert.ok(pkg.files.includes('native/index.d.cts'));
+assert.ok(pkg.files.includes(bindingRel), 'OpenHarmony binding must be published');
+assert.notEqual(pkg.publishConfig?.provenance, true, 'provenance must be disabled for local registry publishing');
+for (const script of ['preinstall', 'install', 'postinstall']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected ${script} script`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream desktop platform packages must remain');
+for (const [name, range] of Object.entries(optional)) {
+  if (name.startsWith('@ratel-ai/sdk-')) assert.equal(range, version, `${name} drifted from ${version}`);
+}
+const bindingPath = path.resolve(bindingRel);
+const stat = fs.lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(bindingPath, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+const native = require('./native/index.cjs');
+for (const name of ['ToolRegistry', 'SkillRegistry', 'FactRegistry', 'IntentGraph']) {
+  assert.equal(typeof native[name], 'function', `missing native export ${name}`);
+}
+assert.equal(typeof native.mergeEmbeddingArtifacts, 'function');
+assert.equal(typeof native.publicModelIdentity, 'function');
+const registry = new native.ToolRegistry();
+registry.register({
+  id: 'get_weather',
+  name: 'get_weather',
+  description: 'Get the current weather for a city.',
+  inputSchema: { type: 'object', properties: { city: { type: 'string' } } },
+  outputSchema: { type: 'object' },
+});
+assert.equal(registry.search('What is the weather in Rome?', 3)[0].toolId, 'get_weather');
+const graph = new native.IntentGraph();
+assert.equal(native.IntentGraph.fromJson(graph.toJson()).clusterCount, 0);
+console.log('OpenHarmony native binding and manifest OK');
+NODE
+}
