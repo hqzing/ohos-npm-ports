@@ -1,0 +1,26 @@
+--- a/deps.js
++++ b/deps.js
+@@ -141,9 +141,10 @@
+ }
+
+ // Whether this process needs a separately installed ONNX Runtime library for
+-// the ML stages (the s390x addon; every other prebuilt links it in).
++// the ML stages (the s390x and OpenHarmony addons; every other prebuilt links
++// it in).
+ function needsOnnxRuntime() {
+-  return process.arch === 's390x'
++  return process.arch === 's390x' || process.platform === 'openharmony'
+ }
+
+ /**
+@@ -220,7 +221,9 @@
+     '',
+     'On IBM Z (s390x) the same script also fetches the ONNX Runtime library',
+     '(onnxruntime/libonnxruntime.so) the prebuilt addon loads at run time;',
+-    'ORT_DYLIB_PATH points at one installed elsewhere.',
++    'ORT_DYLIB_PATH points at one installed elsewhere. OpenHarmony builds',
++    'load ONNX Runtime dynamically too: set ORT_DYLIB_PATH to an OpenHarmony',
++    'libonnxruntime.so (1.17 or newer) or place it under .models/onnxruntime/.',
+     '',
+     'TableFormer is optional (tables fall back to geometric reconstruction',
+     'without it). To use your own export/host instead, point the DOCLING_*',

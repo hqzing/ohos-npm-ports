@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+pkgname="docling.rs"
+upstream="docling.rs"
+version="2.114.0"
+revision=1
+# The npm release records its source commit in gitHead; no matching GitHub
+# release tag is guaranteed, so keep the source pin manual.
+bump=false
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="f33cdc00c39a6908dcfd2d0d4fa758a46331afbef090b47cf2d1bf534f1de4d8"
+resource "upstream_source" \
+  "https://codeload.github.com/docling-project/docling.rs/tar.gz/0f580a5e0b01d26a7578dc5ef1766530f9720508" \
+  "aea58d6464743591c4b921cc5f8a7ac3dcc33bff8ec22a93306557e422849b4e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/target"
+test_runtime_dir="$build_dir/upstream-test-runtime"
+native_binary="docling-rs.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  if [ -z "${OHOS_SDK_NATIVE:-}" ] && command -v brew >/dev/null 2>&1; then
+    OHOS_SDK_NATIVE="$(brew --prefix ohos-sdk-native 2>/dev/null || true)"
+  fi
+  if [ -z "${OHOS_SDK_NATIVE:-}" ] || [ ! -f "${OHOS_SDK_NATIVE}/build/cmake/ohos.toolchain.cmake" ]; then
+    brew install -y ohos-sdk-native
+    OHOS_SDK_NATIVE="$(brew --prefix ohos-sdk-native)"
+  fi
+  export OHOS_SDK_NATIVE
+  test -f "${OHOS_SDK_NATIVE}/build/cmake/ohos.toolchain.cmake"
+
+  if ! command -v cmake >/dev/null 2>&1; then
+    export PATH="${OHOS_SDK_NATIVE}/build-tools/cmake/bin:${PATH}"
+  fi
+  command -v cmake >/dev/null
+
+  # aws-lc-sys builds its bundled crypto library with the OHOS CMake toolchain;
+  # the jitter-entropy probe is not usable on OpenHarmony.
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+
+  # OpenHarmony has no prebuilt ONNX Runtime. docling's supported
+  # ort-load-dynamic build keeps every declarative converter and the VLM
+  # pipeline self-contained while dlopening libonnxruntime.so for ML stages.
+  cargo build --locked --release -p docling-node --features ort-load-dynamic -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libdocling_node.so"
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-dynamic-ort.patch"
+
+  cp "$cargo_target_dir/release/libdocling_node.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  grep -q "case 'openharmony':" native.js
+  grep -qF "require('./${native_binary}')" native.js
+  grep -q "process.platform === 'openharmony'" deps.js
+  grep -qF "process.arch === 's390x' || process.platform === 'openharmony'" deps.js
+  node --check index.js
+  node --check native.js
+  node --check deps.js
+
+  # Run the upstream Node suite against the patched package without adding
+  # test fixtures to the published files.
+  rm -rf "$test_runtime_dir"
+  mkdir -p \
+    "$test_runtime_dir/crates/docling-node/test/fixtures" \
+    "$test_runtime_dir/tests/data/email/sources" \
+    "$test_runtime_dir/tests/data/chunks"
+  cp -R "$package_dir/." "$test_runtime_dir/crates/docling-node/"
+  cp "$source_dir/crates/docling-node/test/smoke.mjs" "$test_runtime_dir/crates/docling-node/test/"
+  cp "$source_dir/crates/docling-node/test/fixtures/bundle.zip" "$test_runtime_dir/crates/docling-node/test/fixtures/"
+  cp "$source_dir/tests/data/email/sources/eml_with_attachment.eml" "$test_runtime_dir/tests/data/email/sources/"
+  cp "$source_dir/tests/data/chunks/tokenizer.json" "$test_runtime_dir/tests/data/chunks/"
+  cd "$test_runtime_dir/crates/docling-node"
+  node test/smoke.mjs
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -d node_modules
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "case 'openharmony':" native.js
+  grep -qF "require('./${native_binary}')" native.js
+  grep -q "process.platform === 'openharmony'" deps.js
+  node --check index.js
+  node --check native.js
+  node --check deps.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const { lstatSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.exports['.'].require, './index.js');
+assert.equal(pkg.exports['.'].import, './index.js');
+assert.equal(pkg.version, version);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+for (const entry of ['index.js', 'index.d.ts', 'deps.js', 'native.js', 'native.d.ts', 'README.md', binary]) {
+  assert.ok(pkg.files.includes(entry), `published files missing ${entry}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 5, 'upstream desktop optional bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+const file = path.join(root, binary);
+const stat = lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a regular non-empty file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = readFileSync(file).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+NODE
+}
