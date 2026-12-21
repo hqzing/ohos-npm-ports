@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+pkgname="fs-ext-extra-prebuilt"
+upstream="fs-ext-extra-prebuilt"
+version="2.2.17"
+revision=1
+source="https://registry.npmjs.org/fs-ext-extra-prebuilt/-/fs-ext-extra-prebuilt-2.2.17.tgz"
+sha256="643bcf882fd1a9c603f85a07fa379435a3cecfcf45d6ae23633a3c866e8d6bfd"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # Node 26 headers unconditionally include C++20 <source_location>, which the
+  # default OHOS SDK clang 15 lacks. Use llvm@22 to match the libc++ ABI of the
+  # OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+}
+
+build() {
+  local brew_prefix llvm_bin node_abi prebuilt
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+
+  cd "$package_dir"
+
+  # Install the upstream dependencies without running its install hook, then
+  # apply upstream's NAN compatibility patch and build the addon from source.
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  export PATH="$package_dir/node_modules/.bin:$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+  node ./patch-nan-v8-14.js
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+
+  test -s build/Release/fs_ext.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/fs_ext.node
+
+  # The upstream loader resolves binaries/fs-ext-<platform>-<arch>-node-abi<abi>.node
+  # on OpenHarmony, so publish the source-built addon in that exact slot.
+  node_abi="$(node -p 'process.versions.modules')"
+  prebuilt="binaries/fs-ext-openharmony-arm64-node-abi${node_abi}.node"
+  cp build/Release/fs_ext.node "$prebuilt"
+  chmod 0644 "$prebuilt"
+
+  # Remove local build outputs so assertions exercise the published prebuild layout.
+  rm -rf build node_modules package-lock.json
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const loader = require('./load-prebuilt');
+const fsExt = require('./');
+
+const expectedName = `fs-ext-openharmony-arm64-node-abi${process.versions.modules}.node`;
+const expectedPath = path.join('binaries', expectedName);
+assert.equal(pkg.main, 'dist/fs-ext.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('binaries/'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('load-prebuilt.js'));
+assert.equal(pkg.scripts?.install, 'node ./install.js');
+
+const info = loader.getPrebuiltPath();
+assert.ok(info, 'loader did not find an OpenHarmony prebuild');
+assert.equal(info.name, expectedName);
+assert.equal(path.resolve(info.path), path.resolve(expectedPath));
+
+const stat = fs.lstatSync(expectedPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(expectedPath, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const binding = loader.loadPrebuilt();
+assert.ok(binding && typeof binding.flock === 'function');
+assert.match(Function.prototype.toString.call(binding.flock), /\[native code\]/);
+assert.equal(loader.getNativeModuleSource(), 'prebuilt');
+assert.equal(fsExt.getNativeModuleSource(), 'prebuilt');
+
+const tempDir = fs.mkdtempSync(path.join(process.env.NPMBUILD_WORK_DIR, 'smoke-'));
+try {
+  const file = path.join(tempDir, 'data');
+  fs.writeFileSync(file, 'OpenHarmony');
+  const testFd = fs.openSync(file, 'r+');
+  try {
+    assert.equal(fsExt.seekSync(testFd, -7, fsExt.constants.SEEK_END), 4);
+    const out = Buffer.alloc(7);
+    assert.equal(fs.readSync(testFd, out, 0, out.length, null), 7);
+    assert.equal(out.toString(), 'Harmony');
+    fsExt.flockSync(testFd, 'exnb');
+    fsExt.flockSync(testFd, 'un');
+    if (process.platform !== 'win32') {
+      assert.ok(fsExt.fcntlSync(testFd, 'getfd') >= 0);
+      assert.equal(fsExt.fcntlSync(testFd, 'setlk', fsExt.constants.F_WRLCK, 0, 4), 0);
+      assert.equal(fsExt.fcntlSync(testFd, 'setlk', fsExt.constants.F_UNLCK, 0, 4), 0);
+    }
+  } finally {
+    fs.closeSync(testFd);
+  }
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+
+  test -s "binaries/fs-ext-openharmony-arm64-node-abi${node_abi}.node"
+  test ! -e build
+  test ! -e node_modules
+  node --check load-prebuilt.js
+  node --check dist/fs-ext.js
+  node --check install.js
+  node --check patch-nan-v8-14.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+const loader = require('./load-prebuilt');
+
+const upstreamPrefixes = [
+  'fs-ext-darwin-arm64-',
+  'fs-ext-darwin-x64-',
+  'fs-ext-linux-arm64-glibc-',
+  'fs-ext-linux-x64-glibc-',
+  'fs-ext-win32-arm64-',
+  'fs-ext-win32-x64-',
+];
+const binaries = fs.readdirSync('binaries');
+for (const prefix of upstreamPrefixes) {
+  assert.ok(binaries.some((name) => name.startsWith(prefix)),
+    `missing upstream desktop prebuild for ${prefix}`);
+}
+
+const expectedName = `fs-ext-openharmony-arm64-node-abi${process.versions.modules}.node`;
+assert.ok(binaries.includes(expectedName), 'OpenHarmony prebuild is missing from binaries/');
+assert.equal(pkg.main, 'dist/fs-ext.js');
+assert.equal(pkg.types, 'dist/fs-ext.d.ts');
+for (const entry of ['dist/', 'load-prebuilt.js', 'install.js', 'binaries/', 'binding.gyp', 'fs-ext.cc', 'LICENSE.txt']) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `missing published file entry: ${entry}`);
+}
+assert.equal(pkg.scripts?.install, 'node ./install.js');
+assert.ok(pkg.dependencies?.nan, 'nan dependency is missing');
+
+const prebuilt = path.join('binaries', expectedName);
+const stat = fs.lstatSync(prebuilt);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuilt, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const info = loader.getPrebuiltPath();
+assert.ok(info, 'loader did not resolve a prebuilt binary');
+assert.equal(info.name, expectedName);
+assert.equal(path.resolve(info.path), path.resolve(prebuilt));
+const binding = loader.loadPrebuilt();
+assert.ok(binding && typeof binding.flock === 'function');
+assert.match(Function.prototype.toString.call(binding.flock), /\[native code\]/);
+const fsExt = require('./');
+assert.equal(fsExt.getNativeModuleSource(), 'prebuilt');
+assert.equal(loader.getNativeModuleSource(), 'prebuilt');
+
+const tempDir = fs.mkdtempSync(path.join(process.env.NPMBUILD_WORK_DIR, 'smoke-'));
+try {
+  const file = path.join(tempDir, 'data');
+  fs.writeFileSync(file, 'OpenHarmony');
+  const testFd = fs.openSync(file, 'r+');
+  try {
+    assert.equal(fsExt.seekSync(testFd, -7, fsExt.constants.SEEK_END), 4);
+    const out = Buffer.alloc(7);
+    assert.equal(fs.readSync(testFd, out, 0, out.length, null), 7);
+    assert.equal(out.toString(), 'Harmony');
+    fsExt.flockSync(testFd, 'exnb');
+    fsExt.flockSync(testFd, 'un');
+  } finally {
+    fs.closeSync(testFd);
+  }
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+}
