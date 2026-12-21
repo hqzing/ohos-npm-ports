@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+pkgname="tarojs-parse-css-to-stylesheet-darwin-universal"
+upstream="@tarojs/parse-css-to-stylesheet-darwin-universal"
+version="2.0.2"
+revision=1
+source="https://registry.npmjs.org/@tarojs/parse-css-to-stylesheet-darwin-universal/-/parse-css-to-stylesheet-darwin-universal-${version}.tgz"
+sha256="07872a695f3ba99783f397b3e258f4f0992aec259338daff6ef960f32220dca3"
+resource "upstream_source" \
+  "https://codeload.github.com/NervJS/parse-css-to-stylesheet/tar.gz/refs/tags/v${version}" \
+  "36f5414289e66b5f5b4ba4f99f454126b41e59263a451aff3ffdc9e1fd9dfcf6"
+dist_tag="latest"
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="parse-css-to-stylesheet.openharmony-arm64.node"
+legacy_binary="parse-css-to-stylesheet.darwin-universal.node"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v rustc >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  # Upstream publishes only a macOS universal prebuild. Build the pinned
+  # upstream source tag with the container's OpenHarmony Rust host and
+  # package the N-API cdylib as the OpenHarmony arm64 binding.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}"
+  cargo test --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libparse_css_to_stylesheet.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libparse_css_to_stylesheet.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  cat >README.md <<'EOF'
+# @tarojs/parse-css-to-stylesheet-darwin-universal
+
+This package contains the OpenHarmony arm64 N-API binding for
+`@tarojs/parse-css-to-stylesheet`, built from the matching upstream source tag
+and replacing the upstream macOS universal binary.
+EOF
+
+  manifest_set_files package.json "$native_binary"
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = binary;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  test ! -e "$legacy_binary"
+  grep -q '"main": "parse-css-to-stylesheet.openharmony-arm64.node"' package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF '"parse-css-to-stylesheet.openharmony-arm64.node"' package.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f README.md
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(!pkg.files.includes('parse-css-to-stylesheet.darwin-universal.node'), 'macOS universal binary must not be published');
+assert.equal(pkg.license, 'MIT');
+assert.equal(pkg.engines?.node, '>= 10');
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(path.resolve('.'));
+assert.equal(typeof addon.parse, 'function');
+const result = addon.parse(['.probe { width: 20px; color: #ff0000; }'], {
+  platformString: 'Harmony',
+  designWidth: 750,
+});
+assert.equal(typeof result.code, 'string');
+const parsed = JSON.parse(result.code);
+assert.equal(parsed.styles.length, 1);
+assert.deepEqual(parsed.styles[0].selector, ['probe']);
+assert.deepEqual(parsed.styles[0].declarations, [[22, 20], [41, 4294901760]]);
+const bin = addon.parse(['.probe { width: 20px; }'], {
+  platformString: 'Harmony',
+  output: { isBin: true, version: 'v2' },
+});
+assert.ok(Buffer.isBuffer(bin.buffer));
+assert.ok(bin.buffer.length > 0);
+JS
+}
