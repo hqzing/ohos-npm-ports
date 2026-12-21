@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+pkgname="indutny-mac-screen-share"
+upstream="@indutny/mac-screen-share"
+version="1.2.5"
+revision=1
+source="https://registry.npmjs.org/@indutny/mac-screen-share/-/mac-screen-share-1.2.5.tgz"
+sha256="834608fb844f9462a2de59b6ea1a78e4537e85ca8a1e71f27e32ecf910f20622"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+prebuild_dir="$package_dir/prebuilds/openharmony-arm64"
+native_binary="$prebuild_dir/@indutny+mac-screen-share.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_include
+  command -v clang >/dev/null
+  command -v llvm-strip >/dev/null
+  node_include="$(node -p "require('node:path').resolve(require('node:path').dirname(process.execPath), '../include/node')")"
+  test -f "$node_include/node_api.h"
+
+  cd "$package_dir"
+
+  # The npm tarball ships only macOS prebuilds and no native sources. Patch the
+  # loader to honor the OpenHarmony runtime probe, then compile the N-API addon
+  # from the port source using OpenHarmony's AVScreenCapture C API headers.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-runtime-probe.patch"
+  grep -q "binding.isSupported === false" index.js
+
+  mkdir -p "$prebuild_dir"
+  clang -shared -fPIC -O2 -Wall -Wextra -Werror \
+    -I"$node_include" \
+    -o "$native_binary" \
+    "$NPMBUILD_DIR/addon_openharmony.c"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [packageDir, binaryPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'),
+  'prebuilds must remain published');
+for (const platform of ['darwin-arm64', 'darwin-x64']) {
+  const upstream = path.join(packageDir, 'prebuilds', platform, '@indutny+mac-screen-share.node');
+  assert.ok(fs.lstatSync(upstream).isFile(), `missing upstream prebuild: ${upstream}`);
+  assert.ok(fs.statSync(upstream).size > 0, `empty upstream prebuild: ${upstream}`);
+}
+
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.equal(header.readUInt16LE(16), 3, 'addon must be a shared object');
+
+const binding = require(binaryPath);
+assert.equal(typeof binding.Stream, 'function');
+assert.equal(typeof binding.isSupported, 'boolean');
+assert.equal(typeof binding.__testConvertRgbaToNv12, 'function');
+const converted = binding.__testConvertRgbaToNv12(Buffer.from([255, 0, 0, 255]), 1, 1, 4);
+assert.deepEqual([...converted], [82, 90, 240], 'red pixel must convert to BT.601 NV12');
+assert.throws(() => new binding.Stream(), /Missing options object/);
+
+const candidate = require(path.join(packageDir, 'index.js'));
+assert.equal(typeof candidate.isSupported, 'boolean');
+if (binding.isSupported) {
+  assert.equal(candidate.isSupported, true);
+  assert.equal(candidate.Stream, binding.Stream);
+} else {
+  assert.equal(candidate.isSupported, false);
+  assert.throws(() => new candidate.Stream(), /Not supported on this platform/);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e node_modules
+  test ! -e build
+  for platform in darwin-arm64 darwin-x64; do
+    test -s "prebuilds/${platform}/@indutny+mac-screen-share.node"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  grep -q "binding.isSupported === false" index.js
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const [packageDir, binaryPath] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'),
+  'prebuilds must be published');
+assert.ok(pkg.files.includes('index.js') && pkg.files.includes('index.d.ts'),
+  'JavaScript entry point and declarations must be published');
+assert.equal(pkg.scripts?.install, undefined, 'unexpected install script');
+assert.equal(typeof pkg.dependencies?.bindings, 'string', 'bindings dependency is required');
+
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = fs.readFileSync(binaryPath).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.equal(header.readUInt16LE(16), 3, 'addon must be a shared object');
+
+const binding = require(binaryPath);
+assert.equal(typeof binding.Stream, 'function');
+assert.equal(typeof binding.isSupported, 'boolean');
+assert.equal(typeof binding.__testConvertRgbaToNv12, 'function');
+const converted = binding.__testConvertRgbaToNv12(Buffer.from([255, 0, 0, 255]), 1, 1, 4);
+assert.deepEqual([...converted], [82, 90, 240]);
+
+const candidate = require(path.join(packageDir, 'index.js'));
+assert.equal(candidate.isSupported, binding.isSupported);
+if (binding.isSupported) {
+  assert.equal(candidate.Stream, binding.Stream);
+} else {
+  assert.throws(() => new candidate.Stream(), /Not supported on this platform/);
+}
+NODE
+}

@@ -1,0 +1,23 @@
+--- a/index.js
++++ b/index.js
+@@ -12,7 +12,7 @@
+ exports.Stream = FallbackStream;
+-
++
+ try {
+-  const { Stream } = require('bindings')({
++  const binding = require('bindings')({
+     bindings: 'mac-screen-share',
+     try: [
+       [
+@@ -26,6 +26,9 @@
+     ],
+   });
+-
++
++  // OpenHarmony probes the native AVScreenCapture runtime during module init.
++  const Stream = binding.isSupported === false ? undefined : binding.Stream;
++
+   if (Stream) {
+     exports.Stream = Stream;
+     exports.isSupported = true;
