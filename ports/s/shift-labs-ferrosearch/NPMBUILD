@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+pkgname="shift-labs-ferrosearch"
+upstream="@shift-labs/ferrosearch"
+version="0.1.1"
+revision=1
+source="https://registry.npmjs.org/@shift-labs/ferrosearch/-/ferrosearch-${version}.tgz"
+sha256="7955fd1043bc1b100e6e9804592f15ca8d39425312949f260fcaee4a46457c34"
+resource "upstream_source" \
+  "https://codeload.github.com/shift-labs-ai/ferrosearch/tar.gz/refs/tags/v${version}" \
+  "ed7dba356f82d133c109335b251e2bb04a81477723094925e7ee5e60fff71eb3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+native_binary="ferrosearch.openharmony-arm64.node"
+
+prepare() {
+  # The npm tarball carries the generated JavaScript loader; the matching
+  # GitHub tag provides the Rust sources for the OpenHarmony native addon.
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  cd "$source_dir"
+  # The container rustc host triple is already aarch64-unknown-linux-ohos, so
+  # cargo builds the napi-rs cdylib natively instead of invoking @napi-rs/cli.
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo test --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libferrosearch.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/libferrosearch.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # Upstream's napi-rs 2 loader has no OpenHarmony branch, so add one that
+  # prefers the OpenHarmony arm64 binding bundled in the main package.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -qF "./$native_binary" index.js
+  node --check index.js
+  node --check ferrosearch.js
+
+  node - "$package_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const sdk = require(process.argv[2]);
+assert.equal(typeof sdk.FerroSearch, 'function');
+assert.equal(sdk.MiniSearch, sdk.FerroSearch);
+const index = new sdk.FerroSearch({ fields: ['title', 'text'], storeFields: ['title'] });
+index.addAll([{ id: 1, title: 'OpenHarmony', text: 'native search engine' }, { id: 2, title: 'Other', text: 'document' }]);
+assert.deepEqual(index.search('native').map((result) => result.id), [1]);
+console.log('OpenHarmony native addon builds and loads OK');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test "$(stat -c %a "$native_binary")" = 644
+
+  manifest_add_files package.json "$native_binary"
+  manifest_remove_script package.json prepublishOnly
+
+  node --check index.js
+  node --check ferrosearch.js
+
+  node - "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'ferrosearch.js');
+assert.equal(pkg.types, 'ferrosearch.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.packageManager, undefined, 'packageManager must not be pinned');
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), false, 'prepublishOnly script must be removed');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith('@shift-labs/ferrosearch-')) {
+    assert.equal(range, version, `${name} drifted from upstream version ${version}`);
+  }
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.match(loader, /case 'openharmony':/);
+assert.ok(loader.includes(`require('./${nativeBinary}')`), 'loader must select the packaged OpenHarmony binding');
+assert.match(loader, /Unsupported architecture on OpenHarmony/);
+const header = fs.readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const sdk = require('./ferrosearch.js');
+assert.equal(typeof sdk.FerroSearch, 'function');
+const index = new sdk.FerroSearch({ fields: ['title', 'text'], storeFields: ['title'] });
+index.addAll([{ id: 1, title: 'OpenHarmony', text: 'native search engine' }, { id: 2, title: 'Other', text: 'document' }]);
+assert.deepEqual(index.search('native').map((result) => result.id), [1]);
+console.log('main package manifest, loader wiring, and OpenHarmony binding OK');
+NODE
+}
