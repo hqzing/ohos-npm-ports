@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+pkgname="xberg-io-html-to-markdown"
+upstream="@xberg-io/html-to-markdown"
+version="4.1.0"
+revision=1
+source="https://registry.npmjs.org/@xberg-io/html-to-markdown/-/html-to-markdown-${version}.tgz"
+sha256="0967e644f8ea1826735bf48fd748a64db6e24011b536ef47daa0c3eefa6d6fbf"
+resource "upstream_source" \
+  "https://codeload.github.com/xberg-io/html-to-markdown/tar.gz/refs/tags/v${version}" \
+  "03f709987607bc5e9695f3151deca62d183e82fec89ecb489924fddd95c86632"
+dist_tag="latest"
+
+slot_name="xberg-io-html-to-markdown-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="html-to-markdown-node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q '"openharmony", "arm64"' index.js
+  grep -q "$slot_package" index.js
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+}
+
+package() {
+  cd "$package_dir"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -q "\"$slot_package\": \"${version}\"" package.json
+  node --check index.js
+  node --check index.mjs
+  node --check binding.cjs
+  node - "$version" "$slot_package" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.exports['.'].require, './index.js');
+assert.equal(pkg.exports['.'].import, './index.mjs');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('binding.cjs'));
+assert.ok(pkg.files.includes('index.mjs'));
+assert.ok(pkg.files.includes('index.d.ts'));
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith('@xberg-io/html-to-markdown-')) assert.equal(range, version, name);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.ok(loader.includes('["openharmony", "arm64", null, "./html-to-markdown-node.openharmony-arm64.node", "@ohos-npm-ports/xberg-io-html-to-markdown-openharmony-arm64"]'));
+assert.equal(fs.existsSync('html-to-markdown-node.openharmony-arm64.node'), false);
+console.log('main package manifest and OpenHarmony loader wiring OK');
+JS
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "upstream_source" "$build_dir/source"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  cd "$build_dir/source"
+  grep -q "version = \"${version}\"" Cargo.toml
+  cargo build --locked --release -p html-to-markdown-node -j "${CARGO_BUILD_JOBS:-2}"
+  test -f target/release/libhtml_to_markdown_node.so
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$build_dir/source/target/release/libhtml_to_markdown_node.so" "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  cp "$build_dir/source/crates/html-to-markdown-node/LICENSE" "$slot_dir/LICENSE"
+  cat >"$slot_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "LICENSE"],
+  "engines": { "node": ">=22" }
+}
+EOF
+  node - "$slot_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, binary);
+assert.ok(pkg.files.includes(binary));
+assert.ok(pkg.files.includes('LICENSE'));
+const binaryPath = path.join(root, binary);
+assert.equal(fs.readFileSync(binaryPath).subarray(0, 4).toString('hex'), '7f454c46');
+const native = require(binaryPath);
+assert.equal(typeof native.convert, 'function');
+assert.equal(typeof native.convertWithAccessibleNames, 'function');
+assert.equal(typeof native.conversionOptionsDefault, 'function');
+const result = native.convert('<h1>OpenHarmony</h1><p><strong>native</strong> <a href="https://example.com">link</a></p>');
+assert.equal(result.content, '# OpenHarmony\n\n**native** [link](https://example.com)\n');
+assert.deepEqual(result.warnings, []);
+const defaults = native.conversionOptionsDefault();
+assert.equal(defaults.headingStyle, 'Atx');
+assert.equal(defaults.outputFormat, 'Markdown');
+console.log('OpenHarmony native binding loads and converts HTML OK');
+JS
+}
