@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+pkgname="quicknode-sdk"
+upstream="@quicknode/sdk"
+version="3.10.2"
+revision=1
+# The npm package version (3.x) differs from repository tags and the Rust
+# workspace version (0.10.2). Pin the gitHead commit recorded in the published
+# npm manifest so automatic bumps cannot pair a new tarball with old sources.
+bump=false
+source="https://registry.npmjs.org/@quicknode/sdk/-/sdk-${version}.tgz"
+sha256="3aba52d348b377726e4031c5ed08fa5fb5c0cbb27931c361d8dc652c6a74e2c0"
+resource "upstream_source" \
+  "https://codeload.github.com/quicknode/sdk/tar.gz/8344bd0899652cba121d61ae949f7964fd121a7e" \
+  "a90c83fec57be7253fabd820267ce93a0cce781ef0a775545f48821a42886f39"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+target_dir="$build_dir/target"
+native_binary="index.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local ohos_cmake_bin
+
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! command -v cmake >/dev/null 2>&1; then
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+
+  grep -q "\"version\": \"${version}\"" "$source_dir/npm/package.json"
+  test -f "$source_dir/crates/node/Cargo.toml"
+
+  # The container Rust host is aarch64-unknown-linux-ohos, so the upstream
+  # napi-rs crate compiles directly into an OpenHarmony N-API cdylib.
+  export CARGO_TARGET_DIR="$target_dir"
+  export CARGO_NET_RETRY=5
+  # aws-lc-sys obtains jitter entropy from platform APIs unavailable in the
+  # headless OpenHarmony build environment.
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  cargo build --release --manifest-path "$source_dir/crates/node/Cargo.toml" -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libsdk_node.so"
+
+  cd "$package_dir"
+  cp "$target_dir/release/libsdk_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # The generated napi-rs loader already probes ./index.openharmony-arm64.node
+  # on OpenHarmony arm64 before consulting optional desktop platform packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  # Build and test scripts reference unpublished source and dev-only tooling.
+  manifest_clear_scripts package.json
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  node --check index.js
+  node --check sdk.js
+  node --check sdk.mjs
+  node --check errors.js
+
+  # Run the upstream offline binding tests against the staged npm package.
+  cp "$source_dir/npm/test.js" test.js
+  node test.js
+  rm test.js
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e test.js
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check index.js
+  node --check sdk.js
+  node --check sdk.mjs
+  node --check errors.js
+  node --check browser.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+
+  node --input-type=module - "$version" "$native_binary" <<'NODE'
+import assert from 'node:assert/strict';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version, 'staged manifest must keep the bare upstream version');
+assert.equal(pkg.main, 'sdk.js');
+assert.equal(pkg.types, 'sdk.d.ts');
+assert.equal(pkg.exports['.'].import, './sdk.mjs');
+assert.equal(pkg.exports['.'].require, './sdk.js');
+assert.equal(pkg.exports['.'].types, './sdk.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'sdk.js', 'sdk.d.ts', 'sdk.mjs', 'errors.js', 'browser.js', 'README.md', '*.node', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(
+  Object.keys(optional).sort(),
+  [
+    '@quicknode/sdk-darwin-arm64',
+    '@quicknode/sdk-linux-arm64-gnu',
+    '@quicknode/sdk-linux-arm64-musl',
+    '@quicknode/sdk-linux-x64-gnu',
+    '@quicknode/sdk-linux-x64-musl',
+  ],
+);
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `optional dependency ${name} must equal ${version}`);
+}
+
+const stat = lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(binary, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const imported = await import(pathToFileURL(join(process.cwd(), 'sdk.js')).href);
+const sdk = imported.default ?? imported;
+assert.equal(typeof sdk.QuicknodeSdk, 'function');
+assert.equal(typeof sdk.generatePaymentWallet, 'function');
+const wallet = sdk.generatePaymentWallet('evm');
+assert.equal(wallet.chain, 'evm');
+assert.match(wallet.address, /^0x[0-9a-fA-F]{40}$/);
+const esm = await import(pathToFileURL(join(process.cwd(), 'sdk.mjs')).href);
+assert.equal(esm.default.QuicknodeSdk, sdk.QuicknodeSdk);
+const loaded = (process.report.getReport().sharedObjects ?? []).map((file) => {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
+});
+assert.ok(loaded.includes(realpathSync(binary)), 'loader did not load the packaged OpenHarmony binding');
+NODE
+}
