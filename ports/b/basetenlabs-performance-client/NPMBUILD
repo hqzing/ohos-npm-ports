@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+pkgname="basetenlabs-performance-client"
+upstream="@basetenlabs/performance-client"
+version="0.1.25"
+revision=1
+# The native Rust sources for 0.1.25 are pinned to the commit recorded by npm
+# gitHead; bump version, commit, and resource digest together manually.
+bump=false
+source="https://registry.npmjs.org/@basetenlabs/performance-client/-/performance-client-${version}.tgz"
+sha256="7ecceb99f3087d11a5aa505113bcb3f216d06af2e8a4cb7249f1179d9ff23448"
+upstream_commit="0f17b6bc8b2c06a2316a40229afb7124b2eeb12f"
+resource "upstream" \
+  "https://codeload.github.com/basetenlabs/truss/tar.gz/${upstream_commit}" \
+  "1c79d0075f11aa1c368444863e3aebfc2e3a67e78f36d4977fe8460c322de2b1"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+port_dir="$NPMBUILD_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-source"
+native_filename="performance-client.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  cd "$source_dir/baseten-performance-client"
+  # The container rustc host triple is already aarch64-unknown-linux-ohos, so
+  # cargo builds the N-API cdylib directly for OpenHarmony arm64.
+  cargo build --locked --release -p baseten-performance-client -j "${CARGO_BUILD_JOBS:-2}"
+  test -s target/release/libbaseten_performance_client.so
+
+  cd "$package_dir"
+  # The upstream loader's openharmony/arm64 branch first requires this local
+  # file, so shipping it in the main package keeps the generated loader intact.
+  cp "$source_dir/baseten-performance-client/target/release/libbaseten_performance_client.so" "$native_filename"
+  llvm-strip --strip-all "$native_filename"
+  chmod 0644 "$native_filename"
+  test -s "$native_filename"
+  manifest_add_files package.json "$native_filename"
+
+  node --check index.js
+  node - "$native_filename" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = process.argv[2];
+const header = Buffer.alloc(20);
+const fd = fs.openSync(path, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.equal(fs.statSync(path).mode & 0o111, 0, 'binding must not be executable');
+const binding = require('./index.js');
+assert.equal(binding.__napiBindingTarget, 'native');
+for (const name of [
+  'BatchPostIterator',
+  'CancellationToken',
+  'Endpoint',
+  'EndpointPool',
+  'HttpClientWrapper',
+  'PerformanceClient',
+  'RequestProcessingPreference',
+]) {
+  assert.equal(typeof binding[name], 'function', `missing native export: ${name}`);
+}
+const preference = new binding.RequestProcessingPreference();
+assert.equal(preference.maxConcurrentRequests, 256);
+assert.equal(preference.batchSize, 8);
+assert.equal(preference.requestBodyFormat, 'json');
+const client = new binding.PerformanceClient('http://127.0.0.1:1', 'test-key', 1);
+assert.ok(client instanceof binding.PerformanceClient);
+assert.ok(client.getClientWrapper() instanceof binding.HttpClientWrapper);
+console.log('OpenHarmony native binding loads through index.js');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_filename"
+  test ! -L "$native_filename"
+  node --check index.js
+  node - "$native_filename" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('performance-client.openharmony-arm64.node'), 'native binding must be published');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.equal(range, pkg.version, `optional dependency ${name} must track the upstream version`);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.match(loader, /require\('\.\/performance-client\.openharmony-arm64\.node'\)/);
+assert.match(loader, /@basetenlabs\/performance-client-openharmony-arm64/);
+const binding = require('./index.js');
+assert.equal(binding.__napiBindingTarget, 'native');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/performance-client.openharmony-arm64.node')),
+  `packaged OpenHarmony binding was not loaded: ${loaded.join(', ')}`,
+);
+NODE
+}
