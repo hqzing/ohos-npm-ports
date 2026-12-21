@@ -1,0 +1,67 @@
+--- a/unplugin-macros.js
++++ b/unplugin-macros.js
+@@ -1,9 +1,16 @@
+ const {createUnplugin} = require('unplugin');
+-const {Type, transform} = require('#native');
++// OpenHarmony has no prebuilt native binding, so use the bundled WebAssembly
++// implementation there while keeping the native addon on other platforms.
++const nativeModule = process.platform === 'openharmony' ? './wasm.mjs' : '#native';
++const {Type, transform} = require(nativeModule);
+ const NodePackageManager = require('./PackageManager');
+ const path = require('path');
+ const crypto = require('crypto');
+-const { default: SourceMap, init: initSourceMap } = require('#source-map');
++// @parcel/source-map's native binding also lacks an OpenHarmony build.
++const sourceMapModule = process.platform === 'openharmony'
++  ? '@parcel/source-map/dist/wasm.js'
++  : '#source-map';
++const { default: SourceMap, init: initSourceMap } = require(sourceMapModule);
+-
++
+ const types = {
+   '.js': Type.JS,
+--- a/PackageManager.js
++++ b/PackageManager.js
+@@ -2,9 +2,19 @@
+ const fs = require('fs');
+ const Module = require('module');
+ const path = require('path');
+-const { Resolver, init } = require('#native');
++const nativeModule = process.platform === 'openharmony' ? './wasm.mjs' : '#native';
++const { Resolver, init } = require(nativeModule);
+ const { pathToFileURL } = require('url');
+-const { transformSync } = require('@swc/core');
++
++let swc;
++function getTransformSync() {
++  if (!swc) {
++    swc = process.platform === 'openharmony'
++      ? require('@swc/wasm')
++      : require('@swc/core');
++  }
++  return swc.transformSync;
++}
+-
++
+ // Package.json fields. Must match package_json.rs.
+ const MAIN = 1 << 0;
+@@ -153,7 +163,7 @@
+       ) {
+         let compile = m._compile;
+         m._compile = (code, filename) => {
+-          let out = transformSync(code, {
++          let out = getTransformSync()(code, {
+             filename,
+             module: {
+               type: "commonjs",
+@@ -271,7 +281,8 @@
+-
++
+       // If this is an ES module, we won't have any of the dependencies because import statements
+       // cannot be intercepted. Instead, ask the resolver to parse the file and recursively analyze the deps.
+-      if (resolved.type === 2) {
++      // The WebAssembly resolver does not implement ESM invalidation analysis.
++      if (resolved.type === 2 && process.platform !== 'openharmony') {
+         let invalidations = this.resolver.getInvalidations(resolved.resolved);
+         invalidations.invalidateOnFileChange.forEach((i) =>
+           res.invalidateOnFileChange.add(i),

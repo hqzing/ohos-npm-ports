@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+pkgname="unplugin-parcel-macros"
+upstream="unplugin-parcel-macros"
+version="0.2.0"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="2e197353bcf144448e93e477b734d31781404aefccbbddd6884a14974fed49df"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # The upstream package's prebuilt NAPI bindings do not include OpenHarmony,
+  # so route OpenHarmony to the bundled napi-wasm implementation and its
+  # WebAssembly source-map backend. Desktop platforms keep the native path.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-wasm-runtime.patch"
+
+  grep -q "process.platform === 'openharmony' ? './wasm.mjs' : '#native'" unplugin-macros.js
+  grep -q "process.platform === 'openharmony' ? './wasm.mjs' : '#native'" PackageManager.js
+  grep -q "'@parcel/source-map/dist/wasm.js'" unplugin-macros.js
+  grep -q "require('@swc/wasm')" PackageManager.js
+  grep -q "process.platform !== 'openharmony'" PackageManager.js
+
+  # @swc/core has no OpenHarmony native binding; mirror its dependency range
+  # for the pure WebAssembly @swc/wasm compiler used for TypeScript macros.
+  swc_range="$(node -p "require('./package.json').dependencies['@swc/core']")"
+  manifest_set_dependency dependencies package.json '@swc/wasm' "$swc_range"
+  manifest_remove_script package.json prepublishOnly
+
+  # The upstream yarn pin has no OpenHarmony release and must not be exposed to
+  # consumers.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+  ! grep -q '"packageManager"' package.json
+
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  if (pkg.dependencies["@swc/wasm"] !== pkg.dependencies["@swc/core"]) {
+    throw new Error("@swc/wasm range must match @swc/core");
+  }
+  if (!pkg.dependencies["napi-wasm"]) throw new Error("napi-wasm dependency is missing");
+  if (!pkg.dependencies["@parcel/source-map"]) throw new Error("@parcel/source-map dependency is missing");
+  if (!pkg.imports || !pkg.imports["#native"] || !pkg.imports["#source-map"]) {
+    throw new Error("imports map must keep #native and #source-map");
+  }
+  '
+
+  node --check unplugin-macros.js
+  node --check PackageManager.js
+  node --check index.js
+  node --check wasm.mjs
+}
+
+package() {
+  cd "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  test -s unplugin-macros.js
+  test -s PackageManager.js
+  test -s wasm.mjs
+  test -s unplugin-parcel-macros.wasm
+
+  grep -q "process.platform === 'openharmony' ? './wasm.mjs' : '#native'" unplugin-macros.js
+  grep -q "process.platform === 'openharmony' ? './wasm.mjs' : '#native'" PackageManager.js
+  grep -q "'@parcel/source-map/dist/wasm.js'" unplugin-macros.js
+  grep -q "require('@swc/wasm')" PackageManager.js
+
+  node --check unplugin-macros.js
+  node --check PackageManager.js
+  node --check index.js
+  node --check wasm.mjs
+
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  if (pkg.main !== "unplugin-macros.js") throw new Error("main must remain unplugin-macros.js");
+  if (pkg.types !== "unplugin-macros.d.ts") throw new Error("types must remain unplugin-macros.d.ts");
+  if (pkg.packageManager) throw new Error("packageManager pin must be removed");
+  if (pkg.scripts && pkg.scripts.prepublishOnly) throw new Error("prepublishOnly must be removed");
+  if (pkg.dependencies["@swc/wasm"] !== pkg.dependencies["@swc/core"]) {
+    throw new Error("@swc/wasm range must match @swc/core");
+  }
+  if (!pkg.dependencies["napi-wasm"]) throw new Error("napi-wasm dependency is missing");
+  '
+
+  test ! -e node_modules
+  test ! -e package-lock.json
+}
