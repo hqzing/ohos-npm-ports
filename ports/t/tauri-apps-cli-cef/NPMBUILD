@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+pkgname="tauri-apps-cli-cef"
+upstream="@tauri-apps/cli-cef"
+version="3.0.0-alpha.27"
+revision=1
+dist_tag="latest"
+source="https://registry.npmjs.org/@tauri-apps/cli-cef/-/cli-cef-${version}.tgz"
+sha256="92aac7bc2544db2435fc1e136980acb2be7a31875c51537653f1a4f55ab88091"
+resource "tauri_source" \
+  "https://codeload.github.com/tauri-apps/tauri/tar.gz/fe0e5155c12459f3250dd9ae5867dd627d7c8286" \
+  "7fe50f801c7a2469a09c5d1bf8175f40f6b61d6c5ca77ee359d07db02e013c8a"
+# The prerelease is published from npm gitHead fe0e5155..., one commit after
+# tauri-cef-v3.0.0-alpha.27, so derive neither the source nor its version by tag.
+bump=false
+
+slot_name="tauri-apps-cli-cef-openharmony-arm64"
+packages=(
+  "@ohos-npm-ports/${slot_name}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+
+prepare() {
+  extract_source "$build_dir/${pkgname}-${version}"
+}
+
+build() {
+  cd "$build_dir/${pkgname}-${version}"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q "@ohos-npm-ports/${slot_name}" index.js
+  grep -q "packageVersion" index.js
+  if grep -q "@tauri-apps/cli-cef-openharmony" index.js; then
+    echo "ERROR: OpenHarmony loader still references upstream platform packages" >&2
+    exit 1
+  fi
+  if find . -maxdepth 1 -name '*.node' | grep -q .; then
+    echo "ERROR: native binding must live in the OpenHarmony slot package" >&2
+    exit 1
+  fi
+  node --check index.js
+  node --check main.js
+  node --check tauri.js
+}
+
+package() {
+  cd "$build_dir/${pkgname}-${version}"
+  manifest_set_dependency optionalDependencies package.json "@ohos-npm-ports/${slot_name}" "${version}"
+  node - "${version}" "${slot_name}" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const [version, slotName] = process.argv.slice(2);
+const slotPackage = `@ohos-npm-ports/${slotName}`;
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'main.js');
+assert.equal(pkg.bin?.tauri, './tauri.js');
+assert.equal(pkg.optionalDependencies?.[slotPackage], version);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name === slotPackage) continue;
+  assert.equal(range, version, name);
+}
+const index = fs.readFileSync('index.js', 'utf8');
+assert.match(index, /process\.platform === 'openharmony'/);
+assert.ok(index.includes(slotPackage));
+assert.ok(!index.includes('@tauri-apps/cli-cef-openharmony'));
+JS
+  node --check index.js
+  node --check main.js
+  node --check tauri.js
+}
+
+slot_openharmony_arm64_prepare() {
+  extract_resource "tauri_source" "$build_dir/tauri-source"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$build_dir/tauri-source"
+  if ! rustc -vV | grep -q '^host: aarch64-unknown-linux-ohos$'; then
+    echo "ERROR: Rust host must be aarch64-unknown-linux-ohos" >&2
+    exit 1
+  fi
+  if ! grep -q '"name": "@tauri-apps/cli-cef"' packages/cli/package.json; then
+    (cd packages/cli && node ../../.scripts/ci/prepare-cli-cef-publish.js)
+  fi
+  grep -q "^version = \"${version}\"$" crates/tauri-cli/Cargo.toml
+  node - "${version}" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('packages/cli/package.json', 'utf8'));
+assert.equal(pkg.name, '@tauri-apps/cli-cef');
+assert.equal(pkg.version, process.argv[2]);
+JS
+  cargo build -p tauri-cli-node --profile release-size-optimized
+  test -s target/release-size-optimized/libtauri_cli_node.so
+  cp target/release-size-optimized/libtauri_cli_node.so "$build_dir/cli.openharmony-arm64.node"
+  node - "$build_dir/cli.openharmony-arm64.node" <<'JS'
+const assert = require('node:assert/strict');
+const binding = require(process.argv[2]);
+assert.equal(typeof binding.run, 'function');
+assert.equal(typeof binding.logError, 'function');
+JS
+}
+
+slot_openharmony_arm64_package() {
+  local package_dir="$build_dir/${slot_name}-${version}"
+  rm -rf "$package_dir"
+  mkdir -p "$package_dir"
+  cp "$build_dir/cli.openharmony-arm64.node" "$package_dir/cli.openharmony-arm64.node"
+  cat >"$package_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "main": "cli.openharmony-arm64.node",
+  "license": "Apache-2.0 OR MIT",
+  "files": [
+    "cli.openharmony-arm64.node"
+  ],
+  "engines": {
+    "node": ">= 10"
+  },
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}
+JSON
+  cd "$package_dir"
+  node - <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'cli.openharmony-arm64.node');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.deepEqual(pkg.files, ['cli.openharmony-arm64.node']);
+const binding = require('.');
+assert.equal(typeof binding.run, 'function');
+assert.equal(typeof binding.logError, 'function');
+JS
+}

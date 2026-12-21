@@ -1,0 +1,50 @@
+--- a/index.js
++++ b/index.js
+@@ -478,10 +478,11 @@
+         loadErrors.push(e)
+       }
+       try {
+-        const binding = require('@tauri-apps/cli-cef-openharmony-arm64')
+-        const bindingPackageVersion = require('@tauri-apps/cli-cef-openharmony-arm64/package.json').version
+-        if (bindingPackageVersion !== '2.11.4' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+-          throw new Error(`Native binding package version mismatch, expected 2.11.4 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
++        const binding = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-arm64')
++        const bindingPackageVersion = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-arm64/package.json').version
++        const packageVersion = require('./package.json').version
++        if (bindingPackageVersion !== packageVersion && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
++          throw new Error(`Native binding package version mismatch, expected ${packageVersion} but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
+         }
+         return binding
+       } catch (e) {
+@@ -494,10 +495,11 @@
+         loadErrors.push(e)
+       }
+       try {
+-        const binding = require('@tauri-apps/cli-cef-openharmony-x64')
+-        const bindingPackageVersion = require('@tauri-apps/cli-cef-openharmony-x64/package.json').version
+-        if (bindingPackageVersion !== '2.11.4' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+-          throw new Error(`Native binding package version mismatch, expected 2.11.4 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
++        const binding = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-x64')
++        const bindingPackageVersion = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-x64/package.json').version
++        const packageVersion = require('./package.json').version
++        if (bindingPackageVersion !== packageVersion && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
++          throw new Error(`Native binding package version mismatch, expected ${packageVersion} but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
+         }
+         return binding
+       } catch (e) {
+@@ -510,10 +512,11 @@
+         loadErrors.push(e)
+       }
+       try {
+-        const binding = require('@tauri-apps/cli-cef-openharmony-arm')
+-        const bindingPackageVersion = require('@tauri-apps/cli-cef-openharmony-arm/package.json').version
+-        if (bindingPackageVersion !== '2.11.4' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
+-          throw new Error(`Native binding package version mismatch, expected 2.11.4 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
++        const binding = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-arm')
++        const bindingPackageVersion = require('@ohos-npm-ports/tauri-apps-cli-cef-openharmony-arm/package.json').version
++        const packageVersion = require('./package.json').version
++        if (bindingPackageVersion !== packageVersion && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
++          throw new Error(`Native binding package version mismatch, expected ${packageVersion} but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`)
+         }
+         return binding
+       } catch (e) {
