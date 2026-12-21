@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+pkgname="harperfast-fulltext"
+upstream="@harperfast/fulltext"
+version="0.9.1"
+revision=1
+source="https://registry.npmjs.org/@harperfast/fulltext/-/fulltext-${version}.tgz"
+sha256="bc4d4b080fb12a376906ea25d737abc4a1cf3c96e4a5a71f710335efb437c39f"
+resource "upstream" \
+  "https://codeload.github.com/HarperFast/fulltext/tar.gz/refs/tags/v${version}" \
+  "65de833ab9b889908405fafa1db0110a61618d24edc0e408a5f2c0472a10327a"
+dist_tag="latest"
+
+slot_name="harperfast-fulltext-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/source"
+target_dir="$NPMBUILD_WORK_DIR/target"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+
+prepare() {
+  # The npm tarball is the binary-free JavaScript facade republished below.
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Teach the loader about OpenHarmony while keeping upstream desktop
+  # platform package names and accepting the npm-ports revision suffix.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+
+  grep -q "platform === 'openharmony'" dist/load-addon.js
+  grep -q "@ohos-npm-ports/harperfast-fulltext-\${triple}" dist/load-addon.js
+  grep -q "@harperfast/fulltext-\${triple}" dist/load-addon.js
+  grep -q "revisionMatch !== null" dist/load-addon.js
+
+  node --check dist/load-addon.js
+  node --check dist/native.js
+  node --check dist/codec.js
+  node --check dist/catalog.js
+  node --check dist/errors.js
+  node --check dist/invoke.js
+  node --check dist/publication.js
+  node --check dist/telemetry.js
+
+  slot_package="$slot_package" version="$version" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { platformTriple, platformPackageName } from './dist/load-addon.js';
+import { FulltextError } from './dist/errors.js';
+
+assert.equal(platformTriple({ platform: 'openharmony', architecture: 'arm64' }), 'openharmony-arm64');
+assert.equal(
+  platformPackageName('openharmony-arm64'),
+  '@ohos-npm-ports/harperfast-fulltext-openharmony-arm64',
+);
+assert.equal(platformPackageName('linux-x64-gnu'), '@harperfast/fulltext-linux-x64-gnu');
+assert.equal(platformPackageName('linux-arm64-gnu'), '@harperfast/fulltext-linux-arm64-gnu');
+assert.equal(platformPackageName('darwin-arm64'), '@harperfast/fulltext-darwin-arm64');
+assert.equal(platformPackageName('win32-x64-msvc'), '@harperfast/fulltext-win32-x64-msvc');
+assert.throws(
+  () => platformTriple({ platform: 'freebsd', architecture: 'x64' }),
+  (error) => error instanceof FulltextError && error.code === 'E_NATIVE_ADDON_NOT_FOUND',
+);
+
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.optionalDependencies[process.env.slot_package], process.env.version);
+for (const name of [
+  '@harperfast/fulltext-darwin-arm64',
+  '@harperfast/fulltext-linux-arm64-gnu',
+  '@harperfast/fulltext-linux-x64-gnu',
+  '@harperfast/fulltext-win32-x64-msvc',
+]) {
+  assert.equal(pkg.optionalDependencies[name], process.env.version, `unexpected pinned version for ${name}`);
+}
+for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[lifecycle], undefined, `install lifecycle script must not be published: ${lifecycle}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  # The main package stays a binary-free facade; the addon lives in the
+  # OpenHarmony platform slot package.
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle native addons' >&2
+    exit 1
+  fi
+  test -f dist/native.js
+  test -f dist/native.d.ts
+  test -f dist/load-addon.js
+  test -f examples/basic.mjs
+
+  grep -q "platform === 'openharmony'" dist/load-addon.js
+  grep -q "@ohos-npm-ports/harperfast-fulltext-\${triple}" dist/load-addon.js
+  grep -q "@harperfast/fulltext-\${triple}" dist/load-addon.js
+  grep -q "revisionMatch !== null" dist/load-addon.js
+
+  slot_package="$slot_package" version="$version" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.optionalDependencies[process.env.slot_package], process.env.version);
+assert.equal(pkg.optionalDependencies['@harperfast/fulltext-linux-arm64-gnu'], process.env.version);
+assert.ok(pkg.files.includes('dist/'));
+assert.ok(pkg.files.includes('examples/'));
+assert.deepEqual(Object.keys(pkg.exports), ['./native']);
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  extract_resource "upstream" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo test --locked --release --all-features --lib -j "${CARGO_BUILD_JOBS:-2}"
+  cargo build --locked --release --features node-api -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$target_dir/release/libharper_fulltext.so"
+}
+
+slot_openharmony_arm64_package() {
+  local addon_file="$slot_package_dir/fulltext.openharmony-arm64.node"
+
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$target_dir/release/libharper_fulltext.so" "$addon_file"
+  chmod 0644 "$addon_file"
+  llvm-strip --strip-all "$addon_file"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "./fulltext.openharmony-arm64.node",
+  "exports": {
+    ".": "./fulltext.openharmony-arm64.node",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "fulltext.openharmony-arm64.node",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  }
+}
+EOF
+
+  test -s "$addon_file"
+  test -s "$slot_package_dir/package.json"
+  grep -q '"os": \[' "$slot_package_dir/package.json"
+  grep -q '"openharmony"' "$slot_package_dir/package.json"
+  grep -q '"cpu": \[' "$slot_package_dir/package.json"
+  grep -q '"arm64"' "$slot_package_dir/package.json"
+  grep -q 'fulltext.openharmony-arm64.node' "$slot_package_dir/package.json"
+
+  node --input-type=module - "$addon_file" "$version" <<'NODE'
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const addon = require(process.argv[2]);
+const info = addon.runtimeInfo();
+assert.equal(info.packageVersion, process.argv[3]);
+assert.equal(info.tantivyVersion, '0.27.0');
+assert.equal(info.nativeAbiVersion, 17);
+assert.equal(info.queryApiVersion, 10);
+assert.equal(info.telemetryApiVersion, 1);
+assert.deepEqual(info.storageBackends, ['native']);
+for (const name of [
+  '__nativeConfigureRuntime',
+  '__nativeValidateOpen',
+  '__nativeInspect',
+  '__nativeReset',
+  '__nativeOpen',
+  '__nativeOpenReader',
+  '__nativeApply',
+  '__nativeCommit',
+  '__nativePublish',
+  '__nativeReload',
+  '__nativeSearch',
+  '__nativeTraceMatches',
+  '__nativeClose',
+  '__nativeStatus',
+  '__nativeCreateTelemetry',
+  '__nativeTelemetry',
+  '__nativeConfigureTelemetry',
+]) {
+  assert.equal(typeof addon[name], 'function', `missing native export: ${name}`);
+}
+assert.equal(Object.keys(addon).some((name) => name.startsWith('__test')), false);
+NODE
+}

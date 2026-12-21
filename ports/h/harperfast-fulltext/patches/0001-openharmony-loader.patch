@@ -1,0 +1,36 @@
+--- a/dist/load-addon.js
++++ b/dist/load-addon.js
+@@ -33,6 +33,9 @@
+ export function platformTriple(runtime = {}) {
+     const platform = runtime.platform ?? process.platform;
+     const architecture = runtime.architecture ?? process.arch;
++    if (platform === 'openharmony') {
++        return `openharmony-${architecture}`;
++    }
+     if (platform === 'linux') {
+         return `linux-${architecture}-${(runtime.glibc ?? usesGlibc()) ? 'gnu' : 'musl'}`;
+     }
+@@ -45,7 +48,10 @@
+     throw new FulltextError('E_NATIVE_ADDON_NOT_FOUND', `Fulltext does not provide a native artifact for ${platform}-${architecture}`);
+ }
+ export function platformPackageName(triple) {
+-    return `${packageManifest.name}-${triple}`;
++    if (triple.startsWith('openharmony-')) {
++        return `@ohos-npm-ports/harperfast-fulltext-${triple}`;
++    }
++    return `@harperfast/fulltext-${triple}`;
+ }
+ function usesGlibc() {
+     if (runtimeUsesGlibc !== undefined) {
+@@ -101,7 +107,10 @@
+ }
+ function validateAddon(addon, artifactPath) {
+     const info = addon.runtimeInfo();
+-    if (info.packageVersion !== packageManifest.version) {
++    const revisionMatch = /^(.+)-(\d+)$/.exec(packageManifest.version);
++    const compatiblePackageVersion = info.packageVersion === packageManifest.version ||
++        (revisionMatch !== null && info.packageVersion === revisionMatch[1]);
++    if (!compatiblePackageVersion) {
+         throw new FulltextError('E_NATIVE_CAPABILITY_MISMATCH', `Fulltext package ${packageManifest.version} cannot load native package ${info.packageVersion} from ${artifactPath}`);
+     }
+     if (info.nativeAbiVersion !== expectedNativeAbiVersion) {
