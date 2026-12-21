@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+pkgname="julusian-jpeg-turbo"
+upstream="@julusian/jpeg-turbo"
+version="3.2.0"
+revision=1
+source="https://registry.npmjs.org/@julusian/jpeg-turbo/-/jpeg-turbo-${version}.tgz"
+sha256="4f84081680176e74d8ca5b6800f5af09aa93220055a1d725eb654145d1b2cd6e"
+libjpeg_turbo_version="3.1.4.1"
+resource "libjpeg_turbo" \
+  "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${libjpeg_turbo_version}/libjpeg-turbo-${libjpeg_turbo_version}.tar.gz" \
+  "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022"
+resource "upstream" \
+  "https://codeload.github.com/Julusian/node-jpeg-turbo/tar.gz/refs/tags/v${version}" \
+  "9ab99ec38313418ed168b09ccd09b7a4d7b38dec18d60ca08ce8e19d31315c8e"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  # The build needs CMake for the pinned libjpeg-turbo source and patchelf to
+  # replace its desktop RUNPATH with an $ORIGIN-relative one.
+  brew install -y cmake patchelf
+  extract_source "$package_dir"
+  extract_resource "libjpeg_turbo" "$NPMBUILD_WORK_DIR/libjpeg-turbo-${libjpeg_turbo_version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local libjpeg_source_dir="$NPMBUILD_WORK_DIR/libjpeg-turbo-${libjpeg_turbo_version}"
+  local libjpeg_build_dir="$NPMBUILD_WORK_DIR/libjpeg-turbo-build"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local prebuild_dir="$package_dir/prebuilds/jpeg-turbo-openharmony-arm64"
+  local brew_prefix jobs
+
+  cd "$package_dir"
+
+  # The pinned resource must match the libjpeg-turbo version requested by the
+  # upstream CMake build, so an upstream requirement change fails loudly.
+  grep -q "set(libjpeg-turbo_version \"${libjpeg_turbo_version}\")" CMakeLists.txt
+
+  # Build libjpeg-turbo from source for OpenHarmony instead of fetching it from
+  # inside the upstream CMake ExternalProject. Upstream enables shared
+  # libturbojpeg on Unix and requires the NEON SIMD implementation.
+  cmake -S "$libjpeg_source_dir" -B "$libjpeg_build_dir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_SHARED=ON \
+    -DENABLE_STATIC=OFF \
+    -DWITH_TURBOJPEG=ON \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DREQUIRE_SIMD=ON
+  jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')"
+  cmake --build "$libjpeg_build_dir" --target turbojpeg --parallel "$jobs"
+  grep -q 'WITH_SIMD:BOOL=ON' "$libjpeg_build_dir/CMakeCache.txt"
+  test -s "$libjpeg_build_dir/libturbojpeg.so.0"
+
+  # Fetch node-addon-api headers and pkg-prebuilds without running upstream's
+  # install script, which would try to verify or download a prebuilt binary.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+
+  # Compile the N-API addon with the OpenHarmony clang targeting
+  # aarch64-unknown-linux-ohos. Static libc++ keeps the addon independent of a
+  # separately installed C++ runtime; $ORIGIN resolves the bundled libturbojpeg.
+  brew_prefix="$(brew --prefix)"
+  mkdir -p "$prebuild_dir"
+  clang++ -shared -fPIC -std=c++17 -O2 -DNAPI_VERSION=10 \
+    -I"$brew_prefix/include/node" \
+    -I"$package_dir/node_modules/node-addon-api" \
+    -I"$libjpeg_source_dir/src" \
+    -I"$libjpeg_build_dir" \
+    "$package_dir/src/buffersize.cc" \
+    "$package_dir/src/compress.cc" \
+    "$package_dir/src/decompress.cc" \
+    "$package_dir/src/enums.cc" \
+    "$package_dir/src/util.cc" \
+    "$package_dir/src/exports.cc" \
+    -L"$libjpeg_build_dir" -lturbojpeg \
+    -static-libstdc++ \
+    -Wl,-rpath,'$ORIGIN' \
+    -o "$prebuild_dir/node-napi-v10.node"
+  cp "$libjpeg_build_dir/libturbojpeg.so.0" "$prebuild_dir/libturbojpeg.so.0"
+
+  # libjpeg-turbo configures a desktop RUNPATH; make both shipped ELF files
+  # locate each other relative to the installed prebuild directory.
+  patchelf --set-rpath '$ORIGIN' "$prebuild_dir/node-napi-v10.node"
+  patchelf --set-rpath '$ORIGIN' "$prebuild_dir/libturbojpeg.so.0"
+  llvm-strip --strip-all "$prebuild_dir/node-napi-v10.node" "$prebuild_dir/libturbojpeg.so.0"
+  chmod 0644 "$prebuild_dir/node-napi-v10.node" "$prebuild_dir/libturbojpeg.so.0"
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$prebuild_dir"
+
+  # Verify that pkg-prebuilds selects the packaged OpenHarmony prebuild and
+  # that the addon loads through the upstream entry point.
+  node -e '
+  const assert = require("node:assert/strict");
+  const path = require("node:path");
+  const load = require("pkg-prebuilds");
+  const options = require("./binding-options");
+  const resolved = load.resolve(process.cwd(), options, false, true);
+  assert.equal(
+    path.relative(process.cwd(), resolved),
+    path.join("prebuilds", "jpeg-turbo-openharmony-arm64", "node-napi-v10.node")
+  );
+  const jpg = require("./");
+  const encoded = jpg.compressSync(Buffer.alloc(16 * 16 * 3), {
+    width: 16,
+    height: 16,
+    format: jpg.FORMAT_BGR,
+    subsampling: jpg.SAMP_444,
+  });
+  const decoded = jpg.decompressSync(encoded, { format: jpg.FORMAT_BGR });
+  assert.equal(decoded.width, 16);
+  assert.equal(decoded.height, 16);
+  '
+
+  # Run the complete upstream test suite from the matching source tag against
+  # the freshly built addon.
+  cp -R "$upstream_dir/tests" "$package_dir/tests"
+  test -f "$package_dir/tests/github_logo.jpg"
+  node --test tests/*.spec.js
+  rm -rf "$package_dir/tests"
+
+  # The published package ships the prebuild and must not download or compile
+  # during installation. Yarn 4 has no OpenHarmony release, so drop its pin.
+  rm -rf "$package_dir/node_modules" "$package_dir/package-lock.json"
+  manifest_remove_script package.json install
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  delete pkg.packageManager;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local platform
+
+  cd "$package_dir"
+
+  test ! -e build
+  test ! -d node_modules
+  test ! -e tests
+  test -s prebuilds/jpeg-turbo-openharmony-arm64/node-napi-v10.node
+  test -s prebuilds/jpeg-turbo-openharmony-arm64/libturbojpeg.so.0
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Keep the verified upstream desktop prebuilds while adding OpenHarmony.
+  for platform in \
+    darwin-arm64 \
+    darwin-x64 \
+    linux-arm \
+    linux-arm64 \
+    linux-x64 \
+    linux-x64-musl \
+    openharmony-arm64 \
+    win32-arm64 \
+    win32-ia32 \
+    win32-x64
+  do
+    test -s "prebuilds/jpeg-turbo-${platform}/node-napi-v10.node"
+  done
+
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/jpeg-turbo-openharmony-arm64
+
+  node --check index.js
+  node --check binding-options.js
+
+  node -e '
+  const assert = require("node:assert/strict");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const pkg = require("./package.json");
+  const options = require("./binding-options");
+
+  assert.equal(pkg.main, "./index.js");
+  assert.equal(pkg.types, "./module.d.ts");
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes("/prebuilds"), "prebuilds must be published");
+  assert.equal(pkg.scripts?.install, undefined, "install script must be removed");
+  assert.equal("packageManager" in pkg, false, "packageManager pin must be removed");
+  assert.ok(pkg.dependencies?.["pkg-prebuilds"], "pkg-prebuilds runtime dependency is missing");
+  assert.ok(pkg.dependencies?.["node-addon-api"], "node-addon-api dependency must remain for source builds");
+
+  assert.equal(options.name, "jpeg-turbo");
+  assert.deepEqual(options.napi_versions, [10]);
+  const expected = path.join(
+    "prebuilds",
+    `${options.name}-openharmony-arm64`,
+    `node-napi-v${options.napi_versions[0]}.node`
+  );
+  assert.ok(fs.existsSync(expected), `loader expects missing prebuild: ${expected}`);
+  assert.ok(fs.existsSync(path.join("prebuilds", "jpeg-turbo-openharmony-arm64", "libturbojpeg.so.0")));
+  '
+}
