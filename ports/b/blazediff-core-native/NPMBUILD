@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+pkgname="blazediff-core-native"
+upstream="@blazediff/core-native"
+version="8.1.3"
+revision=1
+source="https://registry.npmjs.org/@blazediff/core-native/-/core-native-${version}.tgz"
+sha256="3c35ea6db03e32df9a18982602b256138cce1e0741ff78eef3d68f14c3020ae2"
+dist_tag="latest"
+
+resource "upstream" \
+  "https://codeload.github.com/teimurjan/blazediff/tar.gz/refs/tags/@blazediff/core-native@${version}" \
+  "4dfec5612a66f28306242254807d539659969c1d337730e7a65286a3e871caff"
+resource "libjpeg_turbo" \
+  "https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/af9c1c268520a29adf98cad5138dafe612b3d318" \
+  "01ffa0ee8dfac5c92446b8ed2ea21badd5f490afc594ef1b28758297e9b3ca39"
+resource "libspng" \
+  "https://codeload.github.com/randy408/libspng/tar.gz/adc94393dbeddf9e027d1b2dfff7c1bab975224e" \
+  "083fbbfd1519d92dee2d1a433874b6960ff948b1b3a178ce681c072cba9bb39c"
+resource "miniz" \
+  "https://codeload.github.com/richgel999/miniz/tar.gz/174573d60290f447c13a2b1b3405de2b96e27d6c" \
+  "3cb61250e4ec1890423273fe58752f1e63d9a6d0c3b58dea61e6fe6c82d6d349"
+
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/upstream"
+slot_dir_name="openharmony-arm64"
+slot_package_name="@ohos-npm-ports/${pkgname}-${slot_dir_name}"
+
+packages=(
+  "${slot_package_name}:slots/${slot_dir_name}/build/${pkgname}-${slot_dir_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v patch >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null 2>&1
+
+  local vendor_dir="$source_dir/crates/blazediff-shared/vendor"
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+  extract_resource "libjpeg_turbo" "$vendor_dir/libjpeg-turbo"
+  extract_resource "libspng" "$vendor_dir/libspng"
+  extract_resource "miniz" "$vendor_dir/miniz"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-4}"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-build.patch"
+  grep -q 'target_env == "ohos"' crates/blazediff-shared/build.rs
+  grep -q 'CMAKE_INSTALL_LIBDIR' crates/blazediff-shared/build.rs
+  grep -q 'default = \["rust-backend"\]' crates/blazediff-png/Cargo.toml
+
+  cargo build --manifest-path crates/Cargo.toml --locked --release -p blazediff -j "$jobs"
+  CARGO_TARGET_DIR="$source_dir/crates/target-napi" \
+    cargo build --manifest-path crates/Cargo.toml --locked --release -p blazediff --features napi --lib -j "$jobs"
+  cargo test --manifest-path crates/Cargo.toml --locked --release -p blazediff --lib --tests -j "$jobs"
+
+  test -s crates/target/release/blazediff
+  test -s crates/target-napi/release/libblazediff.so
+  cp crates/target/release/blazediff "$main_build_dir/blazediff"
+  cp crates/target-napi/release/libblazediff.so "$main_build_dir/blazediff.node"
+  chmod 0755 "$main_build_dir/blazediff"
+  chmod 0644 "$main_build_dir/blazediff.node"
+  llvm-strip --strip-all "$main_build_dir/blazediff" "$main_build_dir/blazediff.node"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  manifest_set_dependency optionalDependencies package.json "$slot_package_name" "$version"
+  grep -Fq '"openharmony-arm64"' dist/index.js
+  grep -Fq '"openharmony-arm64"' dist/index.mjs
+  grep -Fq "$slot_package_name" dist/index.js
+  grep -Fq "$slot_package_name" dist/index.mjs
+  node --check dist/index.js
+  node --check dist/index.mjs
+
+  node - "$main_build_dir/blazediff" "$main_build_dir/blazediff.node" "$source_dir/fixtures" <<'JS'
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+const [cli, addon, fixtures] = process.argv.slice(2);
+const binding = require(addon);
+assert.equal(typeof binding.diff, 'function');
+const a = path.join(fixtures, 'pixelmatch', '1a.png');
+const b = path.join(fixtures, 'pixelmatch', '1b.png');
+const native = binding.diff({ path: a }, { path: b }, null, {});
+assert.equal(native.kind, 'compared');
+assert.equal(native.identical, false);
+assert.ok(native.count > 0);
+const identical = spawnSync(cli, [a, a, '--json'], { encoding: 'utf8' });
+assert.equal(identical.status, 0, identical.stderr);
+assert.equal(JSON.parse(identical.stdout).identical, true);
+const changed = spawnSync(cli, [a, b, '--json'], { encoding: 'utf8' });
+assert.equal(changed.status, 1, changed.stderr);
+assert.deepEqual(JSON.parse(changed.stdout), native);
+const missing = spawnSync(cli, [a, path.join(fixtures, 'missing.png'), '--json'], { encoding: 'utf8' });
+assert.equal(missing.status, 2, missing.stderr);
+assert.equal(JSON.parse(missing.stderr).kind, 'io-error');
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -f dist/index.js
+  test -f dist/index.mjs
+  test -f dist/index.d.ts
+  node --check dist/index.js
+  node --check dist/index.mjs
+
+  node - "$version" "$slot_package_name" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const slotPackageName = process.argv[3];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.module, 'dist/index.mjs');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.equal(pkg.dependencies['@blazediff/contract'], '1.0.1');
+assert.equal(pkg.optionalDependencies[slotPackageName], version);
+for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64']) {
+  const name = `@blazediff/core-native-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `missing or drifted optional dependency ${name}`);
+}
+for (const file of ['dist/index.js', 'dist/index.mjs']) {
+  const source = fs.readFileSync(file, 'utf8');
+  assert.ok(source.includes('"openharmony-arm64": {'), `${file} lacks the OpenHarmony platform mapping`);
+  assert.ok(source.includes(slotPackageName), `${file} does not reference ${slotPackageName}`);
+}
+assert.equal(fs.existsSync('blazediff.node'), false, 'main package must not bundle a platform binary');
+JS
+}
+
+slot_openharmony_arm64_build() {
+  local slot_output_dir="$NPMBUILD_WORK_DIR/${pkgname}-${slot_dir_name}-${version}"
+  test -s "$main_build_dir/blazediff"
+  test -s "$main_build_dir/blazediff.node"
+
+  rm -rf "$slot_output_dir"
+  mkdir -p "$slot_output_dir"
+  cp "$main_build_dir/blazediff" "$slot_output_dir/blazediff"
+  cp "$main_build_dir/blazediff.node" "$slot_output_dir/blazediff.node"
+  chmod 0755 "$slot_output_dir/blazediff"
+  chmod 0644 "$slot_output_dir/blazediff.node"
+
+  cat >"$slot_output_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "blazediff.node",
+  "bin": {
+    "blazediff": "./blazediff"
+  },
+  "files": ["blazediff", "blazediff.node"],
+  "license": "MIT",
+  "engines": {
+    "node": ">= 20"
+  }
+}
+EOF
+}
+
+slot_openharmony_arm64_package() {
+  local slot_output_dir="$NPMBUILD_WORK_DIR/${pkgname}-${slot_dir_name}-${version}"
+  test -d "$slot_output_dir"
+  test -s "$slot_output_dir/blazediff"
+  test -s "$slot_output_dir/blazediff.node"
+  test -x "$slot_output_dir/blazediff"
+  test ! -x "$slot_output_dir/blazediff.node"
+
+  node - "$slot_output_dir" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, 'blazediff.node');
+assert.deepEqual(pkg.bin, { blazediff: './blazediff' });
+assert.deepEqual(pkg.files, ['blazediff', 'blazediff.node']);
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit`);
+  assert.equal(header[5], 1, `${file} is not little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64`);
+}
+const addon = path.join(root, 'blazediff.node');
+const cli = path.join(root, 'blazediff');
+assertAarch64Elf(addon);
+assertAarch64Elf(cli);
+const addonBytes = fs.readFileSync(addon);
+assert.ok(addonBytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(!addonBytes.includes(Buffer.from('libz.so')), 'binding must not link the dynamic libz.so');
+const cliBytes = fs.readFileSync(cli);
+assert.ok(!cliBytes.includes(Buffer.from('libz.so')), 'CLI must not link the dynamic libz.so');
+
+const binding = require(addon);
+assert.equal(typeof binding.diff, 'function');
+const a = { data: new Uint8Array(2 * 2 * 4).fill(255), width: 2, height: 2 };
+const b = { data: new Uint8Array(2 * 2 * 4).fill(255), width: 2, height: 2 };
+b.data[0] = 0;
+b.data[1] = 0;
+b.data[2] = 0;
+const same = binding.diff({ image: a }, { image: { ...a, data: new Uint8Array(a.data) } }, null, {});
+assert.equal(same.kind, 'compared');
+assert.equal(same.identical, true);
+const changed = binding.diff({ image: a }, { image: b }, null, {});
+assert.equal(changed.kind, 'compared');
+assert.equal(changed.identical, false);
+assert.equal(changed.count, 1);
+
+const versionRun = spawnSync(cli, ['--version'], { encoding: 'utf8' });
+assert.equal(versionRun.status, 0, versionRun.stderr);
+assert.match(versionRun.stdout, new RegExp(`\\b${version.replace(/\./g, '\\.')}\\b`));
+const helpRun = spawnSync(cli, ['--help'], { encoding: 'utf8' });
+assert.equal(helpRun.status, 0, helpRun.stderr);
+assert.match(helpRun.stdout, /Usage: blazediff/);
+JS
+}

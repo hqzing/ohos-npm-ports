@@ -1,0 +1,26 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -69,6 +69,10 @@
+     packageName: "@blazediff/core-native-linux-x64",
+     packageDir: "core-native-linux-x64"
+   },
++  "openharmony-arm64": {
++    packageName: "@ohos-npm-ports/blazediff-core-native-openharmony-arm64",
++    packageDir: "blazediff-core-native-openharmony-arm64"
++  },
+   "win32-arm64": {
+     packageName: "@blazediff/core-native-win32-arm64",
+     packageDir: "core-native-win32-arm64"
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -30,6 +30,10 @@
+     packageName: "@blazediff/core-native-linux-x64",
+     packageDir: "core-native-linux-x64"
+   },
++  "openharmony-arm64": {
++    packageName: "@ohos-npm-ports/blazediff-core-native-openharmony-arm64",
++    packageDir: "blazediff-core-native-openharmony-arm64"
++  },
+   "win32-arm64": {
+     packageName: "@blazediff/core-native-win32-arm64",
+     packageDir: "core-native-win32-arm64"

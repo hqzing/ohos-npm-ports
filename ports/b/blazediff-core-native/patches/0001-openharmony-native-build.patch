@@ -1,0 +1,49 @@
+--- a/crates/blazediff-shared/build.rs
++++ b/crates/blazediff-shared/build.rs
+@@ -36,10 +36,12 @@
+     //   - Windows targets (no system zlib)
+     //   - Cross-compiling to Linux from a non-Linux host (e.g. maturin --zig
+     //     from macOS - zig ships glibc but not zlib headers)
++    //   - OpenHarmony targets (no libz.so on the default runtime path)
+     //   - Explicit override via BLAZEDIFF_FORCE_MINIZ=1
+     let cross_to_linux = target_os == "linux" && !host.contains("linux");
+     let force_miniz = env::var("BLAZEDIFF_FORCE_MINIZ").is_ok();
+-    let use_miniz = target_os == "windows" || cross_to_linux || force_miniz;
++    let use_miniz =
++        target_os == "windows" || cross_to_linux || target_env == "ohos" || force_miniz;
+
+     let miniz_include = if use_miniz {
+         Some(build_miniz(static_crt))
+@@ -72,7 +74,8 @@
+     let mut config = cmake::Config::new(&src_dir);
+     config
+         .define("BUILD_SHARED_LIBS", "OFF")
+-        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON");
++        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
++        .define("CMAKE_INSTALL_LIBDIR", "lib");
+     if static_crt {
+         config.define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded");
+     }
+@@ -154,7 +157,8 @@
+         // MSVC-STL/clang version mismatch fail the Windows cross-build on a
+         // test binary we never run.
+         .define("WITH_TESTS", "OFF")
+-        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON");
++        .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
++        .define("CMAKE_INSTALL_LIBDIR", "lib");
+     if static_crt {
+         config.define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreaded");
+     }
+--- a/crates/blazediff-png/Cargo.toml
++++ b/crates/blazediff-png/Cargo.toml
+@@ -56,7 +56,9 @@
+ console_error_panic_hook = { version = "0.1", optional = true }
+
+ [features]
+-default = ["zlib-backend"]
++# OpenHarmony port: use the pure-Rust deflate backend so native artifacts do
++# not depend on the runtime's dynamic libz.so.
++default = ["rust-backend"]
+ # Exact spng parity via the same C zlib spng links + libdeflate fast path.
+ zlib-backend = ["dep:libz-sys", "dep:libdeflater"]
+ # Pure-Rust deflate for C-free native builds.
