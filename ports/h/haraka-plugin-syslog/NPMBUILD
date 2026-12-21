@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+pkgname="haraka-plugin-syslog"
+upstream="haraka-plugin-syslog"
+version="2.1.1"
+revision=1
+source="https://registry.npmjs.org/haraka-plugin-syslog/-/haraka-plugin-syslog-${version}.tgz"
+sha256="8293598bde5a8e3faa2d0219f0dd1b9205f3a7b06eb9e42b5cc7c34d999763c4"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_file="prebuilds/openharmony-arm64/${pkgname}.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships prebuilt addons for Linux only and has no OpenHarmony build.
+  # Build the N-API syslog(3) addon from source with the container's OHOS
+  # toolchain and place it in the node-gyp-build OpenHarmony slot.
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  node-gyp rebuild --jobs=max
+
+  test -s build/Release/syslog.node
+  llvm-strip --strip-all build/Release/syslog.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/syslog.node "$prebuild_file"
+  chmod 0644 "$prebuild_file"
+
+  # node-gyp-build prefers build/Release over prebuilds/. Remove the local build
+  # tree so resolution checks exercise the layout that npm publishes.
+  rm -rf build
+
+  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
+  case "$resolved_path" in
+    */"$prebuild_file") ;;
+    *)
+      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+      exit 1
+      ;;
+  esac
+
+  # Real native loading and addon API smoke checks from the packaged layout.
+  node - "$resolved_path" <<'NODE'
+const assert = require('node:assert/strict');
+const posix = require(process.argv[2]);
+for (const name of ['openlog', 'syslog', 'closelog']) {
+  assert.equal(typeof posix[name], 'function', `missing native export ${name}`);
+}
+assert.equal(posix.level.LOG_EMERG, 0);
+assert.equal(posix.level.LOG_DEBUG, 7);
+assert.equal(posix.facility.LOG_MAIL, 16);
+assert.equal(posix.option.LOG_PID, 1);
+assert.throws(() => posix.syslog('x', 'y'), TypeError);
+assert.throws(() => posix.openlog('x'), TypeError);
+posix.openlog('haraka-port-build', posix.option.LOG_PID, posix.facility.LOG_MAIL);
+posix.syslog(posix.level.LOG_INFO, 'OpenHarmony syslog native addon build check');
+posix.closelog();
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -f "$prebuild_file"
+  test -s "$prebuild_file"
+  test ! -L "$prebuild_file"
+  test ! -e build
+
+  # Preserve every upstream desktop prebuild for non-OpenHarmony consumers.
+  for file in \
+    prebuilds/linux-arm64/haraka-plugin-syslog.glibc.node \
+    prebuilds/linux-x64/haraka-plugin-syslog.glibc.node \
+    prebuilds/linux-x64/haraka-plugin-syslog.musl.node
+  do
+    test -s "$file"
+  done
+
+  node - "$prebuild_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = require('./package.json');
+assert.equal(pkg.main, './index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, true);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds'),
+  'prebuilds directory must remain published');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency is required');
+assert.equal(pkg.scripts?.install, 'node-gyp-build || echo native syslog not built, use transport=udp or tcp');
+
+const prebuild = path.resolve(process.argv[2]);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(prebuild, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const resolved = require('node-gyp-build').resolve(process.cwd());
+assert.equal(path.resolve(resolved), path.resolve(prebuild),
+  `node-gyp-build resolved unexpected path: ${resolved}`);
+const posix = require(prebuild);
+assert.equal(typeof posix.openlog, 'function');
+assert.equal(typeof posix.syslog, 'function');
+assert.equal(typeof posix.closelog, 'function');
+NODE
+  node --check index.js
+  node --check lib/transport.js
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import * as plugin from './index.js';
+import { FACILITIES, SEVERITIES, NetworkTransport, loadNative } from './lib/transport.js';
+for (const name of ['register', 'init_syslog', 'get_transport', 'get_facility', 'load_syslog_ini', 'syslog']) {
+  assert.equal(typeof plugin[name], 'function', `missing plugin export ${name}`);
+}
+assert.equal(FACILITIES.MAIL, 2);
+assert.equal(SEVERITIES.WARNING, 4);
+const posix = loadNative();
+assert.ok(posix, 'native addon must load from the packaged OpenHarmony prebuild');
+const transport = new NetworkTransport('udp', { ident: 'haraka', facility: 'MAIL', pid: true });
+const when = new Date(Date.UTC(2026, 0, 5, 9, 4, 3));
+const message = transport.format_message('WARNING', 'hello', when);
+transport.close();
+assert.match(message, /^<20>1 2026-01-05T09:04:03\.000Z \S+ haraka \d+ - - hello$/);
+NODE
+}
