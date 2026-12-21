@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+pkgname="node-zopfli-es"
+upstream="node-zopfli-es"
+version="2.0.6"
+revision=1
+source="https://registry.npmjs.org/node-zopfli-es/-/node-zopfli-es-2.0.6.tgz"
+sha256="8a9baf553c3cde155ebbcd74a069833263a4a11f9e8d1d0b2724e7e011def098"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships desktop prebuilt binaries plus binding.gyp, and relies on
+  # install-time node-gyp compilation. Build the N-API addon from the bundled
+  # zopfli sources for the OpenHarmony arm64 host and publish that binding.
+  npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-package-lock
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+  local nodedir
+  nodedir="$(brew --prefix)"
+  if [ -d "${nodedir}/include/node" ]; then
+    node-gyp rebuild --jobs=max --nodedir="$nodedir"
+  else
+    node-gyp rebuild --jobs=max
+  fi
+
+  # binding.gyp's action_after_build copies Release/zopfli.node into lib/binding.
+  test -s lib/binding/zopfli.node
+  llvm-strip --strip-all lib/binding/zopfli.node
+  chmod 0644 lib/binding/zopfli.node
+  test -s lib/binding/zopfli.node
+  test ! -L lib/binding/zopfli.node
+
+  # Keep install-time compilation for desktop platforms, while OpenHarmony
+  # arm64 uses the source-built binding shipped in this package.
+  install -m 0644 "$port_dir/install.cjs" lib/install.cjs
+  manifest_clear_scripts package.json
+  node - package.json <<'NODE'
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.scripts = { install: 'node lib/install.cjs' };
+delete pkg.allowScripts;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  grep -q "require('./binding/zopfli.node')" lib/binding.cjs
+  grep -q "process.platform === 'openharmony'" lib/install.cjs
+  grep -q "process.arch === 'arm64'" lib/install.cjs
+  grep -q "node-gyp/bin/node-gyp.js" lib/install.cjs
+
+  node --input-type=module - "$package_dir" <<'NODE'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
+
+const root = process.argv[2];
+const manifestPath = join(root, 'package.json');
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+assert.equal(pkg.main, 'lib/zopfli.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, true);
+assert.deepEqual(pkg.scripts, { install: 'node lib/install.cjs' });
+assert.equal(Object.hasOwn(pkg, 'allowScripts'), false);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['bin', 'lib', 'src', 'zopfli', 'binding.gyp']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+for (const dependency of ['commander', 'node-addon-api', 'node-gyp']) {
+  assert.ok(pkg.dependencies?.[dependency], `runtime dependency ${dependency} must remain`);
+}
+
+const bindingPath = join(root, 'lib/binding/zopfli.node');
+const bindingStat = lstatSync(bindingPath);
+assert.ok(bindingStat.isFile() && !bindingStat.isSymbolicLink() && bindingStat.size > 0);
+assert.equal(bindingStat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = openSync(bindingPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const packageRequire = createRequire(manifestPath);
+const binding = packageRequire('./lib/binding.cjs');
+for (const name of ['deflate', 'deflateSync', 'adler32', 'pngcompress']) {
+  assert.equal(typeof binding[name], 'function', `missing binding export ${name}`);
+}
+assert.equal(binding.adler32(1, Buffer.from('abc')), 0x024d0127);
+
+const zopfli = (await import(pathToFileURL(join(root, 'lib/zopfli.js')).href)).default;
+const input = Buffer.from('OpenHarmony zopfli functional verification\n'.repeat(48));
+for (const [format, inflate] of [
+  ['gzip', zlib.gunzipSync],
+  ['zlib', zlib.inflateSync],
+  ['deflate', zlib.inflateRawSync],
+]) {
+  const syncOutput = zopfli[`${format}Sync`](input, { numiterations: 1 });
+  assert.ok(Buffer.isBuffer(syncOutput) && syncOutput.length > 0);
+  assert.deepEqual(inflate(syncOutput), input);
+  const asyncOutput = await zopfli[format](input, { numiterations: 1 });
+  assert.deepEqual(inflate(asyncOutput), input);
+  const callbackOutput = await new Promise((resolve, reject) => {
+    zopfli.compress(input, format, { numiterations: 1 }, (error, output) => {
+      if (error) reject(error);
+      else resolve(output);
+    });
+  });
+  assert.deepEqual(inflate(callbackOutput), input);
+}
+
+const streamChunks = [];
+const gzipStream = zopfli.createGzip({ numiterations: 1 });
+await new Promise((resolve, reject) => {
+  gzipStream.on('data', (chunk) => streamChunks.push(chunk));
+  gzipStream.on('end', resolve);
+  gzipStream.on('error', reject);
+  gzipStream.write(Buffer.from('streamed '));
+  gzipStream.end(Buffer.from('zopfli payload'));
+});
+assert.equal(zlib.gunzipSync(Buffer.concat(streamChunks)).toString(), 'streamed zopfli payload');
+assert.ok(zopfli.compress() instanceof Error);
+
+const temporary = mkdtempSync(join(root, '.port-test-'));
+try {
+  const pngInput = join(temporary, 'input.png');
+  const pngOutput = join(temporary, 'output.png');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  writeFileSync(pngInput, png);
+  const code = binding.pngcompress(pngInput, pngOutput, {
+    num_iterations: 1,
+    num_iterations_large: 1,
+    filter_strategies: [],
+    auto_filter_strategy: 1,
+    use_zopfli: 1,
+  });
+  assert.equal(code, 0);
+  const compressedPng = readFileSync(pngOutput);
+  assert.deepEqual([...compressedPng.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(compressedPng.subarray(-8).equals(Buffer.from('IEND\xaeB`\x82', 'latin1')));
+
+  const cliInput = join(temporary, 'sample.txt');
+  writeFileSync(cliInput, input);
+  const cli = spawnSync(process.execPath, [join(root, 'bin/zopfli.js'), '-i', '1', cliInput], {
+    cwd: temporary,
+    encoding: 'utf8',
+  });
+  assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+  assert.ok(existsSync(`${cliInput}.gz`));
+  assert.deepEqual(zlib.gunzipSync(readFileSync(`${cliInput}.gz`)), input);
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+}
+NODE
+
+  # Remove local dependency and compilation outputs before the package audit.
+  rm -rf build node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s lib/binding/zopfli.node
+  test -s lib/install.cjs
+  test ! -L lib/binding/zopfli.node
+  test ! -L lib/install.cjs
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  grep -q "require('./binding/zopfli.node')" lib/binding.cjs
+  grep -q "process.platform === 'openharmony'" lib/install.cjs
+  grep -q "process.arch === 'arm64'" lib/install.cjs
+  grep -q "node-gyp/bin/node-gyp.js" lib/install.cjs
+  node --check lib/zopfli.js
+  node --check lib/binding.cjs
+  node --check lib/install.cjs
+  node --check bin/zopfli.js
+  node --check bin/zopflipng.js
+
+  node - "$package_dir" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const { closeSync, lstatSync, openSync, readFileSync, readSync } = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+
+const [root, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.name, 'node-zopfli-es');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'lib/zopfli.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.gypfile, true);
+assert.deepEqual(pkg.scripts, { install: 'node lib/install.cjs' });
+assert.equal(Object.hasOwn(pkg, 'allowScripts'), false);
+assert.deepEqual(pkg.bin, { zopfli: 'bin/zopfli.js', zopflipng: 'bin/zopflipng.js' });
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['bin', 'lib', 'src', 'zopfli', 'binding.gyp']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+for (const dependency of ['commander', 'node-addon-api', 'node-gyp']) {
+  assert.ok(pkg.dependencies?.[dependency], `runtime dependency ${dependency} must remain`);
+}
+
+const bindingPath = path.join(root, 'lib/binding/zopfli.node');
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const header = Buffer.alloc(20);
+const fd = openSync(bindingPath, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const binding = require(bindingPath);
+for (const name of ['deflate', 'deflateSync', 'adler32', 'pngcompress']) {
+  assert.equal(typeof binding[name], 'function', `missing binding export ${name}`);
+}
+const sample = Buffer.from('packaged OpenHarmony zopfli binding check');
+const gzip = binding.deflateSync(sample, 'gzip', { numiterations: 1 });
+assert.deepEqual(zlib.gunzipSync(gzip), sample);
+NODE
+}
