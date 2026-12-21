@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+pkgname="lickle-lock"
+upstream="@lickle/lock"
+version="0.0.1"
+revision=1
+source="https://registry.npmjs.org/@lickle/lock/-/lock-${version}.tgz"
+sha256="89a0d2b102768111f753e15696e21afa06d9a5b297f917e0e3b3e48c452e6dc3"
+resource "upstream_source" \
+  "https://codeload.github.com/Pingid/lickle-lock/tar.gz/refs/tags/v${version}" \
+  "1b9b7708316654dacbd3cb2af6a023a8b2548189302f90d5fcb5db272608d999"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="lickle-lock.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+
+  local candidate native_source
+  for candidate in "$cargo_target_dir"/release/build/lickle-lock/*/out/liblickle_lock.so; do
+    if [ -s "$candidate" ]; then
+      native_source="$candidate"
+      break
+    fi
+  done
+  native_source="${native_source:-$cargo_target_dir/release/liblickle_lock.so}"
+  test -s "$native_source"
+
+  cd "$package_dir"
+  cp "$native_source" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Keep the desktop optional bindings and add the Android-style OpenHarmony
+  # binding selected by the generated NAPI-RS loader.
+  manifest_add_files package.json "$native_binary" cjs.cjs
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # The upstream manifest marks every .js file as ESM while publishing
+  # CommonJS files under dist/cjs and cjs.js. Give the CJS tree its own package
+  # scope and a .cjs loader so require() resolves the native binding reliably.
+  cp cjs.js cjs.cjs
+  node - package.json dist/cjs/package.json dist/cjs/core/locking.js <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [manifestFile, cjsManifestFile, lockingFile] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+assert.equal(pkg.imports?.['#native']?.require, './cjs.js');
+pkg.imports['#native'].require = './cjs.cjs';
+fs.writeFileSync(manifestFile, `${JSON.stringify(pkg, null, 2)}\n`);
+fs.writeFileSync(cjsManifestFile, `${JSON.stringify({ type: 'commonjs' }, null, 2)}\n`);
+const locking = fs.readFileSync(lockingFile, 'utf8');
+const updated = locking.replace('require("#native")', 'require("../../../cjs.cjs")');
+assert.notEqual(updated, locking, 'CJS native import was not rewritten');
+fs.writeFileSync(lockingFile, updated);
+JS
+
+  node --check esm.js
+  node --check cjs.js
+  node --check cjs.cjs
+  node --check dist/cjs/index.js
+  node --check dist/cjs/core/locking.js
+  grep -q "process.platform === 'openharmony'" esm.js
+  grep -q "process.platform === 'openharmony'" cjs.js
+  grep -qF "./$native_binary" esm.js
+  grep -qF "./$native_binary" cjs.js
+  grep -qF "./$native_binary" cjs.cjs
+  grep -q 'cjs.cjs' package.json
+  grep -q "$native_binary" package.json
+
+  # Exercise the packaged CommonJS entry point with a real lock round-trip.
+  node - "$package_dir" "$build_dir" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [packageDir, workDir] = process.argv.slice(2);
+const packageRequire = require('node:module').createRequire(path.join(packageDir, 'package.json'));
+const api = packageRequire(packageDir);
+assert.equal(api.Lock.Exclusive, 0);
+assert.equal(api.Lock.Shared, 1);
+for (const name of ['lock', 'tryLock', 'unlock', 'openLock', 'tryOpenLock']) {
+  assert.equal(typeof api[name], 'function', `missing ${name}`);
+}
+const scratch = fs.mkdtempSync(path.join(workDir, 'smoke-'));
+(async () => {
+  try {
+    const file = path.join(scratch, 'smoke.lock');
+    const guard = await api.openLock(file, api.Lock.Exclusive, { timeout: 1000 });
+    assert.equal(guard.dropped, false);
+    assert.equal(await api.tryOpenLock(file, api.Lock.Exclusive), undefined);
+    await guard.drop();
+    assert.equal(guard.dropped, true);
+    const again = await api.tryOpenLock(file, api.Lock.Shared);
+    assert.ok(again);
+    await again.drop();
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -d node_modules
+  node --check esm.js
+  node --check cjs.js
+  node --check cjs.cjs
+  node --check dist/cjs/index.js
+  node --check dist/cjs/core/locking.js
+  grep -q "process.platform === 'openharmony'" esm.js
+  grep -qF "./$native_binary" esm.js
+  grep -qF "./$native_binary" cjs.cjs
+
+  node - "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@lickle/lock');
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'dist/cjs/index.js');
+assert.equal(pkg.exports['.'].import, './dist/esm/index.js');
+assert.equal(pkg.exports['.'].require, './dist/cjs/index.js');
+assert.equal(pkg.imports['#native'].import, './esm.js');
+assert.equal(pkg.imports['#native'].require, './cjs.cjs');
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+for (const file of ['dist', 'index.d.ts', 'esm.js', 'cjs.cjs', 'README.md', 'LICENSE', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(Object.keys(pkg.scripts ?? {}).length, 0, 'build-only scripts must be removed');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 4, 'desktop optional platform bindings must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@lickle/lock-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
+}
+const cjsManifest = JSON.parse(fs.readFileSync(path.join('dist', 'cjs', 'package.json'), 'utf8'));
+assert.equal(cjsManifest.type, 'commonjs');
+const locking = fs.readFileSync(path.join('dist', 'cjs', 'core', 'locking.js'), 'utf8');
+assert.ok(locking.includes('require("../../../cjs.cjs")'), 'CJS native import must use the .cjs loader');
+assert.ok(fs.existsSync('cjs.cjs'), 'CJS loader must be published');
+assert.ok(fs.existsSync(nativeBinary), 'OpenHarmony binding is missing');
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(fs.readFileSync(nativeBinary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+JS
+}
