@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+pkgname="build-qube-papyra-native"
+upstream="@build-qube/papyra-native"
+version="0.8.1"
+revision=1
+source="https://registry.npmjs.org/@build-qube/papyra-native/-/papyra-native-${version}.tgz"
+sha256="8dd002224cc44e8412b80bf573f9d8ac96cc1487b5ea0e3ad5a5af7f7ad0846e"
+resource "upstream_source" \
+  "https://codeload.github.com/BuildQube/papyra/tar.gz/refs/tags/@build-qube/papyra@${version}" \
+  "1035c01e98bfa984e6e6409916e2e7c351f5c25c4ba5b3538ef272ec3553bc54"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="papyra.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  # The npm tarball only contains the generated JS loader and types; build the
+  # Node-API cdylib from the matching upstream release tag.
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir"
+  # Harmonybrew provides Rust directly; upstream's rust-toolchain.toml pins an
+  # unavailable rustup toolchain and is not needed by this host compiler.
+  rm -f rust-toolchain.toml rust-toolchain
+  test ! -e rust-toolchain.toml
+  test ! -e rust-toolchain
+
+  # The container rustc host triple is already aarch64-unknown-linux-ohos, so
+  # cargo builds the N-API cdylib directly for OpenHarmony arm64.
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --locked --release -p papyra-bindings -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$build_dir/target/release/libpapyra_bindings.so"
+
+  # Run the upstream Rust suites for every crate compiled into the binding.
+  cargo test --locked --release \
+    -p papyra-core \
+    -p papyra-encode \
+    -p papyra-hayro \
+    -p papyra-tables \
+    -p papyra-tiff \
+    -j "${CARGO_BUILD_JOBS:-2}"
+
+  cd "$package_dir"
+  cp "$build_dir/target/release/libpapyra_bindings.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  # napi-rs 3 already emits the OpenHarmony loader branch that requires
+  # ./papyra.openharmony-arm64.node before falling back to optional packages.
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./papyra.openharmony-arm64.node')" index.js
+  grep -Fq "\"$native_binary\"" package.json
+
+  node - "$package_dir" \
+    "$source_dir/apps/demo/public/sample.pdf" \
+    "$source_dir/apps/demo/public/sample.xlsx" \
+    "$source_dir/crates/papyra-tiff/tests/fixtures/g4.tif" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [root, pdfPath, xlsxPath, tiffPath] = process.argv.slice(2);
+(async () => {
+const api = require(root);
+assert.equal(api.runtime(), 'native');
+assert.equal(api.backendName(), 'hayro');
+const imported = Object.keys(require.cache).filter((file) => file.endsWith('.node'));
+assert.ok(
+  imported.some((file) => file.endsWith('/papyra.openharmony-arm64.node')),
+  `loader did not load the packaged OpenHarmony binding: ${imported.join(', ')}`,
+);
+const hasInk = (page) =>
+  page.data.some((byte, index) => index % 4 !== 3 && byte !== 0xff);
+const pdf = api.PdfDocument.load(new Uint8Array(fs.readFileSync(pdfPath)));
+assert.equal(pdf.pageCount, 3);
+assert.equal(pdf.pdfVersion, '1.7');
+assert.deepEqual(pdf.pageSize(0), { width: 612, height: 792 });
+const page = pdf.renderPage(0, 72);
+assert.equal(page.format, 'rgba8');
+assert.equal(page.width, 612);
+assert.equal(page.height, 792);
+assert.ok(hasInk(page));
+const lines = (await pdf.pageTextAsync(0)).lines.map((line) => line.text);
+assert.ok(lines.includes('papyra'));
+assert.ok(lines.some((line) => line.includes('A sample document.')));
+assert.match(await pdf.renderPageSvgAsync(0), /^<svg [^>]*viewBox="0 0 612 792"/);
+const image = await pdf.renderPageImageAsync(0, 72);
+const png = await image.encode('png', 80);
+assert.deepEqual(png, image.encodeSync('png', 80));
+assert.equal(Buffer.from(png).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+const workbook = await api.loadWorkbook(new Uint8Array(fs.readFileSync(xlsxPath)));
+assert.equal(workbook.format, 'xlsx');
+assert.deepEqual(workbook.sheets.map((sheet) => sheet.name), ['Summary', 'Hidden']);
+const sheet = await workbook.sheet(0);
+assert.equal(sheet.name, 'Summary');
+assert.ok(sheet.window(0, sheet.rows, 0, sheet.cols).text.includes('Total'));
+const tiff = await api.loadTiff(new Uint8Array(fs.readFileSync(tiffPath)));
+assert.equal(tiff.pages.length, 1);
+assert.equal(tiff.pages[0].compression, 'ccitt-g4');
+const renderedTiff = await tiff.renderPage(0, { maxPixels: 1000000 });
+assert.equal(renderedTiff.width, 70);
+assert.equal(renderedTiff.height, 50);
+assert.ok(hasInk(renderedTiff));
+console.log('OpenHarmony native binding loads PDF, workbook, and TIFF APIs');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -Fq "process.platform === 'openharmony'" index.js
+  grep -Fq "require('./papyra.openharmony-arm64.node')" index.js
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const binary = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.browser, 'browser.js');
+for (const file of ['index.js', 'index.d.ts', 'browser.js', binary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+for (const script of ['preinstall', 'install', 'postinstall']) {
+  assert.ok(!Object.hasOwn(pkg.scripts ?? {}, script), `unexpected lifecycle script: ${script}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, pkg.version, `optionalDependencies["${name}"] = ${range}, expected ${pkg.version}`);
+}
+
+const stat = fs.statSync(binary);
+assert.ok(stat.isFile(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+const api = require(process.cwd());
+assert.equal(api.runtime(), 'native');
+assert.equal(api.backendName(), 'hayro');
+for (const name of [
+  'PdfDocument',
+  'PageImage',
+  'Workbook',
+  'Sheet',
+  'TiffImage',
+  'loadWorkbook',
+  'loadTiff',
+  'encodeBitmap',
+  'encodeBitmapSync',
+]) {
+  assert.ok(api[name], `missing native export: ${name}`);
+}
+console.log('OpenHarmony package layout, loader wiring, and binding OK');
+JS
+}
