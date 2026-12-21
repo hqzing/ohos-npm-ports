@@ -1,0 +1,18 @@
+--- a/vendor/uds/src/ancillary.rs
++++ b/vendor/uds/src/ancillary.rs
+@@ -39,13 +39,13 @@
+ // (can't get away with using ` as _` because we use the max value in some places.)
+ // cfg based on libc 0.2.82 source code.
+ #[cfg(any(
+-    all(target_os="linux", not(target_env="musl")),
++    all(target_os="linux", not(target_env="musl"), not(target_env="ohos")),
+     target_os="android",
+     target_env="uclibc",
+ ))]
+ type ControlLen = usize;
+ #[cfg(not(any(
+-    all(target_os="linux", not(target_env="musl")),
++    all(target_os="linux", not(target_env="musl"), not(target_env="ohos")),
+     target_os="android",
+     target_env="uclibc",
+ )))]

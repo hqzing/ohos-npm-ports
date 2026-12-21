@@ -1,0 +1,9 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -42,3 +42,6 @@
+ debug = 1        # DWARF line tables for symbol resolution
+ strip = "none"   # Keep symbols (current release strips them)
+ lto = "thin"     # Faster builds than full LTO, still optimized
++
++[patch.crates-io]
++uds = { path = "vendor/uds" }
