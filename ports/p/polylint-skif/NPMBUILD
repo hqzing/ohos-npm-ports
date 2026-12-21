@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+pkgname="polylint-skif"
+upstream="@polylint/skif"
+version="0.9.4"
+revision=1
+source="https://registry.npmjs.org/@polylint/skif/-/skif-${version}.tgz"
+sha256="25f3e972d826bf044b80f1889ff6979dbe3cef50557d384c19b963f658b13702"
+resource "upstream" \
+  "https://codeload.github.com/polylint/skif/tar.gz/refs/tags/v${version}" \
+  "22634b48f6dec8d4332783909c5317af82f027c3fa5e9f1f61d238e3941e973a"
+dist_tag="latest"
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/skif-${version}"
+node_binding="skif.openharmony-arm64.node"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  # The published package already contains a napi-rs loader branch for
+  # OpenHarmony that checks ./skif.openharmony-arm64.node before the
+  # @polylint/skif-openharmony-arm64 platform package. Build that addon from
+  # the tagged Rust source for this container's aarch64-unknown-linux-ohos
+  # host and bundle it at the loader's local path, so no new platform package
+  # or loader patch is needed.
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cd "$source_dir"
+  cargo build --locked --profile node -p skif-node
+  test -f "$CARGO_TARGET_DIR/node/libskif_node.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/node/libskif_node.so" "$node_binding"
+  llvm-strip --strip-all "$node_binding"
+  manifest_add_files package.json "$node_binding"
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./skif.openharmony-arm64.node" index.js
+  grep -q '"skif.openharmony-arm64.node"' package.json
+  test -s "$node_binding"
+}
+
+package() {
+  cd "$package_dir"
+  # Local registry publishing in CI cannot generate npm provenance; the
+  # upstream package enables it for npm trusted publishing.
+  node -e '
+  const fs = require("node:fs");
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  if (pkg.publishConfig) delete pkg.publishConfig.provenance;
+  fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+  node -e '
+  const pkg = require("./package.json");
+  const version = process.argv[1];
+  if (!pkg.files.includes("skif.openharmony-arm64.node")) throw new Error("OpenHarmony binding is missing from files");
+  if ("provenance" in (pkg.publishConfig ?? {})) throw new Error("upstream provenance flag must be removed");
+  const optional = pkg.optionalDependencies ?? {};
+  if (Object.keys(optional).length !== 8) throw new Error(`unexpected optionalDependencies count: ${Object.keys(optional).length}`);
+  if (optional["@polylint/skif-openharmony-arm64"] !== undefined) throw new Error("OpenHarmony binding must be bundled, not an optional dependency");
+  for (const [name, range] of Object.entries(optional)) {
+    if (range !== version) throw new Error(`${name} = ${range}, expected ${version}`);
+  }
+  console.log("package.json rewrite OK");
+  ' "${version}"
+  node --check index.js
+  node --check bin/skif.js
+}
