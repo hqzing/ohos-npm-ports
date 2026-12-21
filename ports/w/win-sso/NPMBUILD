@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+pkgname="win-sso"
+upstream="win-sso"
+version="1.4.0"
+revision=1
+source="https://registry.npmjs.org/win-sso/-/win-sso-${version}.tgz"
+sha256="2949582ed9d3a89c7c374e3918ee3fbdf8f05ddc658528eee7a17827db6f00ec"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_dir="native/prebuilds/openharmony-arm64"
+native_binary="${native_dir}/win-sso.node"
+
+prepare() {
+  command -v brew >/dev/null
+  if ! brew list --versions krb5 >/dev/null 2>&1 ||
+     ! brew list --versions patchelf >/dev/null 2>&1; then
+    brew install -y krb5 patchelf
+  fi
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+  local krb5_prefix
+  local file
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patchelf >/dev/null
+
+  cd "$package_dir"
+
+  # Keep the upstream Windows loader and select the packaged OpenHarmony
+  # addon plus OpenHarmony platform reporting on OpenHarmony.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq 'process.platform === "openharmony"' dist/win-sso.js
+  grep -Fq '../native/prebuilds/openharmony-arm64/win-sso.node' dist/win-sso.js
+  grep -Fq 'os_1.default.platform() === "openharmony"' dist/os-supported.js
+  node --check dist/win-sso.js
+  node --check dist/os-supported.js
+  node --check dist/index.js
+
+  # Build the OpenHarmony N-API addon with the bundled MIT Kerberos GSS-API
+  # runtime for Negotiate, NTLMv2/SPNEGO, and OpenHarmony account lookup.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  krb5_prefix="$(brew --prefix krb5)"
+  mkdir -p "$native_dir"
+  clang++ -std=c++17 -O2 -fPIC -shared \
+    -I"$node_prefix/include/node" \
+    -I"$krb5_prefix/include" \
+    -L"$krb5_prefix/lib" \
+    -Wl,-rpath,'$ORIGIN' \
+    -o "$native_binary" "$port_dir/ohos-win-sso.cc" \
+    -lgssapi_krb5
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+
+  node "$port_dir/bundle-ohos-libs.mjs" \
+    "$native_binary" "$native_dir" "$krb5_prefix"
+  for file in "$native_binary" "$native_dir"/*.so*; do
+    patchelf --set-rpath '$ORIGIN' "$file"
+    llvm-strip --strip-all "$file"
+    chmod 0644 "$file"
+  done
+  grep -a -q 'OH_OsAccount_GetName' "$native_binary"
+  grep -a -q 'libos_account_ndk' "$native_binary"
+  grep -a -q 'NTLMSSP' "$native_binary"
+  grep -a -q 'gss_init_sec_context' "$native_binary"
+
+  cp "$port_dir/README.md" README.md
+  rm -rf src
+}
+
+package() {
+  local file
+
+  cd "$package_dir"
+
+  test ! -e src
+  test ! -e node_modules
+  test -s dist/index.js
+  test -s dist/win-sso.js
+  test -s dist/os-supported.js
+  test -s README.md
+  test -s LICENSE
+  test -s native/prebuilds/win32-ia32/node.node
+  test -s native/prebuilds/win32-x64/node.node
+  grep -Fq 'process.platform === "openharmony"' dist/win-sso.js
+  grep -Fq '../native/prebuilds/openharmony-arm64/win-sso.node' dist/win-sso.js
+  grep -Fq 'os_1.default.platform() === "openharmony"' dist/os-supported.js
+  grep -Fq 'OpenHarmony' README.md
+  for file in dist/*.js dist/utils/*.js; do
+    node --check "$file"
+  done
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for file in \
+    "$native_binary" \
+    "${native_dir}/libgssapi_krb5.so.2" \
+    "${native_dir}/libkrb5.so.3" \
+    "${native_dir}/libk5crypto.so.3" \
+    "${native_dir}/libcom_err.so.3" \
+    "${native_dir}/libkrb5support.so.0"; do
+    test -s "$file"
+    test ! -L "$file"
+    test ! -x "$file"
+  done
+
+  manifest_clear_scripts package.json
+  manifest_remove_dependency devDependencies package.json \
+    @types/debug @types/mocha @types/node asn1-parser bindings cross-spawn \
+    eslint eslint-plugin-jsdoc eslint-plugin-node mocha node-addon-api \
+    node-gyp prebuildify shx ts-node typescript typescript-eslint
+  manifest_set_files package.json dist native/prebuilds README.md LICENSE
+
+  node - package.json "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+if (pkg.devDependencies && Object.keys(pkg.devDependencies).length === 0) {
+  delete pkg.devDependencies;
+}
+pkg.gypfile = false;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.devDependencies, undefined, 'development dependencies must be removed');
+assert.equal(typeof pkg.dependencies?.debug, 'string');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string');
+assert.deepEqual(pkg.files, ['dist', 'native/prebuilds', 'README.md', 'LICENSE']);
+for (const file of ['dist/index.js', 'dist/win-sso.js', 'dist/os-supported.js', 'README.md', 'LICENSE']) {
+  assert.ok(fs.existsSync(path.join(path.dirname(manifestPath), file)), `missing ${file}`);
+}
+NODE
+
+  node "$port_dir/verify-ohos-bundle.mjs" "$native_dir"
+
+  node - "$version" "$native_binary" <<'NODE'
+process.env.WIN_SSO_DOMAIN = 'PACKAGECHECK';
+process.env.WIN_SSO_USERNAME = 'check';
+process.env.WIN_SSO_PASSWORD = 'Password123!';
+process.env.WIN_SSO_WORKSTATION = 'OHOSPKG';
+process.env.KRB5CCNAME = 'FILE:/nonexistent/win-sso-ccache';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const [version, nativeRelative] = process.argv.slice(2);
+const pkg = require('./package.json');
+assert.equal(pkg.version, version);
+const addonPath = path.resolve(nativeRelative);
+const addon = require(addonPath);
+assert.equal(typeof addon.createAuthContext, 'function');
+assert.equal(typeof addon.getLogonUserName, 'function');
+assert.equal(addon.getLogonUserName(), 'PACKAGECHECK\\check');
+const context = addon.createAuthContext('NTLM', 'server.example.test', Buffer.alloc(0), undefined);
+const token = addon.createAuthRequest(context);
+assert.equal(
+  token.subarray(0, 12).toString('base64'),
+  Buffer.from('NTLMSSP\0\x01\0\0\0').toString('base64'),
+);
+addon.freeAuthContext(context);
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === addonPath),
+  'packaged OpenHarmony addon was not loaded',
+);
+const sharedObjects = process.report.getReport().sharedObjects.map((file) => path.resolve(file));
+for (const library of [
+  'libgssapi_krb5.so.2',
+  'libkrb5.so.3',
+  'libk5crypto.so.3',
+  'libcom_err.so.3',
+  'libkrb5support.so.0',
+]) {
+  const bundled = path.resolve(path.dirname(nativeRelative), library);
+  assert.ok(
+    sharedObjects.includes(bundled),
+    `bundled ${library} was not loaded from the package: ${sharedObjects.join(', ')}`,
+  );
+}
+const negotiateContext = addon.createAuthContext(
+  'Negotiate',
+  'server.example.test',
+  Buffer.alloc(0),
+  undefined,
+);
+const negotiateToken = addon.createAuthRequest(negotiateContext);
+assert.equal(negotiateToken[0], 0x60);
+addon.freeAuthContext(negotiateContext);
+NODE
+}

@@ -1,0 +1,44 @@
+--- a/dist/win-sso.js
++++ b/dist/win-sso.js
+@@ -7,14 +7,25 @@
+ const debug_logger_1 = require("./utils/debug.logger");
+ const path_1 = __importDefault(require("path"));
+ let winSsoAddon;
+-try {
+-    const currentDir = __dirname; // eslint-disable-line
+-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+-    winSsoAddon = require("node-gyp-build")(path_1.default.join(currentDir, "..", "native"));
+-    (0, debug_logger_1.debug)("Loaded win-sso native module");
++if (process.platform === "openharmony") {
++    try {
++        winSsoAddon = require("../native/prebuilds/openharmony-arm64/win-sso.node");
++        (0, debug_logger_1.debug)("Loaded win-sso OpenHarmony native module");
++    }
++    catch (_b) {
++        (0, debug_logger_1.debug)("Could not load win-sso OpenHarmony native module");
++    }
+ }
+-catch (_a) {
+-    (0, debug_logger_1.debug)("Could not load win-sso native module");
++else {
++    try {
++        const currentDir = __dirname; // eslint-disable-line
++        // eslint-disable-next-line @typescript-eslint/no-require-imports
++        winSsoAddon = require("node-gyp-build")(path_1.default.join(currentDir, "..", "native"));
++        (0, debug_logger_1.debug)("Loaded win-sso native module");
++    }
++    catch (_a) {
++        (0, debug_logger_1.debug)("Could not load win-sso native module");
++    }
+ }
+ /**
+  * Creates authentication tokens for NTLM or Negotiate handshake using the executing users credentials.
+--- a/dist/os-supported.js
++++ b/dist/os-supported.js
+@@ -11,5 +11,5 @@
+  * @returns Is the os supported
+  */
+ function osSupported() {
+-    return os_1.default.platform() === "win32";
++    return os_1.default.platform() === "win32" || os_1.default.platform() === "openharmony";
+ }
