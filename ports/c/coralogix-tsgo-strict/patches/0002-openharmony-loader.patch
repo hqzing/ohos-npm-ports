@@ -1,0 +1,10 @@
+--- a/lib/resolve.js
++++ b/lib/resolve.js
+@@ -40,4 +40,7 @@
+   if (platform === 'darwin' && arch === 'arm64') return '@coralogix/tsgo-strict-darwin-arm64';
+   if (platform === 'win32' && arch === 'x64') return '@coralogix/tsgo-strict-win32-x64-msvc';
++  if (platform === 'openharmony' && arch === 'arm64') {
++    return '@ohos-npm-ports/coralogix-tsgo-strict-openharmony-arm64';
++  }
+   return null;
+ }

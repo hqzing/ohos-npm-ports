@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+pkgname="coralogix-tsgo-strict"
+upstream="@coralogix/tsgo-strict"
+version="0.3.0"
+revision=1
+source="https://registry.npmjs.org/@coralogix/tsgo-strict/-/tsgo-strict-${version}.tgz"
+sha256="610ee383f8a39846d9b8fab8371e7656c938405ee95b61fbe5506924cca9b647"
+resource "upstream_source" \
+  "https://codeload.github.com/coralogix/tsgo-strict/tar.gz/refs/tags/v${version}" \
+  "5f0e5cf97ccb8931b01189aed5c034c576b98916df19db9eebaaa80dd3ef6af3"
+dist_tag="latest"
+
+root_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+source_dir="${build_dir}/tsgo-strict-${version}"
+target_dir="${build_dir}/target"
+cargo_home="${build_dir}/cargo-home"
+slot_name="coralogix-tsgo-strict-openharmony-arm64"
+slot_package="${slot_name}-${version}"
+slot_dir="${build_dir}/${slot_package}"
+
+packages=(
+  "@ohos-npm-ports/${slot_name}:build/${slot_package}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "${package_dir}"
+  extract_resource "upstream_source" "${source_dir}"
+}
+
+build() {
+  export CARGO_TARGET_DIR="${target_dir}"
+  export CARGO_HOME="${cargo_home}"
+  mkdir -p "${target_dir}" "${cargo_home}"
+
+  cd "${source_dir}"
+  patch -p1 <"${root_dir}/patches/0001-openharmony-platform-support.patch"
+  grep -qF 'cfg!(target_env = "ohos")' crates/tsgo-strict-core/src/binary.rs
+  grep -qF '"openharmony"' crates/tsgo-strict-core/src/binary.rs
+  grep -qF 'return vec![format!("@tsrs/{suffix}")];' crates/tsgo-strict-core/src/binary.rs
+
+  # Upstream stamps the release tag into [workspace.package] before building so
+  # the CLI reports the published version rather than the frozen 0.1.0.
+  node scripts/stamp-versions.mjs "${version}"
+  grep -qF "version = \"${version}\"" Cargo.toml
+
+  cargo test --workspace
+  cargo build --release -p tsgo-strict -p tsgo-strict-napi
+
+  test -x "${target_dir}/release/tsgo-strict"
+  test -s "${target_dir}/release/libtsgo_strict_napi.so"
+  test "$("${target_dir}/release/tsgo-strict" --version)" = "tsgo-strict ${version}"
+}
+
+package() {
+  rm -rf "${slot_dir}"
+  mkdir -p "${slot_dir}/bin" "${slot_dir}/native"
+  cp "${target_dir}/release/tsgo-strict" "${slot_dir}/bin/tsgo-strict"
+  chmod 0755 "${slot_dir}/bin/tsgo-strict"
+  cp "${target_dir}/release/libtsgo_strict_napi.so" "${slot_dir}/native/tsgo-strict.node"
+  chmod 0644 "${slot_dir}/native/tsgo-strict.node"
+  cp "${package_dir}/LICENSE" "${package_dir}/README.md" "${slot_dir}/"
+
+  cat >"${slot_dir}/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "preferUnplugged": true,
+  "main": "native/tsgo-strict.node",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "files": ["bin/tsgo-strict", "native/tsgo-strict.node", "README.md", "LICENSE"]
+}
+EOF
+
+  cd "${package_dir}"
+  manifest_set_dependency optionalDependencies package.json "@ohos-npm-ports/${slot_name}" "${version}"
+  patch -p1 <"${root_dir}/patches/0002-openharmony-loader.patch"
+  grep -qF "@ohos-npm-ports/${slot_name}" lib/resolve.js
+  grep -qF "platform === 'openharmony'" lib/resolve.js
+  node --check lib/resolve.js
+  node --check index.js
+  node --check install.js
+  node --check bin/tsgo-strict
+
+  node - "${slot_name}" "${version}" "${slot_dir}" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const Module = require('node:module');
+const path = require('node:path');
+
+const [slotName, version, slotDir] = process.argv.slice(2);
+const slotPackageName = `@ohos-npm-ports/${slotName}`;
+const upstreamDependencies = [
+  '@coralogix/tsgo-strict-darwin-arm64',
+  '@coralogix/tsgo-strict-linux-arm64-gnu',
+  '@coralogix/tsgo-strict-linux-x64-gnu',
+  '@coralogix/tsgo-strict-linux-x64-musl',
+  '@coralogix/tsgo-strict-win32-x64-msvc',
+];
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@coralogix/tsgo-strict');
+assert.equal(pkg.version, version);
+assert.equal(pkg.bin['tsgo-strict'], 'bin/tsgo-strict');
+assert.ok(pkg.files.includes('lib'));
+assert.ok(pkg.files.includes('bin'));
+assert.equal(pkg.optionalDependencies[slotPackageName], version);
+for (const name of upstreamDependencies) {
+  assert.equal(pkg.optionalDependencies[name], version, `${name} drifted`);
+}
+assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamDependencies.length + 1);
+assert.equal(fs.existsSync('native'), false, 'main package must not bundle platform binaries');
+
+const slotPkg = JSON.parse(fs.readFileSync(path.join(slotDir, 'package.json'), 'utf8'));
+assert.equal(slotPkg.version, version);
+assert.equal(slotPkg.main, 'native/tsgo-strict.node');
+assert.deepEqual(slotPkg.os, ['openharmony']);
+assert.deepEqual(slotPkg.cpu, ['arm64']);
+assert.equal(slotPkg.preferUnplugged, true);
+for (const entry of ['bin/tsgo-strict', 'native/tsgo-strict.node', 'README.md', 'LICENSE']) {
+  assert.ok(slotPkg.files.includes(entry), `slot files must include ${entry}`);
+  assert.ok(fs.statSync(path.join(slotDir, entry)).size > 0, `slot entry must be non-empty: ${entry}`);
+}
+
+function assertAarch64Elf(file) {
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46', `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit`);
+  assert.equal(header[5], 1, `${file} is not little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} does not target AArch64`);
+}
+
+const slotBinary = path.join(slotDir, 'bin/tsgo-strict');
+const slotAddon = path.join(slotDir, 'native/tsgo-strict.node');
+assertAarch64Elf(slotBinary);
+assertAarch64Elf(slotAddon);
+assert.ok((fs.statSync(slotBinary).mode & 0o111) !== 0, 'slot binary must be executable');
+assert.equal(fs.statSync(slotAddon).mode & 0o111, 0, 'slot addon must not be executable');
+
+const originalLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'detect-libc') return { familySync: () => 'glibc', MUSL: 'musl' };
+  return originalLoad.call(this, request, parent, isMain);
+};
+try {
+  const resolve = require('./lib/resolve.js');
+  const withPlatform = (platform, arch, action) => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    Object.defineProperty(process, 'arch', { value: arch, configurable: true });
+    try {
+      return action();
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+      Object.defineProperty(process, 'arch', originalArch);
+    }
+  };
+  assert.equal(withPlatform('openharmony', 'arm64', () => resolve.pickPackage()), slotPackageName);
+  assert.equal(withPlatform('openharmony', 'x64', () => resolve.pickPackage()), null);
+  assert.equal(withPlatform('linux', 'x64', () => resolve.pickPackage()), '@coralogix/tsgo-strict-linux-x64-gnu');
+  assert.equal(withPlatform('darwin', 'arm64', () => resolve.pickPackage()), '@coralogix/tsgo-strict-darwin-arm64');
+  assert.equal(withPlatform('win32', 'x64', () => resolve.pickPackage()), '@coralogix/tsgo-strict-win32-x64-msvc');
+} finally {
+  Module._load = originalLoad;
+}
+NODE
+}

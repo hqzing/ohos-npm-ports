@@ -1,0 +1,23 @@
+--- a/crates/tsgo-strict-core/src/binary.rs
++++ b/crates/tsgo-strict-core/src/binary.rs
+@@ -133,6 +133,9 @@
+     let Some(suffix) = platform_suffix() else {
+         return Vec::new();
+     };
++    if cfg!(target_env = "ohos") {
++        return vec![format!("@tsrs/{suffix}")];
++    }
+     if cfg!(target_os = "linux") {
+         let libcs = if cfg!(target_env = "musl") {
+             ["musl", "gnu"]
+@@ -243,7 +246,9 @@
+ /// The `{platform}-{arch}` suffix used by the native platform packages, e.g.
+ /// `darwin-arm64`. Returns `None` on targets none of the distributions ship.
+ fn platform_suffix() -> Option<String> {
+-    let platform = if cfg!(target_os = "linux") {
++    let platform = if cfg!(target_env = "ohos") {
++        "openharmony"
++    } else if cfg!(target_os = "linux") {
+         "linux"
+     } else if cfg!(target_os = "macos") {
+         "darwin"
