@@ -1,0 +1,59 @@
+--- a/lib/muhammara.js
++++ b/lib/muhammara.js
+@@ -1,6 +1,53 @@
++var fs = require("fs");
+ var path = require("path");
+-var pregyp = require("@mapbox/node-pre-gyp");
+-var binding_path = pregyp.find(
+-  path.resolve(path.join(__dirname, "../package.json")),
++
++// Resolve the bundled native addon by platform, architecture, libc, and Node
++// ABI. OpenHarmony uses the binding compiled from source by this port; desktop
++// platforms use verified upstream prebuilds bundled under prebuilds/.
++var prebuild_dirs = [];
++if (process.platform === "linux") {
++  var report = process.report && process.report.getReport();
++  var libc =
++    report && report.header && report.header.glibcVersionRuntime
++      ? "glibc"
++      : "musl";
++  prebuild_dirs.push(
++    path.join(
++      __dirname,
++      "..",
++      "prebuilds",
++      process.platform + "-" + process.arch + "-" + libc,
++    ),
++  );
++}
++prebuild_dirs.push(
++  path.join(
++    __dirname,
++    "..",
++    "prebuilds",
++    process.platform + "-" + process.arch,
++  ),
+ );
++var binding_path = null;
++for (var i = 0; i < prebuild_dirs.length; ++i) {
++  var candidate = path.join(
++    prebuild_dirs[i],
++    "muhammara-" + process.versions.modules + ".node",
++  );
++  if (fs.existsSync(candidate)) {
++    binding_path = candidate;
++    break;
++  }
++}
++if (!binding_path) {
++  throw new Error(
++    "No muhammara prebuild is available for " +
++      process.platform +
++      "-" +
++      process.arch +
++      " (Node ABI " +
++      process.versions.modules +
++      ")",
++  );
++}
+ var muhammara = (module.exports = require(binding_path));

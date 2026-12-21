@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+pkgname="muhammara"
+upstream="muhammara"
+version="6.0.6"
+revision=1
+source="https://registry.npmjs.org/muhammara/-/muhammara-${version}.tgz"
+sha256="6e062afa5d2a661e5c5eee85d6ca9f9ae3f8fd4cf79c7ab04310e757eea21670"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prebuild_abis=(127 137)
+prebuild_platforms=(darwin-arm64 darwin-x64 linux-arm64-glibc linux-arm64-musl linux-x64-glibc linux-x64-musl win32-x64)
+
+resource "upstream" \
+  "https://codeload.github.com/julianhille/MuhammaraJS/tar.gz/refs/tags/${version}" \
+  "07c91736404676ff00491d7fb0d5e11ab94c13fec08b586e44b1ca70145c0b4c"
+resource "darwin_arm64_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-darwin-arm64-unknown.tar.gz" \
+  "7402fc9b1932142f9a54c637b356859ca27588f9c048fcb12f8a3289ca73ee59"
+resource "darwin_x64_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-darwin-x64-unknown.tar.gz" \
+  "2844f0f090968e71de98537b661550b6c1b10d7630878ef0dd6199e1818fde10"
+resource "linux_arm64_glibc_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-linux-arm64-glibc.tar.gz" \
+  "ef31fce4361d6f878cc1c25631f650e066c341fc10cade813a37a4589d1f9f87"
+resource "linux_arm64_musl_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-linux-arm64-musl.tar.gz" \
+  "210fee8f545e9d17fcff2d63b56fb1363e5308b450d13ce355a49ea7893409c5"
+resource "linux_x64_glibc_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-linux-x64-glibc.tar.gz" \
+  "dd46c5c479cf4d37a3bc839058cf5e90886c750fc78ec4faa300ae0c95d9e3fd"
+resource "linux_x64_musl_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-linux-x64-musl.tar.gz" \
+  "7125bb6754f1eb2d01ab4ca84160fee3fd8acae88accc41089cff16c5c0c77fb"
+resource "win32_x64_127" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v127-win32-x64-unknown.tar.gz" \
+  "2dcd194fbe40c626d4aa8d403bf418685b7a5574dd01aab61cdf6de77f8e81b9"
+resource "darwin_arm64_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-darwin-arm64-unknown.tar.gz" \
+  "cd8cf4a90d11d066fe6176d53be9109959b552136f0284352b2eed80d2e4f081"
+resource "darwin_x64_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-darwin-x64-unknown.tar.gz" \
+  "22beed1799f7ff42d2147a23a1b663d64b8d59d595afceed2137d78da26d9f37"
+resource "linux_arm64_glibc_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-linux-arm64-glibc.tar.gz" \
+  "eb2dc8ed56f1070c6b71f5a13882193f05350e40d0ad0d8d9600a95f40c783ff"
+resource "linux_arm64_musl_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-linux-arm64-musl.tar.gz" \
+  "37098e350f95339948f7e7238e7ccd768b77568d6691c8d435a12db8197aa6bc"
+resource "linux_x64_glibc_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-linux-x64-glibc.tar.gz" \
+  "2eafdc47a8b4e224110c809825288bf9da00ef45c547bed621a44043393f80f2"
+resource "linux_x64_musl_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-linux-x64-musl.tar.gz" \
+  "d8a141d75d339eb7f964590a4d847805d8eceb039dd4d9c3999e2036f24fe3f1"
+resource "win32_x64_137" \
+  "https://github.com/julianhille/MuhammaraJS/releases/download/${version}/node-v137-win32-x64-unknown.tar.gz" \
+  "72c5cb3c6bb8a5b8fd222787a22cc939a9dcd5c086d88718cb794add766a90a2"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local homebrew_prefix llvm_bin platform_dir abi resource_name extract_dir node_abi
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-v8-api.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  grep -q 'HolderV2' src/nodes.h
+  grep -q 'prebuilds' lib/muhammara.js
+  node --check lib/muhammara.js
+
+  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock node-gyp
+
+  # Node 26 headers require C++20 <source_location>; use llvm@22 to match the
+  # libc++ ABI Node itself was built with instead of the older ohos-sdk clang.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  homebrew_prefix="$(brew --prefix)"
+  llvm_bin="$homebrew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$(pwd)/node_modules/.bin:$llvm_bin:$homebrew_prefix/opt/lld@22/bin:$PATH"
+  node-pre-gyp rebuild --nodedir="$homebrew_prefix" --jobs=max
+
+  test -s build/Release/muhammara.node
+  test -s binding/muhammara.node
+  "$llvm_bin/llvm-strip" --strip-all build/Release/muhammara.node
+  node_abi="$(node -p 'process.versions.modules')"
+  mkdir -p prebuilds/openharmony-arm64
+  install -m 0644 build/Release/muhammara.node "prebuilds/openharmony-arm64/muhammara-${node_abi}.node"
+
+  # Bundle verified upstream prebuilds for desktop Node 22/24 so the package
+  # works without install-time downloads on every supported platform.
+  for abi in "${prebuild_abis[@]}"; do
+    for platform_dir in "${prebuild_platforms[@]}"; do
+      resource_name="${platform_dir//-/_}_${abi}"
+      extract_dir="$NPMBUILD_WORK_DIR/prebuild-extract/${resource_name}"
+      extract_resource "$resource_name" "$extract_dir"
+      test -s "$extract_dir/muhammara.node"
+      mkdir -p "prebuilds/${platform_dir}"
+      install -m 0644 "$extract_dir/muhammara.node" "prebuilds/${platform_dir}/muhammara-${abi}.node"
+    done
+  done
+  rm -rf "$NPMBUILD_WORK_DIR/prebuild-extract" build binding
+
+  # Run the complete upstream test suite against the source-built binding and
+  # the packaged prebuild layout.
+  cp -R "$upstream_dir/tests" tests
+  rm -rf tests/output
+  mkdir -p tests/output
+  touch tests/output/.keep
+  ./node_modules/.bin/mocha -R dot ./tests/*.js ./tests/**/*.js --timeout 15000
+  rm -rf tests
+
+  manifest_remove_script package.json install package
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp
+  manifest_set_files package.json lib fonts muhammara.d.ts prebuilds
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    delete pkg.binary;
+    delete pkg.bundleDependencies;
+    delete pkg.publishConfig;
+    pkg.gypfile = false;
+    fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+  '
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local node_abi platform_dir abi
+
+  cd "$package_dir"
+  node_abi="$(node -p 'process.versions.modules')"
+
+  test ! -e build
+  test ! -e binding
+  test ! -e node_modules
+
+  node --check lib/muhammara.js
+  node --check lib/index.js
+  node --check lib/Recipe.js
+  grep -q 'prebuilds' lib/muhammara.js
+
+  test -s "prebuilds/openharmony-arm64/muhammara-${node_abi}.node"
+  for platform_dir in "${prebuild_platforms[@]}"; do
+    for abi in "${prebuild_abis[@]}"; do
+      test -s "prebuilds/${platform_dir}/muhammara-${abi}.node"
+    done
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node -e '
+    const fs = require("fs");
+    const header = Buffer.alloc(20);
+    const fd = fs.openSync(process.argv[1], "r");
+    try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+    if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+      throw new Error("OpenHarmony prebuild is not ELF");
+    }
+    if (header[5] !== 1 || header.readUInt16LE(18) !== 183) {
+      throw new Error("OpenHarmony prebuild is not a 64-bit AArch64 ELF");
+    }
+  ' "prebuilds/openharmony-arm64/muhammara-${node_abi}.node"
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.deepEqual(pkg.files, ["lib", "fonts", "muhammara.d.ts", "prebuilds"]);
+    assert.ok(!pkg.files.includes("src"), "src must not be published");
+    assert.ok(!pkg.files.includes("binding.gyp"), "binding.gyp must not be published");
+    assert.equal(pkg.gypfile, false);
+    assert.ok(!pkg.scripts || !pkg.scripts.install, "install script must be removed");
+    assert.ok(!pkg.scripts || !pkg.scripts.package, "node-pre-gyp package script must be removed");
+    assert.ok(!(pkg.dependencies && pkg.dependencies["@mapbox/node-pre-gyp"]), "node-pre-gyp dependency must be removed");
+    assert.ok(!("binary" in pkg), "node-pre-gyp binary metadata must be removed");
+    assert.ok(!("bundleDependencies" in pkg), "bundleDependencies must be removed");
+    assert.ok(!("publishConfig" in pkg), "publishConfig must be removed");
+  '
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const muhammara = require("./lib/muhammara.js");
+    assert.equal(typeof muhammara.createWriter, "function");
+    assert.equal(typeof muhammara.createReader, "function");
+    assert.match(Function.prototype.toString.call(muhammara.createWriter), /\[native code\]/);
+    const output = path.join(process.env.NPMBUILD_WORK_DIR, "package-smoke.pdf");
+    const writer = muhammara.createWriter(output, { version: muhammara.ePDFVersion14 });
+    const page = writer.createPage(0, 0, 595, 842);
+    const context = writer.startPageContentContext(page);
+    context
+      .BT()
+      .Tf(writer.getFontForFile(path.join(process.cwd(), "fonts", "arial.ttf")), 14)
+      .Tm(1, 0, 0, 1, 72, 720)
+      .Tj("OpenHarmony")
+      .ET();
+    writer.writePage(page).end();
+    const reader = muhammara.createReader(output);
+    assert.equal(reader.getPagesCount(), 1);
+    const header = fs.readFileSync(output).subarray(0, 5).toString();
+    assert.equal(header, "%PDF-");
+    fs.rmSync(output, { force: true });
+  '
+}
