@@ -1,0 +1,22 @@
+--- a/index.js
++++ b/index.js
+@@ -46,3 +46,18 @@
+ const tryLoadBinding = () => {
++  if (platform === "openharmony") {
++    if (arch !== "arm64") {
++      throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`);
++    }
++    try {
++      nativeBinding = require("./ts-pack-core-node.openharmony-arm64.node");
++      if (nativeBinding) {
++        return;
++      }
++    } catch (e) {
++      loadErrors.push(e.message);
++    }
++    return;
++  }
++
+   // Local `.node` files are named after `napi.binaryName` (binary file name on disk).
+   // Optional-dep packages are named after `napi.packageName` (npm subpackage names),
+   // which inherits any scope prefix from the parent package.

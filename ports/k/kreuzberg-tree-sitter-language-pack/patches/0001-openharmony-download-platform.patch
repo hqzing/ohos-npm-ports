@@ -1,0 +1,11 @@
+--- a/crates/ts-pack-core/src/download.rs
++++ b/crates/ts-pack-core/src/download.rs
+@@ -974,6 +974,8 @@
+             "macos"
+         } else if cfg!(target_os = "windows") {
+             "windows"
++        } else if cfg!(target_env = "ohos") {
++            "openharmony"
+         } else {
+             "linux"
+         };

@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+pkgname="kreuzberg-tree-sitter-language-pack"
+upstream="@kreuzberg/tree-sitter-language-pack"
+version="1.10.9"
+revision=1
+source="https://registry.npmjs.org/@kreuzberg/tree-sitter-language-pack/-/tree-sitter-language-pack-1.10.9.tgz"
+sha256="9a7d29f4ae26590c294a244cf5aed96908f92e7d218f3f51cce02d162e134849"
+resource "upstream" \
+  "https://codeload.github.com/kreuzberg-dev/tree-sitter-language-pack/tar.gz/refs/tags/v${version}" \
+  "98578fd700039b3de332513b4fd5f29c7d3152e6be2792f0782124d9357997f0"
+resource "parser_sources" \
+  "https://github.com/kreuzberg-dev/tree-sitter-language-pack/releases/download/v${version}/parser-sources-${version}.tar.zst" \
+  "5238fc6c93799835956433bd20833d896cc4399b3ac74e265fe0e01d93250f60"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+# Upstream publishes parser bundles only for Linux, macOS, and Windows, and its
+# runtime downloader treats OpenHarmony as Linux. Compile a broad set of common
+# grammars statically into the OpenHarmony addon so parsing works offline
+# without loading incompatible glibc parser libraries.
+openharmony_languages=(
+  bash c clojure cmake cpp csharp css diff dockerfile elixir gitignore go
+  haskell html ini java javascript json json5 jsdoc kotlin lua make markdown
+  markdown_inline ocaml perl php python r regex ruby rust scala sql swift toml
+  tsx typescript xml yaml zig
+)
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+  extract_resource "parser_sources" "$NPMBUILD_WORK_DIR/parser-sources" --strip-components=0
+}
+
+build() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local source_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+  local parser_root="$NPMBUILD_WORK_DIR/parser-sources"
+  local language_list
+
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  language_list="$(IFS=,; printf '%s' "${openharmony_languages[*]}")"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-download-platform.patch"
+  grep -q 'cfg!(target_env = "ohos")' crates/ts-pack-core/src/download.rs
+
+  export PROJECT_ROOT="$parser_root"
+  export TSLP_LANGUAGES="$language_list"
+  export TSLP_LINK_MODE="static"
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/target"
+  export CARGO_HOME="$NPMBUILD_WORK_DIR/cargo-home"
+  cargo build --manifest-path crates/ts-pack-core-node/Cargo.toml --release --locked
+
+  test -s "$CARGO_TARGET_DIR/release/libts_pack_core_node.so"
+  cp "$CARGO_TARGET_DIR/release/libts_pack_core_node.so" \
+    "$package_dir/ts-pack-core-node.openharmony-arm64.node"
+  llvm-strip --strip-all "$package_dir/ts-pack-core-node.openharmony-arm64.node"
+  chmod 0644 "$package_dir/ts-pack-core-node.openharmony-arm64.node"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-loader.patch"
+  manifest_remove_script package.json prepublishOnly
+  # These two upstream optional packages have no 1.10.9 release; keeping them
+  # makes npm ci fail because they cannot be recorded in package-lock.json.
+  manifest_remove_dependency optionalDependencies package.json \
+    "@kreuzberg/tree-sitter-language-pack-linux-arm64-musl" \
+    "@kreuzberg/tree-sitter-language-pack-linux-x64-musl"
+  node --check index.js
+  grep -q 'platform === "openharmony"' index.js
+  grep -q 'ts-pack-core-node.openharmony-arm64.node' index.js
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test -s ts-pack-core-node.openharmony-arm64.node
+  test ! -e build
+  node --check index.js
+  grep -q '"version": "'"${version}"'"' package.json
+  grep -q '"files": \[' package.json
+  if grep -q '"prepublishOnly"' package.json; then
+    echo "prepublishOnly must be removed from the repackaged manifest" >&2
+    exit 1
+  fi
+  grep -q 'platform === "openharmony"' index.js
+  grep -q './ts-pack-core-node.openharmony-arm64.node' index.js
+
+  node - "${openharmony_languages[@]}" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+const languages = process.argv.slice(2);
+
+assert.equal(pkg.main, "index.js");
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes("*.node"));
+assert.equal(pkg.scripts?.prepublishOnly, undefined);
+assert.equal(pkg.optionalDependencies?.["@kreuzberg/tree-sitter-language-pack-linux-arm64-musl"], undefined);
+assert.equal(pkg.optionalDependencies?.["@kreuzberg/tree-sitter-language-pack-linux-x64-musl"], undefined);
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  if (name.startsWith("@kreuzberg/tree-sitter-language-pack-") && range !== pkg.version) {
+    throw new Error(`optional dependency ${name} drifted from ${pkg.version}: ${range}`);
+  }
+}
+
+const header = fs.readFileSync("ts-pack-core-node.openharmony-arm64.node").subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString("hex"), "7f454c46");
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const binding = require("./");
+assert.equal(typeof binding.getParser, "function");
+assert.equal(typeof binding.process, "function");
+assert.equal(typeof binding.detectLanguage, "function");
+const registry = new binding.LanguageRegistry();
+for (const language of languages) {
+  assert.equal(registry.hasParser(language), true, `missing statically compiled parser: ${language}`);
+}
+const parser = binding.getParser("python");
+const source = "def hello(name):\n    return name\n";
+const tree = parser.parse(source);
+assert.equal(tree.rootNode().kind(), "module");
+assert.equal(tree.rootNode().hasError(), false);
+assert.equal(tree.rootNode().namedChild(0).kind(), "function_definition");
+assert.equal(registry.hasParser("python"), true);
+const processed = binding.process(source, { language: "python" });
+assert.equal(processed.language, "python");
+assert.equal(processed.metrics.errorCount, 0);
+assert.equal(processed.structure[0].name, "hello");
+assert.ok(binding.getHighlightsQuery("python").includes("@variable"));
+console.log(`verified ${languages.length} statically compiled OpenHarmony languages`);
+NODE
+}
