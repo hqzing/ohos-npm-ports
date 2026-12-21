@@ -1,0 +1,19 @@
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -1,6 +1,6 @@
+ import { createRequire } from "node:module";
+ import { randomUUID } from "node:crypto";
+-import { arch } from "node:process";
++import { arch, platform } from "node:process";
+ import { createAbortError, createAppleSpeechProvider as createAppleSpeechProvider$1 } from "@xsai-apple-speech/transcription";
+ import { merge } from "@moeru/std";
+ export * from "@xsai-apple-speech/transcription";
+@@ -226,7 +226,7 @@
+ 				available: false,
+ 				reason: {
+ 					code: "framework-unavailable",
+-					message: `The ${transcriber} Apple Speech transcriber is unavailable on this Mac.`
++					message: platform === "openharmony" ? `The ${transcriber} Apple Speech transcriber is unavailable on OpenHarmony.` : `The ${transcriber} Apple Speech transcriber is unavailable on this Mac.`
+ 				}
+ 			};
+ 		},

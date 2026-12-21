@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+pkgname="xsai-apple-speech-transcription-native"
+upstream="@xsai-apple-speech/transcription-native"
+version="0.1.4"
+revision=1
+dist_tag="latest"
+
+source="https://registry.npmjs.org/@xsai-apple-speech/transcription-native/-/transcription-native-${version}.tgz"
+sha256="0e3eb2426537f5cb9e9735fa60ccd6e332edd587de0827e5ba166d3a785b6141"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+native_addon="apple-speech-transcription.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local node_prefix
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+
+  cd "$package_dir"
+
+  # Upstream only loads a macOS Speech framework addon. Keep that darwin
+  # branch intact for source parity and route OpenHarmony to a source-built
+  # native binding with the same raw Node-API contract.
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-unavailable-message.patch"
+  grep -Fq 'process.platform === "openharmony"' dist/index.mjs
+  grep -Fq "../${native_addon}" dist/index.mjs
+  grep -Fq 'unavailable on OpenHarmony' dist/index.mjs
+  grep -Fq 'transcription-native-darwin-${arch}' dist/index.mjs
+  node --check dist/index.mjs
+
+  # Build the OpenHarmony arm64 N-API binding from source. The addon has no
+  # runtime dependencies beyond libc and reports structured unavailability for
+  # the Apple Speech framework.
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  clang++ -std=c++17 -O2 -fPIC -shared -static-libstdc++ \
+    -I"$node_prefix/include/node" \
+    -o "$native_addon" "$port_dir/ohos-transcription.cc"
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  llvm-strip --strip-all "$native_addon"
+  chmod 0644 "$native_addon"
+
+  cp "$port_dir/README.md" README.md
+
+  manifest_add_files package.json "$native_addon"
+  manifest_clear_scripts package.json
+
+  node - "$version" "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, nativeAddon] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@xsai-apple-speech/transcription-native');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.types, './dist/index.d.mts');
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(nativeAddon), 'published files must include the OpenHarmony addon');
+assert.equal(pkg.scripts, undefined, 'upstream development scripts must be removed');
+assert.equal(typeof pkg.dependencies?.['@moeru/std'], 'string', 'upstream runtime dependency @moeru/std is missing');
+assert.equal(typeof pkg.dependencies?.['@xsai-apple-speech/transcription'], 'string', 'upstream runtime dependency @xsai-apple-speech/transcription is missing');
+for (const name of [
+  '@xsai-apple-speech/transcription-native-darwin-arm64',
+  '@xsai-apple-speech/transcription-native-darwin-x64',
+]) {
+  assert.equal(pkg.optionalDependencies?.[name], version, `darwin optional dependency ${name} must stay pinned to ${version}`);
+}
+const stat = fs.lstatSync(nativeAddon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const descriptor = fs.openSync(nativeAddon, 'r');
+try {
+  assert.equal(fs.readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(descriptor);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony addon must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const binary = fs.readFileSync(nativeAddon);
+for (const marker of ['napi_register_module_v1', 'cancelLoad', 'finishStream', 'unavailable on OpenHarmony']) {
+  assert.ok(binary.includes(Buffer.from(marker)), `OpenHarmony addon is missing ${marker}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  test ! -x "$native_addon"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  test -s dist/index.mjs
+  test -s dist/index.d.mts
+  test -s README.md
+  node --check dist/index.mjs
+  grep -Fq 'process.platform === "openharmony"' dist/index.mjs
+  grep -Fq "../${native_addon}" dist/index.mjs
+  grep -Fq 'unavailable on OpenHarmony' dist/index.mjs
+  grep -Fq 'transcription-native-darwin-${arch}' dist/index.mjs
+  grep -Fq 'OpenHarmony' README.md
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$version" "$native_addon" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeAddon] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@xsai-apple-speech/transcription-native');
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, './dist/index.mjs');
+assert.equal(pkg.types, './dist/index.d.mts');
+assert.deepEqual(pkg.exports, {
+  '.': { types: './dist/index.d.mts', import: './dist/index.mjs' },
+  './package.json': './package.json',
+});
+assert.equal(pkg.scripts, undefined, 'upstream development scripts must be removed');
+assert.equal(typeof pkg.dependencies?.['@moeru/std'], 'string');
+assert.equal(typeof pkg.dependencies?.['@xsai-apple-speech/transcription'], 'string');
+for (const name of [
+  '@xsai-apple-speech/transcription-native-darwin-arm64',
+  '@xsai-apple-speech/transcription-native-darwin-x64',
+]) {
+  assert.equal(pkg.optionalDependencies?.[name], version, `darwin optional dependency ${name} must be preserved`);
+}
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+for (const file of ['README.md', 'dist', nativeAddon]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+
+const loader = fs.readFileSync('dist/index.mjs', 'utf8');
+assert.ok(loader.includes('process.platform === "openharmony"'), 'loader must handle OpenHarmony');
+assert.ok(loader.includes(`require("../${nativeAddon}")`), 'loader must require the packaged OpenHarmony addon');
+assert.ok(loader.includes('transcription-native-darwin-${arch}'), 'darwin loader branch must be preserved');
+assert.ok(loader.includes('unavailable on OpenHarmony'), 'provider unavailable message must name OpenHarmony');
+
+const addonPath = path.resolve(nativeAddon);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'OpenHarmony addon must be ELF');
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+const binary = fs.readFileSync(addonPath);
+for (const marker of [
+  'napi_register_module_v1',
+  'isAvailable expects a transcriber.',
+  'cancelLoad expects an operation identifier.',
+  'finishStream expects a session identifier.',
+  'unavailable on OpenHarmony',
+]) {
+  assert.ok(binary.includes(Buffer.from(marker)), `OpenHarmony addon is missing ${marker}`);
+}
+NODE
+}

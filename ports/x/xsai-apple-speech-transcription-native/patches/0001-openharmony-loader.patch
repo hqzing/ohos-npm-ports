@@ -1,0 +1,12 @@
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -159,6 +159,9 @@
+ //#region src/provider.ts
+ const require = createRequire(import.meta.url);
+ function loadNativeAddon() {
++	if (process.platform === "openharmony") {
++		return require("../apple-speech-transcription.openharmony-arm64.node");
++	}
+ 	return require(`@xsai-apple-speech/transcription-native-darwin-${arch}`);
+ }
+ async function runCancelable(options) {
