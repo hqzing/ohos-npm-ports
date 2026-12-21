@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+pkgname="oxlint-linux-arm64-musl"
+upstream="@oxlint/linux-arm64-musl"
+version="1.43.0"
+revision=1
+source="https://registry.npmjs.org/@oxlint/linux-arm64-musl/-/linux-arm64-musl-${version}.tgz"
+sha256="7a7bf6d35259afa3878ede45a81ca1768ca22f298393d51116fea827ec8f7837"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="oxlint.openharmony-arm64.node"
+upstream_binary="oxlint.linux-arm64-musl.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream publishes a stripped AArch64 N-API addon linked only against the
+  # musl libc.so SONAME. OpenHarmony arm64 provides the same libc.so ABI and
+  # Node-API runtime, so retarget the package layout and platform metadata to
+  # OpenHarmony while preserving the verified upstream binary.
+  test -s "$upstream_binary"
+  test ! -L "$upstream_binary"
+  mv "$upstream_binary" "$native_binary"
+  chmod 0644 "$native_binary"
+
+  manifest_set_files package.json LICENSE "$native_binary"
+
+  node - package.json "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.main = binary;
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+delete pkg.libc;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(Object.hasOwn(pkg, 'libc'), false);
+JS
+
+  test ! -e "$upstream_binary"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -f LICENSE
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(Object.hasOwn(pkg, 'libc'), false);
+assert.ok(Array.isArray(pkg.files));
+assert.ok(pkg.files.includes('LICENSE'));
+assert.ok(pkg.files.includes(binary));
+assert.equal(pkg.scripts, undefined);
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+
+const bytes = fs.readFileSync(binary);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(bytes.includes(Buffer.from('libc.so\0')), 'binding must link against the OpenHarmony libc.so SONAME');
+assert.ok(!bytes.includes(Buffer.from('libc.so.6\0')), 'binding must not depend on glibc');
+assert.ok(!bytes.includes(Buffer.from('ld-linux-aarch64.so.1\0')), 'binding must not use the glibc dynamic loader');
+
+const addon = require(process.cwd());
+assert.deepEqual(
+  Object.keys(addon).sort(),
+  ['Severity', 'getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported'],
+);
+assert.equal(typeof addon.lint, 'function');
+assert.equal(typeof addon.parseRawSync, 'function');
+assert.equal(typeof addon.getBufferOffset, 'function');
+assert.equal(typeof addon.rawTransferSupported, 'function');
+assert.equal(typeof addon.rawTransferSupported(), 'boolean');
+assert.ok(require.cache[path.resolve(binary)], 'package main must load the OpenHarmony binding');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file === path.resolve(binary) || file.endsWith(`/${binary}`)),
+  'OpenHarmony binding was not loaded from the package directory',
+);
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$upstream_binary"
+  test -f package.json
+  test -f LICENSE
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(Object.hasOwn(pkg, 'libc'), false);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('LICENSE'), 'published files must include LICENSE');
+assert.equal(pkg.scripts, undefined);
+
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+
+const bytes = fs.readFileSync(binary);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(bytes.includes(Buffer.from('libc.so\0')), 'binding must link against the OpenHarmony libc.so SONAME');
+assert.ok(!bytes.includes(Buffer.from('libc.so.6\0')), 'binding must not depend on glibc');
+assert.ok(!bytes.includes(Buffer.from('ld-linux-aarch64.so.1\0')), 'binding must not use the glibc dynamic loader');
+
+const addon = require(process.cwd());
+assert.deepEqual(
+  Object.keys(addon).sort(),
+  ['Severity', 'getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported'],
+);
+assert.equal(typeof addon.lint, 'function');
+assert.equal(typeof addon.parseRawSync, 'function');
+assert.equal(typeof addon.getBufferOffset, 'function');
+assert.equal(typeof addon.rawTransferSupported, 'function');
+assert.equal(typeof addon.rawTransferSupported(), 'boolean');
+assert.ok(require.cache[path.resolve(binary)], 'package main must load the OpenHarmony binding');
+const shared = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  shared.some((file) => file === path.resolve(binary) || file.endsWith(`/${binary}`)),
+  'OpenHarmony binding was not loaded from the package directory',
+);
+JS
+}
