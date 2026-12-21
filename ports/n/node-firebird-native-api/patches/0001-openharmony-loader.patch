@@ -1,0 +1,42 @@
+--- a/dist/lib/index.js
++++ b/dist/lib/index.js
+@@ -46,12 +46,17 @@
+             return 'fbclient.dll';
+         case 'darwin':
+             return '/Library/Frameworks/Firebird.framework/Libraries/libfbclient.dylib';
++        case 'openharmony':
++            return 'libfbclient.so';
+         default:
+             return 'libfbclient.so';
+     }
+ }
+-// eslint-disable-next-line @typescript-eslint/no-require-imports
+-const native = require('bindings')('addon');
++// OpenHarmony consumers use the source-built N-API addon shipped in the package.
++// Other platforms keep the upstream bindings lookup and source-build fallback.
++const native = process.platform === 'openharmony'
++    ? require('../../prebuilds/openharmony-arm64/addon.node')
++    : require('bindings')('addon');
+ exports.getMaster = native.getMaster;
+ exports.disposeMaster = native.disposeMaster;
+ exports.queueEvent = native.queueEvent;
+--- a/src/lib/index.ts
++++ b/src/lib/index.ts
+@@ -9,6 +9,8 @@
+       return 'fbclient.dll';
+     case 'darwin':
+       return '/Library/Frameworks/Firebird.framework/Libraries/libfbclient.dylib';
++    case 'openharmony':
++      return 'libfbclient.so';
+     default:
+       return 'libfbclient.so';
+   }
+@@ -17,2 +19,6 @@
+-// eslint-disable-next-line @typescript-eslint/no-require-imports
+-const native = require('bindings')('addon');
++// OpenHarmony consumers use the source-built N-API addon shipped in the package.
++// Other platforms keep the upstream bindings lookup and source-build fallback.
++const native =
++  process.platform === 'openharmony'
++    ? require('../../prebuilds/openharmony-arm64/addon.node')
++    : require('bindings')('addon');

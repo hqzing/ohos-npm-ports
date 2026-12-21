@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+pkgname="node-firebird-native-api"
+upstream="node-firebird-native-api"
+version="3.3.0"
+revision=1
+source="https://registry.npmjs.org/node-firebird-native-api/-/node-firebird-native-api-${version}.tgz"
+sha256="fce7e4dfd25e19d2d1efb844f6bd079257766527aac762bb00afa9e8415d570f"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_path="prebuilds/openharmony-arm64/addon.node"
+node_gyp_version="12.3.0"
+node_addon_api_version="8.8.0"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS SDK
+  # clang 15 lacks. Build with llvm@22 to match the node runtime libc++.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin tools_dir
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  tools_dir="$NPMBUILD_WORK_DIR/tools"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
+
+  cd "$package_dir"
+
+  # Load the packaged OpenHarmony addon first while preserving upstream's
+  # desktop bindings lookup and source-build fallback.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "process.platform === 'openharmony'" dist/lib/index.js
+  grep -q "process.platform === 'openharmony'" src/lib/index.ts
+  grep -qF "'../../prebuilds/openharmony-arm64/addon.node'" dist/lib/index.js
+  grep -qF "'../../prebuilds/openharmony-arm64/addon.node'" src/lib/index.ts
+  grep -qF "case 'openharmony':" dist/lib/index.js
+  grep -qF "case 'openharmony':" src/lib/index.ts
+  node --check dist/lib/index.js
+  node --check dist/lib/cloop-gen.js
+
+  # Build the N-API addon from the bundled Firebird interface headers for this
+  # OpenHarmony arm64 host. libfbclient.so is loaded dynamically at runtime.
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund --no-package-lock \
+    "node-gyp@${node_gyp_version}" "node-addon-api@${node_addon_api_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  export NODE_PATH="$tools_dir/node_modules${NODE_PATH:+:$NODE_PATH}"
+  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
+  test -s build/Release/addon.node
+
+  mkdir -p "$(dirname "$prebuild_path")"
+  cp build/Release/addon.node "$prebuild_path"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild_path"
+  chmod 0644 "$prebuild_path"
+  rm -rf build node_modules package-lock.json
+
+  # Keep desktop source builds available through the install script, while
+  # OpenHarmony skips node-gyp and uses the packaged prebuild.
+  cp "$NPMBUILD_DIR/install.js" install.js
+  chmod 0644 install.js
+  manifest_clear_scripts package.json
+  manifest_set_files package.json \
+    dist/lib src/lib src/native binding.gyp install.js prebuilds README.md LICENSE.md
+  node - package.json <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const file = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.scripts = { install: 'node install.js' };
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts.install, 'node install.js');
+for (const entry of ['dist/lib', 'src/lib', 'src/native', 'binding.gyp', 'install.js', 'prebuilds']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+assert.equal(pkg.files.includes('binding.gyp'), true);
+NODE
+  node --check install.js
+
+  # Confirm the freshly built addon is an AArch64 ELF and loads through the
+  # patched entry point with the expected native API surface.
+  node - "$package_dir" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(process.argv[2]);
+const prebuild = path.resolve(root, process.argv[3]);
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+const api = require(root);
+assert.equal(typeof api.getMaster, 'function');
+assert.equal(typeof api.disposeMaster, 'function');
+assert.equal(typeof api.queueEvent, 'function');
+assert.equal(typeof api.cancelEvent, 'function');
+assert.equal(api.Status.STATE_ERRORS, 2);
+assert.equal(api.XpbBuilder.DPB, 1);
+assert.equal(api.getDefaultLibraryFilename(), 'libfbclient.so');
+assert.throws(
+  () => api.getMaster('not-a-firebird-client-library'),
+  /Cannot load Firebird client library/,
+);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(loaded.includes(prebuild.replaceAll('\\', '/')), `loader did not load ${prebuild}`);
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+  cd "$package_dir"
+
+  test -s "$prebuild_path"
+  test ! -L "$prebuild_path"
+  test ! -d build
+  test ! -d node_modules
+  test ! -e package-lock.json
+  test -f install.js
+  test -f binding.gyp
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  node --check dist/lib/index.js
+  node --check dist/lib/cloop-gen.js
+  node --check install.js
+  grep -q "process.platform === 'openharmony'" dist/lib/index.js
+  grep -qF "'../../prebuilds/openharmony-arm64/addon.node'" dist/lib/index.js
+  grep -qF "case 'openharmony':" dist/lib/index.js
+  grep -q "process.platform === 'openharmony'" install.js
+  grep -qF "prebuilds" install.js
+
+  node - "$package_dir" "$prebuild_path" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(process.argv[2]);
+const relativePrebuild = process.argv[3];
+const prebuild = path.resolve(root, relativePrebuild);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+assert.equal(pkg.main, 'dist/lib/index.js');
+assert.equal(pkg.typings, './dist/lib/index.d.ts');
+assert.equal(pkg.gypfile, true);
+assert.deepEqual(pkg.scripts, { install: 'node install.js' });
+for (const entry of [
+  'dist/lib',
+  'src/lib',
+  'src/native',
+  'binding.gyp',
+  'install.js',
+  'prebuilds',
+  'README.md',
+  'LICENSE.md',
+]) {
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes(entry), `published file entry missing: ${entry}`);
+}
+for (const dependency of ['@types/node', 'bindings', 'node-addon-api', 'node-gyp']) {
+  assert.ok(pkg.dependencies?.[dependency], `upstream dependency missing: ${dependency}`);
+}
+
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2, 'OpenHarmony addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+assert.equal(fs.existsSync(path.join(root, 'build')), false, 'local build outputs must not be published');
+
+const loader = fs.readFileSync(path.join(root, 'dist/lib/index.js'), 'utf8');
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.ok(loader.includes("require('../../prebuilds/openharmony-arm64/addon.node')"));
+const installer = fs.readFileSync(path.join(root, 'install.js'), 'utf8');
+assert.match(installer, /process\.platform === 'openharmony'/);
+assert.ok(installer.includes('prebuilds'));
+
+const api = require(root);
+assert.equal(typeof api.getMaster, 'function');
+assert.equal(typeof api.disposeMaster, 'function');
+assert.equal(typeof api.queueEvent, 'function');
+assert.equal(typeof api.cancelEvent, 'function');
+assert.equal(api.Status.STATE_ERRORS, 2);
+assert.equal(api.Status.RESULT_OK, 0);
+assert.equal(api.PluginManager.TYPE_PROVIDER, 1);
+assert.equal(api.ConfigManager.DIR_LIB, 3);
+assert.equal(api.Statement.PREPARE_PREFETCH_NONE, 0);
+assert.equal(api.Auth.AUTH_SUCCESS, 0);
+assert.equal(api.User.OP_USER_ADD, 1);
+assert.equal(api.ExternalTrigger.TYPE_BEFORE, 1);
+assert.equal(api.XpbBuilder.DPB, 1);
+assert.equal(api.TraceConnection.KIND_DATABASE, 1);
+assert.equal(api.TraceTransaction.ISOLATION_CONSISTENCY, 1);
+assert.equal(api.TraceTrigger.TYPE_ALL, 0);
+assert.equal(api.TracePlugin.RESULT_SUCCESS, 0);
+assert.equal(api.TraceFactory.TRACE_EVENT_ATTACH, 0);
+assert.equal(api.getDefaultLibraryFilename(), 'libfbclient.so');
+assert.throws(
+  () => api.getMaster('not-a-firebird-client-library'),
+  /Cannot load Firebird client library/,
+);
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.includes(prebuild.replaceAll('\\', '/')),
+  `loader did not load the packaged OpenHarmony addon: ${loaded.join(', ')}`,
+);
+NODE
+}
