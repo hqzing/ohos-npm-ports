@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+pkgname="adhdev-ghostty-vt-node"
+upstream="@adhdev/ghostty-vt-node"
+version="1.0.84"
+revision=1
+source="https://registry.npmjs.org/@adhdev/ghostty-vt-node/-/ghostty-vt-node-${version}.tgz"
+sha256="2d7434e91a03586cd4c877fdda78c47ac492025c41e89b541d3747b08f41578e"
+dist_tag="latest"
+resource "zig" \
+  "https://ziglang.org/download/0.15.2/zig-aarch64-linux-0.15.2.tar.xz" \
+  "958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="${build_dir}/${pkgname}-${version}"
+zig_dir="${build_dir}/zig-aarch64-linux-0.15.2"
+zig_wrapper="${build_dir}/zig-ohos-wrapper"
+
+prepare() {
+  brew install -y cmake ninja
+  extract_source "$package_dir"
+  extract_resource "zig" "$zig_dir"
+  chmod +x "${zig_dir}/zig"
+  test "$("${zig_dir}/zig" version)" = "0.15.2"
+}
+
+build() {
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-prebuilt-support.patch"
+  grep -q "'openharmony-arm64': { format: 'elf', arch: 'arm64' }" scripts/native-format.mjs
+  grep -q 'process.platform' index.js
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  local triplet prebuilt_dir
+  triplet="$(node -p '`${process.platform}-${process.arch}-node${process.versions.modules}`')"
+  case "$triplet" in
+    openharmony-arm64-node*) ;;
+    *)
+      echo "unexpected build triplet: $triplet" >&2
+      return 1
+      ;;
+  esac
+  prebuilt_dir="prebuilt/${triplet}"
+
+  # OpenHarmony's runtime libc is musl. Keep the upstream 0.15.2 zig pin and
+  # source digest unchanged by wrapping the zig executable: whenever the
+  # upstream CMake target invokes `zig build`, target Zig's bundled
+  # aarch64-linux-musl instead of the native ohos target, whose output
+  # references __emutls_get_address and fails to resolve on OpenHarmony.
+  cat >"$zig_wrapper" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\${1:-}" = "build" ]; then
+  shift
+  exec "${zig_dir}/zig" build -Dtarget=aarch64-linux-musl "\$@"
+fi
+exec "${zig_dir}/zig" "\$@"
+EOF
+  chmod +x "$zig_wrapper"
+
+  export PATH="${zig_dir}:${package_dir}/node_modules/.bin:$PATH"
+  export ZIG_EXECUTABLE="$zig_wrapper"
+  export npm_config_nodedir="${build_dir}/node-headers"
+  ADHDEV_GHOSTTY_VT_FORCE_COMPILE=1 \
+    ADHDEV_GHOSTTY_VT_EMIT_PREBUILT=1 \
+    node scripts/build-or-use-prebuilt.mjs
+
+  test -s "${prebuilt_dir}/ghostty_vt_node.node"
+  test -s "${prebuilt_dir}/libghostty-vt.so"
+  test -s "${prebuilt_dir}/libghostty-vt.so.0"
+  test -s "${prebuilt_dir}/libghostty-vt.so.0.1.0"
+  test -s "${prebuilt_dir}/manifest.json"
+  node scripts/verify-prebuilt.mjs "$prebuilt_dir"
+  node scripts/check-prebuilts.mjs
+
+  # node-addon-api is only needed to compile the addon; consumers install the
+  # prebuilt native binding and should not fetch build-only packages.
+  manifest_remove_dependency dependencies package.json node-addon-api
+  manifest_set_dependency devDependencies package.json node-addon-api '^8.7.0'
+
+  rm -rf build node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  local triplet prebuilt_dir
+  triplet="$(node -p '`${process.platform}-${process.arch}-node${process.versions.modules}`')"
+  case "$triplet" in
+    openharmony-arm64-node*) ;;
+    *)
+      echo "unexpected package triplet: $triplet" >&2
+      return 1
+      ;;
+  esac
+  prebuilt_dir="prebuilt/${triplet}"
+
+  test ! -e build
+  test ! -e node_modules
+  test -f index.js
+  test -f binding-candidates.js
+  test -f index.d.ts
+  test -f "${prebuilt_dir}/ghostty_vt_node.node"
+  test ! -L "${prebuilt_dir}/ghostty_vt_node.node"
+  if find prebuilt -type l | grep -q .; then
+    echo "prebuilt files must be regular files, not symbolic links" >&2
+    return 1
+  fi
+
+  node --check index.js
+  node --check binding-candidates.js
+  node --check scripts/prebuilt-manifest.mjs
+  node --check scripts/native-format.mjs
+  grep -q 'process.platform' index.js
+  grep -q "openharmony: \[ADDON_FILE, 'libghostty-vt.so', LINUX_SONAME" scripts/native-format.mjs
+
+  node scripts/verify-prebuilt.mjs "$prebuilt_dir"
+  node scripts/check-prebuilts.mjs
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pkg = require('./package.json');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilt'));
+assert.ok(pkg.files.includes('binding-candidates.js'));
+assert.ok(pkg.files.includes('index.d.ts'));
+for (const hook of ['preinstall', 'install', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts?.[hook], undefined, `unexpected lifecycle script: ${hook}`);
+}
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'node-addon-api must not be a runtime dependency');
+assert.ok(pkg.devDependencies?.['node-addon-api'], 'node-addon-api must remain a build devDependency');
+assert.ok(pkg.devDependencies?.['cmake-js'], 'cmake-js must remain a build devDependency');
+
+const prebuiltDir = path.join('prebuilt', `${process.platform}-${process.arch}-node${process.versions.modules}`);
+for (const name of ['ghostty_vt_node.node', 'libghostty-vt.so', 'libghostty-vt.so.0', 'libghostty-vt.so.0.1.0']) {
+  const file = path.join(prebuiltDir, name);
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${name} must be a regular file`);
+  assert.ok(stat.size > 0, `${name} must not be empty`);
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${name} must be ELF`);
+  assert.equal(header[4], 2, `${name} must be 64-bit`);
+  assert.equal(header[5], 1, `${name} must be little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${name} must target AArch64`);
+}
+const manifest = JSON.parse(fs.readFileSync(path.join(prebuiltDir, 'manifest.json'), 'utf8'));
+assert.equal(manifest.platform, 'openharmony');
+assert.equal(manifest.arch, 'arm64');
+assert.equal(manifest.apiLevel, 2);
+assert.equal(manifest.release, true);
+assert.deepEqual(manifest.provenance.problems, []);
+assert.equal(manifest.provenance.ghosttySourceClean, true);
+assert.equal(manifest.provenance.zigVersion, '0.15.2');
+assert.ok(manifest.files['ghostty_vt_node.node']);
+for (const [name, recorded] of Object.entries(manifest.files)) {
+  const content = fs.readFileSync(path.join(prebuiltDir, name));
+  assert.equal(content.length, recorded.size, `${name} size differs from manifest`);
+  assert.equal(crypto.createHash('sha256').update(content).digest('hex'), recorded.sha256, `${name} hash differs from manifest`);
+}
+
+const binding = require('./');
+assert.equal(binding.bindingInfo.apiLevel, 2);
+assert.equal(binding.bindingInfo.napiVersion, 8);
+assert.match(binding.bindingInfo.sourceDigest, /^[0-9a-f]{64}$/);
+assert.match(binding.bindingInfo.ghosttyRevision, /^[0-9a-f]{40}$/);
+assert.equal(binding.capabilities.viewport, true);
+const terminal = binding.createTerminal({ cols: 12, rows: 4, scrollback: 1000 });
+try {
+  terminal.write('hello\r\nworld');
+  assert.equal(terminal.formatPlainText({ trim: true }), 'hello\nworld');
+  const view = terminal.getViewport({ includeRows: 'cursor', cells: true });
+  assert.equal(view.lines[0].text, 'world');
+  assert.deepEqual([view.cursorRow, view.cursorCol], [1, 5]);
+} finally {
+  terminal.dispose();
+}
+NODE
+}

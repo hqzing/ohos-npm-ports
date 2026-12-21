@@ -1,0 +1,28 @@
+--- a/scripts/native-format.mjs
++++ b/scripts/native-format.mjs
+@@ -8,4 +8,6 @@
+ //   linux-x64     ELF64 little-endian, EM_X86_64, ET_DYN; the libraries carry
+ //                 SONAME libghostty-vt.so.0 and the addon NEEDs it
++//   openharmony-arm64  ELF64 little-endian, EM_AARCH64, ET_DYN; the libraries
++//                      carry SONAME libghostty-vt.so.0 and the addon NEEDs it
+ //   win32-x64     PE32+ DLL (optional header magic 0x20b, sane DLL fields),
+ //                 IMAGE_FILE_MACHINE_AMD64
+@@ -26,4 +28,5 @@
+     darwin: [ADDON_FILE, 'libghostty-vt.dylib', /^libghostty-vt\.\d+\.\d+\.\d+\.dylib$/],
+     linux: [ADDON_FILE, 'libghostty-vt.so', LINUX_SONAME, /^libghostty-vt\.so\.0\.\d+\.\d+$/],
++    openharmony: [ADDON_FILE, 'libghostty-vt.so', LINUX_SONAME, /^libghostty-vt\.so\.0\.\d+\.\d+$/],
+     win32: [ADDON_FILE, 'ghostty-vt.dll'],
+ };
+@@ -32,4 +35,5 @@
+     'darwin-arm64': { format: 'macho', arch: 'arm64' },
+     'linux-x64': { format: 'elf', arch: 'x64' },
++    'openharmony-arm64': { format: 'elf', arch: 'arm64' },
+     'win32-x64': { format: 'pe', arch: 'x64' },
+ };
+@@ -37,5 +41,5 @@
+ // "<platform>-<arch>-node<abi>" → { platform, arch }, or null.
+ export function parseTriplet(name) {
+-    const match = /^(darwin|linux|win32)-([a-z0-9]+)-node\d+$/.exec(name);
++    const match = /^(darwin|linux|openharmony|win32)-([a-z0-9]+)-node\d+$/.exec(name);
+     return match ? { platform: match[1], arch: match[2] } : null;
+ }
