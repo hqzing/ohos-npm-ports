@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+pkgname="robotjs"
+upstream="robotjs"
+version="0.9.1"
+revision=1
+source="https://registry.npmjs.org/robotjs/-/robotjs-0.9.1.tgz"
+sha256="4754b73c224275f4f87c1317fd88c67bb2b4eab39fe9466ff54839123fc4d4d8"
+dist_tag="latest"
+node_gyp_version="12.3.0"
+node_gyp_build_version="4.8.4"
+node_addon_api_version="4.2.0"
+
+packages=("build/${pkgname}-${version}")
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+native_binary="prebuilds/openharmony-arm64/node.napi.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  local tools_dir="$build_dir/tools"
+  local node_prefix
+
+  cd "$package_dir"
+
+  # Upstream ships X11/XTest Linux sources and desktop prebuilds. Build an
+  # OpenHarmony AArch64 N-API addon whose mouse/keyboard backend uses the
+  # multimodal Input Kit NDK and whose screen backend uses the Window Manager
+  # display and Image Kit pixelmap NDKs, all loaded lazily with dlopen.
+  cp "$port_dir/files/openharmony_input.c" \
+     "$port_dir/files/openharmony_input.h" \
+     "$port_dir/files/openharmony_display.c" \
+     "$port_dir/files/openharmony_display.h" \
+     src/
+  patch -p1 <"$port_dir/patches/0001-openharmony-backend.patch"
+
+  grep -q 'is_openharmony' binding.gyp
+  grep -q 'OS == "openharmony" or is_openharmony == "true"' binding.gyp
+  grep -q 'src/openharmony_input.c' binding.gyp
+  grep -q 'src/openharmony_display.c' binding.gyp
+  grep -q 'IS_OPENHARMONY' src/os.h
+  grep -q 'KEYCODE_A' src/keycode.h
+  grep -q 'openharmony_unicode_tap' src/keypress.c
+  grep -q 'openharmony_move_mouse' src/mouse.c
+  grep -q 'openharmony_get_main_display_size' src/screen.c
+  grep -q 'openharmony_capture_display_rect' src/screengrab.c
+  grep -q 'OH_Input_InjectKeyEvent' src/openharmony_input.c
+  grep -q 'OH_Input_InjectMouseEvent' src/openharmony_input.c
+  grep -q 'OH_NativeDisplayManager_CaptureScreenPixelmap' src/openharmony_display.c
+  grep -q 'OH_PixelmapNative_ReadPixels' src/openharmony_display.c
+  test -s src/openharmony_input.c
+  test -s src/openharmony_display.c
+  test ! -L src/openharmony_input.c
+  test ! -L src/openharmony_display.c
+  node --check index.js
+
+  npm install --prefix "$tools_dir" --no-save --no-package-lock --no-audit --no-fund \
+    "node-gyp@${node_gyp_version}" \
+    "node-gyp-build@${node_gyp_build_version}" \
+    "node-addon-api@${node_addon_api_version}"
+  export PATH="$tools_dir/node_modules/.bin:$PATH"
+  export NODE_PATH="$tools_dir/node_modules"
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  node-gyp rebuild --nodedir="$node_prefix" --jobs=max
+  test -s build/Release/robotjs.node
+
+  mkdir -p "${native_binary%/*}"
+  cp build/Release/robotjs.node "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  # Remove local build outputs so loader checks exercise the published layout.
+  rm -rf build node_modules package-lock.json
+
+  node - "$package_dir" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const packageDir = path.resolve(process.argv[2]);
+const nativeBinary = path.resolve(packageDir, process.argv[3]);
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, nativeBinary, 'node-gyp-build did not resolve the OpenHarmony prebuild');
+const robot = require(packageDir);
+for (const name of [
+  'moveMouse', 'getMousePos', 'mouseClick', 'scrollMouse',
+  'keyTap', 'keyToggle', 'typeString', 'unicodeTap',
+  'getScreenSize', 'getDisplays', 'captureScreen', 'getPixelColor',
+  'loadImage', 'saveImage', 'findColor', 'findColors', 'findImage',
+]) {
+  assert.equal(typeof robot[name], 'function', `missing export ${name}`);
+}
+assert.equal(typeof robot.screen.capture, 'function');
+assert.equal(typeof robot.image.load, 'function');
+assert.equal(typeof robot.image.save, 'function');
+assert.equal(robot.hasPNGSupport, false);
+assert.equal(robot.image.supportsPNG, false);
+const shared = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(
+  shared.includes(fs.realpathSync(nativeBinary)),
+  `OpenHarmony addon was not loaded: ${shared.join(', ')}`,
+);
+const bitmap = new robot.Bitmap(2, 2, 8, 32, 4, Buffer.from([
+  0, 0, 255, 255, 0, 255, 0, 255,
+  255, 0, 0, 255, 255, 255, 255, 255,
+]));
+assert.equal(bitmap.colorAt(0, 0), 'ff0000');
+assert.deepEqual(robot.findColor(bitmap, '00ff00'), { x: 1, y: 0 });
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'robotjs-build-check-'));
+try {
+  const file = path.join(tempDir, 'bitmap.bmp');
+  assert.equal(robot.image.save(bitmap, file), true);
+  const loaded = robot.image.load(file);
+  assert.equal(loaded.colorAt(1, 1), 'ffffff');
+  assert.equal(loaded.colorAt(0, 1), '0000ff');
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+}
+
+package() {
+  local tools_dir="$build_dir/tools"
+  local package_real
+  local prebuild
+
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -e node_modules
+  test ! -e package-lock.json
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  # Preserve the upstream desktop prebuilds for other platforms.
+  for prebuild in \
+    prebuilds/darwin-arm64/node.napi.node \
+    prebuilds/darwin-x64/node.napi.node \
+    prebuilds/linux-arm64/node.napi.glibc.node \
+    prebuilds/linux-x64/node.napi.glibc.node \
+    prebuilds/win32-arm64/node.napi.node \
+    prebuilds/win32-x64/node.napi.node; do
+    test -s "$prebuild"
+  done
+
+  test -s src/openharmony_input.c
+  test -s src/openharmony_display.c
+  test -s src/openharmony_input.h
+  test -s src/openharmony_display.h
+  grep -q 'src/openharmony_input.c' binding.gyp
+  grep -q 'src/openharmony_display.c' binding.gyp
+  grep -a -q 'OH_Input_InjectKeyEvent' "$native_binary"
+  grep -a -q 'OH_Input_InjectMouseEvent' "$native_binary"
+  grep -a -q 'OH_NativeDisplayManager_CaptureScreenPixelmap' "$native_binary"
+  grep -a -q 'OH_PixelmapNative_ReadPixels' "$native_binary"
+  node --check index.js
+
+  package_real="$(cd "$package_dir" && pwd -P)"
+  export NODE_PATH="$tools_dir/node_modules"
+  node - "$package_dir" "$package_real" "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const [packageDirArg, packageReal, nativeBinaryArg, version] = process.argv.slice(2);
+const packageDir = path.resolve(packageDirArg);
+const nativeBinary = path.resolve(packageDir, nativeBinaryArg);
+const pkg = require(path.join(packageDir, 'package.json'));
+assert.equal(pkg.version, version, 'manifest must keep the bare upstream version until normalize');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.typings, 'index.d.ts');
+assert.equal(pkg.gypfile, true);
+assert.equal(pkg.scripts?.install, 'node-gyp-build');
+assert.equal(pkg.dependencies?.['node-addon-api'], '^4.2.0');
+assert.equal(pkg.dependencies?.['node-gyp-build'], '^4.8.4');
+for (const entry of ['binding.gyp', 'index.js', 'index.d.ts', 'src/', 'prebuilds/']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const stat = fs.lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony prebuild must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(nativeBinary, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+for (const relative of [
+  'darwin-arm64/node.napi.node',
+  'darwin-x64/node.napi.node',
+  'linux-arm64/node.napi.glibc.node',
+  'linux-x64/node.napi.glibc.node',
+  'win32-arm64/node.napi.node',
+  'win32-x64/node.napi.node',
+]) {
+  assert.ok(fs.statSync(path.join(packageDir, 'prebuilds', relative)).size > 0,
+    `desktop prebuild ${relative} must remain published`);
+}
+for (const source of [
+  'src/openharmony_input.c',
+  'src/openharmony_display.c',
+  'src/openharmony_input.h',
+  'src/openharmony_display.h',
+]) {
+  const sourceStat = fs.lstatSync(path.join(packageDir, source));
+  assert.ok(sourceStat.isFile() && !sourceStat.isSymbolicLink() && sourceStat.size > 0,
+    `${source} must be a non-empty regular file`);
+}
+const bindingSource = fs.readFileSync(path.join(packageDir, 'binding.gyp'), 'utf8');
+assert.match(bindingSource, /is_openharmony/);
+assert.match(bindingSource, /src\/openharmony_input\.c/);
+assert.match(bindingSource, /src\/openharmony_display\.c/);
+const resolved = require('node-gyp-build').resolve(packageDir);
+assert.equal(resolved, path.join(packageReal, nativeBinaryArg));
+const robot = require(packageDir);
+for (const name of [
+  'moveMouse', 'getMousePos', 'mouseClick', 'scrollMouse',
+  'keyTap', 'keyToggle', 'typeString', 'unicodeTap',
+  'getScreenSize', 'getDisplays', 'captureScreen', 'getPixelColor',
+  'loadImage', 'saveImage', 'findColor', 'findColors', 'findImage',
+]) {
+  assert.equal(typeof robot[name], 'function', `missing export ${name}`);
+}
+assert.equal(typeof robot.screen.capture, 'function');
+assert.equal(typeof robot.image.load, 'function');
+assert.equal(typeof robot.image.save, 'function');
+assert.equal(robot.hasPNGSupport, false);
+assert.equal(robot.image.supportsPNG, false);
+const size = robot.getScreenSize();
+assert.equal(typeof size.width, 'number');
+assert.equal(typeof size.height, 'number');
+const shared = process.report.getReport().sharedObjects.map((file) => {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+});
+assert.ok(
+  shared.includes(fs.realpathSync(nativeBinary)),
+  `installed package did not load the OpenHarmony addon: ${shared.join(', ')}`,
+);
+const bitmap = new robot.Bitmap(2, 2, 8, 32, 4, Buffer.from([
+  0, 0, 255, 255, 0, 255, 0, 255,
+  255, 0, 0, 255, 255, 255, 255, 255,
+]));
+assert.equal(bitmap.colorAt(0, 0), 'ff0000');
+assert.deepEqual(robot.findColor(bitmap, '00ff00'), { x: 1, y: 0 });
+assert.deepEqual(robot.findColors(bitmap, '#0000ff'), [{ x: 0, y: 1 }]);
+assert.equal(robot.countColor(bitmap, 'ffffff'), 1);
+const needle = new robot.Bitmap(1, 1, 4, 32, 4, Buffer.from([0, 255, 0, 255]));
+assert.deepEqual(robot.findImage(bitmap, needle), { x: 1, y: 0 });
+assert.deepEqual(robot.findImages(bitmap, needle), [{ x: 1, y: 0 }]);
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'robotjs-package-check-'));
+try {
+  const file = path.join(tempDir, 'bitmap.bmp');
+  assert.equal(robot.image.save(bitmap, file), true);
+  const loaded = robot.image.load(file);
+  assert.equal(loaded.width, 2);
+  assert.equal(loaded.height, 2);
+  assert.equal(loaded.colorAt(0, 0), 'ff0000');
+  assert.equal(loaded.colorAt(1, 1), 'ffffff');
+  assert.equal(loaded.colorAt(1, 0), '00ff00');
+  assert.throws(() => robot.image.load(path.join(tempDir, 'bad.gif')), /Unsupported image type/);
+} finally {
+  fs.rmSync(tempDir, { recursive: true, force: true });
+}
+NODE
+}
