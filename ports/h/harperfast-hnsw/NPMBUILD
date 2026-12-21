@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+pkgname="harperfast-hnsw"
+upstream="@harperfast/hnsw"
+version="0.4.1"
+revision=1
+source="https://registry.npmjs.org/@harperfast/hnsw/-/hnsw-${version}.tgz"
+sha256="6a80df569ae85f38d5c8e5fd41d4c2ec1c06d1d91ac382802ec11b4f78542a24"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+slot_source_dir="$NPMBUILD_WORK_DIR/source"
+slot_target_dir="$NPMBUILD_WORK_DIR/target"
+addon_file="hnsw-plane.node"
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # Upstream ships platform-specific optional dependencies for desktop systems.
+  # Route OpenHarmony arm64 to the slot package carrying the source-built addon,
+  # pin every platform binding to the upstream version, and drop the install
+  # hook that would otherwise try to compile Rust on consumer installs.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  manifest_remove_script package.json install
+
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q '@ohos-npm-ports/harperfast-hnsw-${process.platform}-${process.arch}' index.js
+  grep -q '@harperfast/hnsw-${process.platform}-${process.arch}${libcSuffix()}' index.js
+  node --check index.js
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'install'), false);
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const name of [
+  '@harperfast/hnsw-darwin-arm64',
+  '@harperfast/hnsw-linux-arm64-glibc',
+  '@harperfast/hnsw-linux-x64-glibc',
+  '@harperfast/hnsw-win32-x64',
+]) {
+  assert.equal(pkg.optionalDependencies[name], version, `unexpected pinned version for ${name}`);
+}
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  if find . -name '*.node' -print | grep -q .; then
+    echo 'main package must not bundle native addons' >&2
+    exit 1
+  fi
+  test -f index.js
+  test -f index.d.ts
+  test -f LICENSE
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q '@ohos-npm-ports/harperfast-hnsw-${process.platform}-${process.arch}' index.js
+  grep -q '@harperfast/hnsw-${process.platform}-${process.arch}${libcSuffix()}' index.js
+  node --check index.js
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(Object.hasOwn(pkg.scripts ?? {}, 'install'), false);
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+for (const entry of ['index.js', 'index.d.ts', 'src', 'build.rs']) {
+  assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.match(loader, /process\.platform === 'openharmony'/);
+assert.match(loader, /@ohos-npm-ports\/harperfast-hnsw-/);
+assert.match(loader, /@harperfast\/hnsw-/);
+NODE
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+  extract_source "$slot_source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$slot_source_dir"
+  export CARGO_TARGET_DIR="$slot_target_dir"
+  cargo test --locked --release --lib -j "${CARGO_BUILD_JOBS:-2}"
+  cargo build --locked --release --features napi --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$slot_target_dir/release/libhnsw_plane.so"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$slot_target_dir/release/libhnsw_plane.so" "$slot_package_dir/$addon_file"
+  chmod 0644 "$slot_package_dir/$addon_file"
+  llvm-strip --strip-all "$slot_package_dir/$addon_file"
+  cp "$slot_source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "${addon_file}",
+  "files": [
+    "${addon_file}",
+    "LICENSE"
+  ]
+}
+EOF
+
+  test -s "$slot_package_dir/$addon_file"
+  test ! -L "$slot_package_dir/$addon_file"
+  test "$(stat -c %a "$slot_package_dir/$addon_file")" = 644
+  grep -q '"openharmony"' "$slot_package_dir/package.json"
+  grep -q '"arm64"' "$slot_package_dir/package.json"
+
+  node - "$slot_package_dir" "$version" "$addon_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const [dir, version, addonFile] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.license, 'Apache-2.0');
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, addonFile);
+assert.deepEqual(pkg.files, [addonFile, 'LICENSE']);
+
+const binary = path.join(dir, addonFile);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony addon must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony addon must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony addon must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+
+const addon = require(binary);
+for (const name of ['Plane', 'invalidatePlane', 'invalidatePlaneAsync', 'stalePathFor']) {
+  assert.equal(typeof addon[name], 'function', `native addon is missing export ${name}`);
+}
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'hnsw-slot-'));
+try {
+  const plane = addon.Plane.create(path.join(temporary, 'plane.hnsw'), 4, 8, 32, 8);
+  const id = plane.insert(new Float32Array([1, 0, 0, 0]), Buffer.from('ohos'));
+  assert.equal(id, 0);
+  const hits = plane.searchSync(new Float32Array([1, 0, 0, 0]), 1, 16);
+  assert.equal(hits.ids[0], id);
+  assert.equal(hits.keys.toString(), 'ohos');
+} finally {
+  fs.rmSync(temporary, { recursive: true, force: true });
+}
+NODE
+}

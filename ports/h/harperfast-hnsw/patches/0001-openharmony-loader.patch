@@ -1,0 +1,14 @@
+--- a/index.js
++++ b/index.js
+@@ -52,7 +52,10 @@
+ if (!native0) {
+ 	try {
+-		native0 = require(`@harperfast/hnsw-${process.platform}-${process.arch}${libcSuffix()}`);
++		const platformPackage = process.platform === 'openharmony'
++			? `@ohos-npm-ports/harperfast-hnsw-${process.platform}-${process.arch}`
++			: `@harperfast/hnsw-${process.platform}-${process.arch}${libcSuffix()}`;
++		native0 = require(platformPackage);
+ 	} catch (error) {
+ 		failures.push(`platform package: ${error.message}`);
+ 	}
+ }
