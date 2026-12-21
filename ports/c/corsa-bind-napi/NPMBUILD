@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+pkgname="corsa-bind-napi"
+upstream="@corsa-bind/napi"
+version="1.15.0"
+revision=1
+source="https://registry.npmjs.org/@corsa-bind/napi/-/napi-${version}.tgz"
+sha256="396a4fd84c61fab6d30533a13dd81e235afe87fea0733c906631c36c7d118af5"
+resource "upstream" \
+  "https://codeload.github.com/ubugeeei-prod/corsa-bind/tar.gz/refs/tags/v${version}" \
+  "dd833687b664587b40a61b6c89088341d50f99108ecfe10081710467c63aff44"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-source"
+native_binary="corsa_node.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  # The Node bindings are napi-rs Rust sources. Upstream publishes prebuilt
+  # desktop platform packages but no OpenHarmony binary, so compile the addon
+  # with the container's aarch64-unknown-linux-ohos host toolchain.
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$work_dir/target"
+  cargo build --locked --profile release-napi -p corsa_node -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release-napi/libcorsa_node.so"
+
+  cd "$package_dir"
+  # The generated napi-rs loader already probes this local file in its
+  # openharmony/arm64 branch before consulting the optional platform packages.
+  cp "$CARGO_TARGET_DIR/release-napi/libcorsa_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  test -s "$native_binary"
+  manifest_add_files package.json "$native_binary"
+
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -qF "@corsa-bind/napi-openharmony-arm64" index.js
+
+  node - "$native_binary" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), `package.json files must include ${binary}`);
+assert.equal(pkg.version, version);
+const contents = fs.readFileSync(binary);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+const binding = require('./index.js');
+assert.equal(binding.version(), version);
+assert.equal(binding.classifyTypeText('"value"'), 'string');
+assert.equal(binding.isUnsafeAssignment({ sourceTypeTexts: ['any'], targetTypeTexts: ['string'] }), true);
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith(binary));
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file) === fs.realpathSync(path.resolve(binary));
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -qF "./${native_binary}" index.js
+  grep -qF "@corsa-bind/napi-openharmony-arm64" index.js
+
+  node - "$package_dir" "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, './dist/index.mjs');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes(binary), 'OpenHarmony binding missing from files');
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 8, 'upstream desktop optional dependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, `${name} drifted from upstream version ${version}: ${range}`);
+}
+const binaryPath = path.join(root, binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const contents = fs.readFileSync(binaryPath);
+const header = contents.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.ok(contents.includes(Buffer.from('.note.ohos.ident')), 'binding must be linked for OpenHarmony');
+const loader = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+assert.ok(loader.includes("process.platform === 'openharmony'"));
+assert.ok(loader.includes(`require('./${binary}')`));
+const binding = require(path.join(root, 'index.js'));
+assert.equal(binding.version(), version);
+assert.equal(binding.classifyTypeText('42n'), 'bigint');
+assert.deepEqual(binding.splitTypeText('string | Promise<Array<number>> & undefined'), [
+  'string',
+  'Promise<Array<number>>',
+  'undefined',
+]);
+assert.equal(binding.isUnsafeReturn({ sourceTypeTexts: ['Promise<any>'], targetTypeTexts: ['Promise<string>'] }), true);
+const document = binding.CorsaVirtualDocument.untitled('/virtual/demo.ts', 'typescript', 'const value = 1;\n');
+document.applyChanges([
+  {
+    range: { start: { line: 0, character: 14 }, end: { line: 0, character: 15 } },
+    text: '2',
+  },
+]);
+assert.equal(document.version, 2);
+assert.equal(document.text, 'const value = 2;\n');
+assert.ok(binding.nativeLintRuleMetas().some((meta) => meta.name === 'no-array-delete'));
+const loaded = Object.keys(require.cache).filter((file) => file.endsWith(binary));
+assert.ok(
+  loaded.some((file) => {
+    try {
+      return fs.realpathSync(file) === fs.realpathSync(binaryPath);
+    } catch {
+      return false;
+    }
+  }),
+  `loader did not select ${binary}: ${loaded.join(', ')}`,
+);
+NODE
+}
