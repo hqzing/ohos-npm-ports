@@ -1,0 +1,14 @@
+--- a/onnxruntime/core/mlas/lib/mlasi.h
++++ b/onnxruntime/core/mlas/lib/mlasi.h
+@@ -49,6 +49,11 @@
+ #else
+ #if defined(__arm__) || defined(__aarch64__)
+ #include <arm_neon.h>
++#if defined(__OHOS__) && defined(__aarch64__) && !defined(__ARM_FEATURE_BF16)
++// OpenHarmony clang does not expose bfloat16_t unless +bf16 is enabled;
++// provide the scalar placeholder required by MLAS declarations.
++typedef uint16_t bfloat16_t;
++#endif
+ #endif
+ #if defined(__x86_64__) || defined(__i386__)
+ #if !defined(signature_VORTEX_ebx) && !defined(signature_NEXGEN_ebx) && !defined(signature_AMD_ebx)//workaround for Bug 96238 - [i386] cpuid.h header needs include guards

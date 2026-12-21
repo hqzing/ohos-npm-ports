@@ -1,0 +1,12 @@
+--- a/package.json
++++ b/package.json
+@@ -48,7 +48,8 @@
+   "os": [
+     "win32",
+     "darwin",
+-    "linux"
++    "linux",
++    "openharmony"
+   ],
+   "types": "dist/index.d.ts",
+   "description": "ONNXRuntime Node.js binding"

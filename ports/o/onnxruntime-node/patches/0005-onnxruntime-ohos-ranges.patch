@@ -1,0 +1,30 @@
+--- a/onnxruntime/core/session/plugin_ep/ep_library.h
++++ b/onnxruntime/core/session/plugin_ep/ep_library.h
+@@ -4,8 +4,8 @@
+ #pragma once
+
+ #include <cstddef>
+-#include <ranges>
+ #include <string>
++#include <vector>
+ #include "core/common/status.h"
+ #include "core/framework/provider_options.h"
+ #include "core/framework/session_options.h"
+@@ -26,9 +26,14 @@
+   virtual Status Load() { return Status::OK(); }
+   virtual Status Unload() { return Status::OK(); }
+
+-  std::ranges::view auto GetFactories() const {
+-    return std::views::iota(size_t{0}, GetFactoryCount()) |
+-           std::views::transform([this](size_t index) { return GetFactory(index); });
++  std::vector<OrtEpFactory*> GetFactories() const {
++    std::vector<OrtEpFactory*> factories;
++    const size_t count = GetFactoryCount();
++    factories.reserve(count);
++    for (size_t index = 0; index < count; ++index) {
++      factories.push_back(GetFactory(index));
++    }
++    return factories;
+   }
+
+   ORT_DISALLOW_COPY_AND_ASSIGNMENT(EpLibrary);

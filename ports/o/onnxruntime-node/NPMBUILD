@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+pkgname="onnxruntime-node"
+upstream="onnxruntime-node"
+version="1.31.1"
+revision=1
+dist_tag="latest"
+# The ONNX Runtime CMake dependency mirror below is pinned to the matching
+# upstream release; re-pin it together with the package version manually.
+bump=false
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="d7a3de2b1bba92614abc74af909cc0ba4f4dd5347735418794edeb58cfef2d22"
+
+resource "upstream" \
+  "https://github.com/microsoft/onnxruntime/archive/refs/tags/v${version}.tar.gz" \
+  "92ffbf8b97872fd1e73c9eebdf3319d9a3b24919ae438d27db903b72ee08939e"
+# CMake's bundled libcurl has no TLS support in this environment, so every
+# ONNX Runtime source dependency is staged into its dependency mirror.
+resource "ort_abseil" \
+  "https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip" \
+  "b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff"
+resource "ort_re2" \
+  "https://github.com/google/re2/archive/refs/tags/2024-07-02.zip" \
+  "a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e"
+resource "ort_protobuf" \
+  "https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz" \
+  "16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355"
+resource "ort_date" \
+  "https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip" \
+  "f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f"
+resource "ort_json" \
+  "https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip" \
+  "04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069"
+resource "ort_gsl" \
+  "https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip" \
+  "c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076"
+resource "ort_flatbuffers" \
+  "https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip" \
+  "57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1"
+resource "ort_onnx" \
+  "https://github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip" \
+  "8dc1181d33529a1249e031226126d0699ac9bdfc571ee530ee3a12f4656f2be3"
+resource "ort_eigen" \
+  "https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip" \
+  "6a60d76351f97132669daeeb721d6bf14b008101883ad2d687a3201c5c461eb0"
+resource "ort_safeint" \
+  "https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip" \
+  "3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f"
+resource "ort_mp11" \
+  "https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip" \
+  "81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899"
+resource "ort_cpuinfo" \
+  "https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip" \
+  "b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+upstream_dir="$build_dir/onnxruntime-${version}"
+ort_build_dir="$build_dir/ort-build"
+ort_mirror_dir="$build_dir/ort-mirror"
+native_dir="$package_dir/bin/napi-v6/openharmony/arm64"
+
+prepare() {
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v patch >/dev/null
+  command -v node >/dev/null
+  command -v npm >/dev/null
+  command -v python3 >/dev/null
+  command -v llvm-strip >/dev/null
+
+  if ! command -v cmake >/dev/null 2>&1 || ! command -v ninja >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    test -x "${ohos_cmake_bin}/cmake"
+    test -x "${ohos_cmake_bin}/ninja"
+    export PATH="${ohos_cmake_bin}:${PATH}"
+  fi
+  command -v cmake >/dev/null
+  command -v ninja >/dev/null
+
+  extract_source "$package_dir"
+  extract_resource "upstream" "$upstream_dir"
+
+  fetch_resource "ort_abseil" \
+    "$ort_mirror_dir/github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip"
+  fetch_resource "ort_re2" \
+    "$ort_mirror_dir/github.com/google/re2/archive/refs/tags/2024-07-02.zip"
+  fetch_resource "ort_protobuf" \
+    "$ort_mirror_dir/github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz"
+  fetch_resource "ort_date" \
+    "$ort_mirror_dir/github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip"
+  fetch_resource "ort_json" \
+    "$ort_mirror_dir/github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip"
+  fetch_resource "ort_gsl" \
+    "$ort_mirror_dir/github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip"
+  fetch_resource "ort_flatbuffers" \
+    "$ort_mirror_dir/github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip"
+  fetch_resource "ort_onnx" \
+    "$ort_mirror_dir/github.com/onnx/onnx/archive/refs/tags/v1.22.0.zip"
+  fetch_resource "ort_eigen" \
+    "$ort_mirror_dir/github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip"
+  fetch_resource "ort_safeint" \
+    "$ort_mirror_dir/github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip"
+  fetch_resource "ort_mp11" \
+    "$ort_mirror_dir/github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip"
+  fetch_resource "ort_cpuinfo" \
+    "$ort_mirror_dir/github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip"
+}
+
+build() {
+  local jobs
+  local ort_lib
+  jobs="$(nproc 2>/dev/null || echo 2)"
+  if [ "$jobs" -gt 4 ]; then
+    jobs=4
+  fi
+
+  cd "$upstream_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-onnxruntime-ohos-affinity.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-onnxruntime-ohos-mlas.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0003-onnxruntime-ohos-clang15.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0004-onnxruntime-ohos-make-unique.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0005-onnxruntime-ohos-ranges.patch"
+  grep -q 'sched_setaffinity' onnxruntime/core/platform/posix/env.cc
+  grep -q 'typedef uint16_t bfloat16_t' onnxruntime/core/mlas/lib/mlasi.h
+  grep -q 'auto ptr_insert_result' onnxruntime/core/session/model_editor_c_api.cc
+  grep -qF 'std::unique_ptr<int8_t[]> lut_buffer' onnxruntime/core/mlas/lib/qlutgemm.cpp
+  grep -qF 'std::vector<OrtEpFactory*> GetFactories' onnxruntime/core/session/plugin_ep/ep_library.h
+
+  python3 "$upstream_dir/tools/ci_build/build.py" \
+    --update --build \
+    --compile_no_warning_as_error \
+    --build_dir "$ort_build_dir" \
+    --config Release \
+    --allow_running_as_root \
+    --skip_submodule_sync \
+    --skip_tests \
+    --skip_pip_install \
+    --cmake_generator Ninja \
+    --parallel "$jobs" \
+    --build_shared_lib \
+    --disable_ml_ops \
+    --disable_rtti \
+    --no_telemetry \
+    --no_kleidiai \
+    --no_sve \
+    --cmake_deps_mirror_dir "$ort_mirror_dir" \
+    --cmake_extra_defines \
+      CMAKE_C_COMPILER=clang \
+      CMAKE_CXX_COMPILER=clang++ \
+      CMAKE_C_FLAGS=-Wno-error \
+      "CMAKE_CXX_FLAGS=-Wno-error -march=armv8-a+fp16" \
+      onnxruntime_BUILD_UNIT_TESTS=OFF
+
+  ort_lib="$(find "$ort_build_dir/Release" -maxdepth 2 -name 'libonnxruntime.so.1*' -type f | sort | head -1)"
+  test -n "$ort_lib"
+  grep -aq 'OrtGetApiBase' "$ort_lib"
+
+  cd "$upstream_dir/js/node"
+  patch -p1 <"$NPMBUILD_DIR/patches/0006-openharmony-package.patch"
+  grep -q '"openharmony"' package.json
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  ./node_modules/.bin/cmake-js configure \
+    --arch=arm64 \
+    --prefer-clang \
+    --CDnapi_build_version=6 \
+    --CDCMAKE_BUILD_TYPE=Release \
+    --CDONNXRUNTIME_BUILD_DIR="$ort_build_dir/Release"
+  cmake --build build --config Release --parallel "$jobs"
+  test -s bin/napi-v6/openharmony/arm64/onnxruntime_binding.node
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0006-openharmony-package.patch"
+  manifest_set_files package.json 'bin/' 'dist/' 'lib/' 'script/' 'README.md'
+  mkdir -p "$native_dir"
+  cp "$upstream_dir/js/node/bin/napi-v6/openharmony/arm64/onnxruntime_binding.node" \
+    "$native_dir/onnxruntime_binding.node"
+  cp "$ort_lib" "$native_dir/libonnxruntime.so.1"
+  chmod 0644 "$native_dir/onnxruntime_binding.node" "$native_dir/libonnxruntime.so.1"
+  llvm-strip --strip-all "$native_dir/onnxruntime_binding.node" "$native_dir/libonnxruntime.so.1"
+
+  node --check dist/binding.js
+  node --check dist/backend.js
+  node --check dist/index.js
+  grep -qF 'require(`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`)' dist/binding.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const addon = require(path.resolve('bin/napi-v6/openharmony/arm64/onnxruntime_binding.node'));
+assert.equal(typeof addon.InferenceSession, 'function');
+assert.equal(typeof addon.initOrtOnce, 'function');
+assert.equal(typeof addon.listSupportedBackends, 'function');
+const backends = addon.listSupportedBackends();
+assert.ok(Array.isArray(backends), 'listSupportedBackends must return an array');
+assert.ok(backends.some((backend) => backend.name === 'cpu' && backend.bundled === true), 'bundled CPU backend missing');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_dir/onnxruntime_binding.node"
+  test -s "$native_dir/libonnxruntime.so.1"
+  test ! -L "$native_dir/onnxruntime_binding.node"
+  test ! -L "$native_dir/libonnxruntime.so.1"
+  test ! -e build
+  test ! -d node_modules
+  test ! -e package-lock.json
+  if find . -type l | grep -q .; then
+    echo 'package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+  grep -q '"openharmony"' package.json
+  node --check dist/binding.js
+  node --check dist/backend.js
+  node --check dist/index.js
+  node --check script/install.js
+  grep -qF 'require(`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`)' dist/binding.js
+
+  node - "$version" "$native_dir" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, nativeDir] = process.argv.slice(2);
+
+function assertAarch64Elf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, header, 0, header.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} is not 64-bit`);
+  assert.equal(header[5], 1, `${file} is not little-endian`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} is not AArch64`);
+}
+
+const binding = path.join(nativeDir, 'onnxruntime_binding.node');
+const library = path.join(nativeDir, 'libonnxruntime.so.1');
+assertAarch64Elf(binding);
+assertAarch64Elf(library);
+const addonBytes = fs.readFileSync(binding);
+assert.ok(addonBytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(addonBytes.includes(Buffer.from('libonnxruntime.so.1')), 'ONNX Runtime SONAME dependency is missing');
+assert.ok(addonBytes.includes(Buffer.from('$ORIGIN')), 'relative RPATH is missing');
+const ortBytes = fs.readFileSync(library);
+assert.ok(ortBytes.includes(Buffer.from('OrtGetApiBase')), 'ONNX Runtime entry point is missing');
+assert.ok(ortBytes.includes(Buffer.from(version)), 'ONNX Runtime version marker is missing');
+
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(pkg.os.includes('openharmony'), 'main package must install on OpenHarmony');
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.dependencies['onnxruntime-common'], version);
+assert.ok(Array.isArray(pkg.files));
+for (const entry of ['bin/', 'dist/', 'lib/', 'script/', 'README.md']) {
+  assert.ok(pkg.files.includes(entry), `published files missing ${entry}`);
+}
+
+const addon = require(path.resolve(binding));
+assert.equal(typeof addon.InferenceSession, 'function');
+assert.equal(typeof addon.initOrtOnce, 'function');
+assert.equal(typeof addon.listSupportedBackends, 'function');
+const backends = addon.listSupportedBackends();
+assert.ok(backends.some((backend) => backend.name === 'cpu' && backend.bundled === true), 'bundled CPU backend missing');
+NODE
+}
