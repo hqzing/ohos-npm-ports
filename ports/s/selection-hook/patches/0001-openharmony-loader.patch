@@ -1,0 +1,39 @@
+--- a/index.js
++++ b/index.js
+@@ -15,14 +15,15 @@
+ const isWindows = process.platform === "win32";
+ const isMac = process.platform === "darwin";
+ const isLinux = process.platform === "linux";
++const isOpenHarmony = process.platform === "openharmony";
+-
++
+ let nativeModule = null;
+ // Make debugFlag a private module variable to avoid global state issues
+ let _debugFlag = false;
+-
++
+ try {
+-  if (!isWindows && !isMac && !isLinux) {
+-    throw new Error("[selection-hook] Only supports Windows, macOS, and Linux platforms");
++  if (!isWindows && !isMac && !isLinux && !isOpenHarmony) {
++    throw new Error("[selection-hook] Only supports Windows, macOS, Linux, and OpenHarmony platforms");
+   }
+   nativeModule = gypBuild(path.resolve(__dirname));
+ } catch (err) {
+@@ -98,7 +99,7 @@
+   constructor() {
+     if (!nativeModule) {
+       throw new Error(
+-        "[selection-hook] Native module failed to load - only works on Windows, macOS, and Linux"
++        "[selection-hook] Native module failed to load - only works on Windows, macOS, Linux, and OpenHarmony"
+       );
+     }
+     super();
+@@ -517,5 +518,5 @@
+   linuxGetEnvInfo() {
+-    if (!isLinux) {
+-      this.#logDebug("linuxGetEnvInfo is only supported on Linux");
++    if (!isLinux && !isOpenHarmony) {
++      this.#logDebug("linuxGetEnvInfo is only supported on Linux and OpenHarmony");
+       return null;
+     }

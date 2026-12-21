@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+pkgname="selection-hook"
+upstream="selection-hook"
+version="2.1.2"
+revision=1
+source="https://registry.npmjs.org/selection-hook/-/selection-hook-${version}.tgz"
+sha256="9e4d3d091287ffc2988101abeb6e8b0a67bca9e75b3de95816a28683623a4377"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+port_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+native_binary="prebuilds/openharmony-arm64/selection-hook.node"
+
+prepare() {
+  extract_source "$package_dir"
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock --no-save 'node-gyp-build@4.8.4'
+}
+
+build() {
+  local node_prefix
+  local smoke_file
+
+  test "$(node -p 'process.platform')" = "openharmony"
+  test "$(node -p 'process.arch')" = "arm64"
+  command -v clang++ >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patch >/dev/null
+
+  cd "$package_dir"
+
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -Fq 'process.platform === "openharmony"' index.js
+  grep -Fq "linuxGetEnvInfo is only supported on Linux and OpenHarmony" index.js
+  node --check index.js
+
+  node_prefix="$(node -p 'process.config.variables.node_prefix')"
+  mkdir -p "${native_binary%/*}"
+  clang++ -std=c++17 -O2 -fPIC -shared -pthread \
+    -I"$node_prefix/include/node" \
+    -I"$package_dir/src/linux/lib" \
+    -o "$native_binary" \
+    "$port_dir/ohos-selection-hook.cc" \
+    "$package_dir/src/linux/lib/keyboard.cc"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  smoke_file="$build_dir/addon-smoke.txt"
+  node - "$native_binary" "$smoke_file" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [nativeBinary, smokeFile] = process.argv.slice(2);
+const binaryPath = path.resolve(nativeBinary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+const binary = fs.readFileSync(binaryPath);
+for (const symbol of [
+  'OH_Pasteboard_Create',
+  'OH_Pasteboard_GetData',
+  'OH_Pasteboard_SetData',
+  'OH_Pasteboard_Subscribe',
+  'OH_PasteboardObserver_SetData',
+  'OH_UdmfData_Create',
+  'OH_UdsPlainText_SetContent',
+  'OH_Input_AddKeyEventMonitor',
+  'OH_Input_AddMouseEventMonitor',
+  'OH_Input_AddAxisEventMonitorForAll',
+  'libpasteboard.z.so',
+  'libohinput.so',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+
+process.env.SELECTION_HOOK_CLIPBOARD_FILE = smokeFile;
+try {
+  const native = require(binaryPath);
+  assert.equal(typeof native.TextSelectionHook, 'function');
+  const hook = new native.TextSelectionHook();
+  for (const method of [
+    'start',
+    'stop',
+    'enableMouseMoveEvent',
+    'disableMouseMoveEvent',
+    'enableClipboard',
+    'disableClipboard',
+    'setClipboardMode',
+    'setGlobalFilterMode',
+    'setFineTunedList',
+    'setSelectionPassiveMode',
+    'getCurrentSelection',
+    'writeToClipboard',
+    'readFromClipboard',
+    'linuxGetEnvInfo',
+  ]) {
+    assert.equal(typeof hook[method], 'function', `missing native method ${method}`);
+  }
+  assert.equal(hook.writeToClipboard('OpenHarmony addon smoke'), true);
+  assert.equal(hook.readFromClipboard(), 'OpenHarmony addon smoke');
+  assert.equal(hook.getCurrentSelection(), null);
+  assert.equal(typeof hook.linuxGetEnvInfo().isRoot, 'boolean');
+  hook.stop();
+} finally {
+  fs.rmSync(smokeFile, { force: true });
+}
+NODE
+
+  cp "$port_dir/README.md" README.md
+}
+
+package() {
+  local desktop_prebuild
+
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test -s index.js
+  test -s index.d.ts
+  test -s README.md
+  test -s LICENSE
+  test -f package.json
+  test ! -L index.js
+  test ! -L index.d.ts
+  test ! -L README.md
+  test ! -L LICENSE
+  test ! -L package.json
+
+  for desktop_prebuild in \
+    prebuilds/darwin-arm64/selection-hook.node \
+    prebuilds/darwin-x64/selection-hook.node \
+    prebuilds/linux-arm64/selection-hook.node \
+    prebuilds/linux-x64/selection-hook.node \
+    prebuilds/win32-arm64/selection-hook.node \
+    prebuilds/win32-x64/selection-hook.node; do
+    test -s "$desktop_prebuild"
+    test ! -L "$desktop_prebuild"
+  done
+
+  rm -rf src binding.gyp docs examples CLAUDE.md .clang-format-ignore README.zh-CN.md
+
+  manifest_set_files package.json index.js index.d.ts README.md LICENSE prebuilds
+  manifest_clear_scripts package.json
+  manifest_remove_dependency dependencies package.json node-addon-api
+
+  node - package.json "$version" "$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [manifestPath, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+pkg.gypfile = false;
+fs.writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.gypfile, false, 'implicit node-gyp rebuild must be disabled');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.equal(pkg.dependencies?.['node-addon-api'], undefined, 'build-only node-addon-api must be removed');
+assert.equal(typeof pkg.dependencies?.['node-gyp-build'], 'string', 'node-gyp-build runtime loader is required');
+assert.ok(Array.isArray(pkg.files), 'published files must be explicit');
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', 'README.md', 'LICENSE', 'prebuilds']);
+assert.match(fs.readFileSync('README.md', 'utf8'), /OpenHarmony/);
+for (const removed of ['src', 'binding.gyp', 'docs', 'examples', 'CLAUDE.md']) {
+  assert.equal(fs.existsSync(removed), false, `${removed} must not be published`);
+}
+for (const entry of ['prebuilds/openharmony-arm64/selection-hook.node']) {
+  const stat = fs.lstatSync(entry);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${entry} must be a regular file`);
+  assert.ok(stat.size > 0, `${entry} must not be empty`);
+  assert.equal(stat.mode & 0o111, 0, `${entry} must not be executable`);
+}
+for (const desktop of [
+  'prebuilds/darwin-arm64/selection-hook.node',
+  'prebuilds/darwin-x64/selection-hook.node',
+  'prebuilds/linux-arm64/selection-hook.node',
+  'prebuilds/linux-x64/selection-hook.node',
+  'prebuilds/win32-arm64/selection-hook.node',
+  'prebuilds/win32-x64/selection-hook.node',
+]) {
+  const stat = fs.lstatSync(desktop);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${desktop} must remain a regular file`);
+  assert.ok(stat.size > 0, `${desktop} must remain packaged`);
+}
+const binaryPath = path.resolve(nativeBinary);
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(header[4], 2, 'addon must be 64-bit ELF');
+assert.equal(header[5], 1, 'addon must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'addon must target AArch64');
+const binary = fs.readFileSync(binaryPath);
+for (const symbol of [
+  'OH_Pasteboard_GetData',
+  'OH_Pasteboard_SetData',
+  'OH_Pasteboard_Subscribe',
+  'OH_UdmfData_Create',
+  'OH_UdsPlainText_SetContent',
+  'OH_Input_AddKeyEventMonitor',
+]) {
+  assert.ok(binary.includes(Buffer.from(symbol)), `addon must contain ${symbol}`);
+}
+NODE
+
+  node --check index.js
+  grep -Fq 'process.platform === "openharmony"' index.js
+  grep -Fq 'process.platform === "linux"' index.js
+  grep -Fq 'process.platform === "win32"' index.js
+  grep -Fq 'process.platform === "darwin"' index.js
+  if find . -type l | grep -q .; then
+    echo 'published package must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  NODE_PATH="$tools_dir/node_modules" node - "$native_binary" "$build_dir/loader-smoke.txt" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const [nativeBinary, smokeFile] = process.argv.slice(2);
+const binaryPath = path.resolve(nativeBinary);
+const packageRequire = createRequire(path.resolve('package.json'));
+const SelectionHook = packageRequire('./');
+assert.equal(typeof SelectionHook, 'function');
+assert.equal(typeof SelectionHook.prototype.start, 'function');
+assert.ok(
+  Object.keys(packageRequire.cache).some((file) => path.resolve(file) === binaryPath),
+  'OpenHarmony loader must select the packaged addon',
+);
+process.env.SELECTION_HOOK_CLIPBOARD_FILE = smokeFile;
+try {
+  const hook = new SelectionHook();
+  assert.equal(hook.isRunning(), false);
+  assert.equal(hook.writeToClipboard('OpenHarmony loader smoke'), true);
+  assert.equal(hook.readFromClipboard(), 'OpenHarmony loader smoke');
+  assert.equal(hook.getCurrentSelection(), null);
+  assert.equal(typeof hook.linuxGetEnvInfo(), 'object');
+  hook.cleanup();
+} finally {
+  fs.rmSync(smokeFile, { force: true });
+}
+NODE
+
+  rm -f "$build_dir/loader-smoke.txt"
+  test ! -e node_modules
+}
