@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+pkgname="node-oom-heapdump"
+upstream="node-oom-heapdump"
+version="3.9.2"
+revision=1
+source="https://registry.npmjs.org/node-oom-heapdump/-/node-oom-heapdump-${version}.tgz"
+sha256="b8fc5052301be2f9382a8f873f1e42255b3a9b1f16c05175b0a4bc14f84258c3"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+addon_path="$package_dir/build/Release/node_oom_heapdump_native.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the image's default
+  # clang 15 lacks. llvm@22 matches the libc++ ABI of the OpenHarmony Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin staged_addon
+
+  [ "$(node -p 'process.platform')" = "openharmony" ]
+  [ "$(node -p 'process.arch')" = "arm64" ]
+
+  cd "$package_dir"
+
+  # Install runtime and build dependencies without running lifecycle scripts.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --no-save node-gyp
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  # Upstream publishes desktop binaries through node-pre-gyp but no OpenHarmony
+  # asset. Build the V8/NAN addon from the bundled source for OpenHarmony arm64.
+  node-pre-gyp rebuild --build-from-source --nodedir="$brew_prefix" --jobs=max
+  test -s "$addon_path"
+
+  staged_addon="$NPMBUILD_WORK_DIR/node_oom_heapdump_native.node"
+  install -m 0644 "$addon_path" "$staged_addon"
+  "$llvm_bin/llvm-strip" --strip-all "$staged_addon"
+
+  # Keep only the packaged addon in build/Release, matching the path resolved by
+  # upstream's bindings loader, and remove build-time source fallback inputs.
+  rm -rf build
+  mkdir -p build/Release
+  install -m 0644 "$staged_addon" "$addon_path"
+  rm -f "$staged_addon"
+  rm -f binding.gyp
+
+  manifest_remove_script package.json install rebuild
+  manifest_remove_dependency dependencies package.json @mapbox/node-pre-gyp nan
+  manifest_set_files package.json \
+    index.js \
+    lib \
+    tests \
+    build/Release/node_oom_heapdump_native.node \
+    LICENSE \
+    README.md \
+    CHANGELOG.md
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+delete pkg.binary;
+pkg.gypfile = false;
+fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  # Verify the bindings loader resolves the packaged OpenHarmony addon before
+  # removing the build-only dependency tree.
+  test -f build/Release/node_oom_heapdump_native.node
+  test ! -L build/Release/node_oom_heapdump_native.node
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const addonPath = path.join(process.cwd(), 'build', 'Release', 'node_oom_heapdump_native.node');
+const addonBytes = fs.readFileSync(addonPath);
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+assert.deepEqual([...addonBytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(addonBytes[4], 2, 'addon must be ELF64');
+assert.equal(addonBytes[5], 1, 'addon must be little-endian');
+assert.equal(addonBytes.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(addonBytes.includes(Buffer.from('.note.ohos.ident')), 'addon must be linked for OpenHarmony');
+const native = require(addonPath);
+assert.equal(typeof native.call, 'function');
+assert.match(Function.prototype.toString.call(native.call), /\[native code\]/);
+const warn = console.warn;
+const log = console.log;
+console.warn = () => {};
+console.log = () => {};
+const api = require('./')({ heapdumpOnOOM: true, path: path.join(process.env.NPMBUILD_WORK_DIR, 'build-check') });
+console.warn = warn;
+console.log = log;
+assert.equal(typeof api.createHeapSnapshot, 'function');
+assert.equal(typeof api.createCpuProfile, 'function');
+const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
+assert.ok(
+  loaded.some((file) => file.endsWith('/build/Release/node_oom_heapdump_native.node')),
+  `bindings loader did not select the packaged addon: ${loaded.join(', ')}`,
+);
+NODE
+
+  rm -rf node_modules package-lock.json
+  test ! -e node_modules
+  test ! -e binding.gyp
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$addon_path"
+  test ! -L "$addon_path"
+  test ! -e build/Release/obj.target
+  test ! -e binding.gyp
+  test ! -e node_modules
+  if find . -type l | grep -q .; then
+    echo 'packaged files must not contain symbolic links' >&2
+    exit 1
+  fi
+
+  node --check index.js
+  node --check lib/index.js
+  node --check lib/heapdumpWorker.js
+  node --check lib/cpuProfileWorker.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.gypfile, false);
+assert.equal(pkg.binary, undefined);
+for (const script of ['install', 'rebuild']) {
+  assert.equal(pkg.scripts?.[script], undefined, `unexpected lifecycle script: ${script}`);
+}
+for (const name of ['@mapbox/node-pre-gyp', 'nan']) {
+  assert.equal(pkg.dependencies?.[name], undefined, `unexpected build dependency: ${name}`);
+}
+for (const name of ['bindings', 'chrome-remote-interface', 'require-main-filename', 'ws']) {
+  assert.equal(typeof pkg.dependencies?.[name], 'string', `missing runtime dependency: ${name}`);
+}
+assert.deepEqual(pkg.files, [
+  'index.js',
+  'lib',
+  'tests',
+  'build/Release/node_oom_heapdump_native.node',
+  'LICENSE',
+  'README.md',
+  'CHANGELOG.md',
+]);
+const addonPath = 'build/Release/node_oom_heapdump_native.node';
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'addon must be a regular file');
+assert.ok(stat.size > 0, 'addon must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'addon must not be executable');
+const addonBytes = fs.readFileSync(addonPath);
+assert.deepEqual([...addonBytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon must be ELF');
+assert.equal(addonBytes[4], 2, 'addon must be ELF64');
+assert.equal(addonBytes[5], 1, 'addon must be little-endian');
+assert.equal(addonBytes.readUInt16LE(18), 183, 'addon must target AArch64');
+assert.ok(addonBytes.includes(Buffer.from('.note.ohos.ident')), 'addon must be linked for OpenHarmony');
+const native = require('./build/Release/node_oom_heapdump_native.node');
+assert.equal(typeof native.call, 'function');
+assert.match(Function.prototype.toString.call(native.call), /\[native code\]/);
+NODE
+}
