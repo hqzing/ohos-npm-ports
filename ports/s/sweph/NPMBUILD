@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+pkgname="sweph"
+upstream="sweph"
+version="2.10.4"
+revision=1
+source="https://registry.npmjs.org/sweph/-/sweph-2.10.4.tgz"
+sha256="5ddf1f4072c0c2f0ced1f3ad942108b29e23a5b9f0d751ab3523341aeded6baf"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+}
+
+build() {
+  local package_dir brew_prefix resolved_path
+  package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  # Upstream ships prebuilds only for desktop platforms. Build the N-API addon
+  # from the bundled Swiss Ephemeris C library and C++ bindings with the
+  # container's OpenHarmony toolchain, then install it where node-gyp-build
+  # resolves process.platform=openharmony and arch=arm64.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock --no-save node-gyp
+  export PATH="$(pwd)/node_modules/.bin:$PATH"
+
+  # Upstream's preinstall hook generates src/functions.cpp from src/functions.
+  npm run preinstall
+  test -s src/functions.cpp
+
+  brew_prefix="$(brew --prefix)"
+  node-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/sweph.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/sweph.node prebuilds/openharmony-arm64/sweph.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/sweph.node
+  chmod 0644 prebuilds/openharmony-arm64/sweph.node
+
+  # Remove the local build directory so loader checks exercise the packaged
+  # prebuild layout rather than node-gyp's build/Release fast path.
+  rm -rf build
+
+  manifest_add_files package.json 'prebuilds/openharmony-arm64/sweph.node'
+
+  resolved_path=$(node -e "console.log(require('./node_modules/node-gyp-build').resolve('.'))")
+  case "$resolved_path" in
+  */prebuilds/openharmony-arm64/sweph.node) ;;
+  *)
+    echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
+    exit 1
+    ;;
+  esac
+
+  node --check index.js
+  node --check index.mjs
+  node --check constants.js
+}
+
+package() {
+  local package_dir
+  package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/sweph.node
+  test ! -L prebuilds/openharmony-arm64/sweph.node
+  test ! -e build
+
+  # Keep upstream desktop prebuilds available for non-OpenHarmony consumers.
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-x64 openharmony-arm64; do
+    test -s "prebuilds/${platform}/sweph.node"
+  done
+
+  node --check index.js
+  node --check index.mjs
+  node --check constants.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+assert.ok(pkg.files.includes('./prebuilds'), 'prebuilds directory must be published');
+assert.ok(pkg.files.includes('prebuilds/openharmony-arm64/sweph.node'), 'OpenHarmony prebuild must be published');
+assert.equal(pkg.scripts?.install, 'node-gyp-build && npm run test');
+assert.ok(pkg.dependencies?.['node-addon-api'], 'node-addon-api dependency is missing');
+assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build dependency is missing');
+
+const addonFile = 'prebuilds/openharmony-arm64/sweph.node';
+const stat = fs.lstatSync(addonFile);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony prebuild is empty');
+assert.equal(stat.mode & 0o111, 0, 'the native addon must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonFile, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+
+const loader = require('./node_modules/node-gyp-build');
+const resolved = loader.resolve('.');
+assert.equal(path.relative(process.cwd(), resolved), path.join('prebuilds', 'openharmony-arm64', 'sweph.node'));
+const swell = require('./');
+assert.equal(loader('.'), swell.sweph, 'loader must select the packaged OpenHarmony prebuild');
+assert.equal(swell.default, swell.sweph);
+assert.equal(typeof swell.calc_ut, 'function');
+assert.equal(typeof swell.constants.SE_SUN, 'number');
+assert.match(swell.version(), /^\d+\.\d+\.\d+$/);
+const flags = swell.constants.SEFLG_MOSEPH | swell.constants.SEFLG_SPEED;
+const sun = swell.calc_ut(2451545.0, swell.constants.SE_SUN, flags);
+assert.equal(sun.flag, flags);
+assert.ok(Math.abs(sun.data[0] - 280.36891967534325) < 1e-6);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
