@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+pkgname="open-wallet-standard-core"
+upstream="@open-wallet-standard/core"
+version="1.4.5"
+revision=1
+source="https://registry.npmjs.org/@open-wallet-standard/core/-/core-1.4.5.tgz"
+sha256="3572a2c357d2e011031c21d503201d10bde3df36a43941ccb918d9a74b4a3125"
+resource "upstream_source" \
+  "https://codeload.github.com/open-wallet-standard/core/tar.gz/refs/tags/v${version}" \
+  "b88d84d74994b1a7c9005310c621d76b780e185fa4dc06e4bb812d2b3b031259"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+port_dir="$NPMBUILD_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+work_dir="$NPMBUILD_WORK_DIR"
+package_dir="$work_dir/${pkgname}-${version}"
+source_dir="$work_dir/upstream-source"
+cargo_target_dir="$work_dir/cargo-target"
+native_binary="ows-node.openharmony-arm64.node"
+cli_binary="ows"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  cd "$source_dir/bindings/node"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libows_node.so"
+
+  cd "$source_dir/ows"
+  cargo build --locked --release -p ows-cli -j "${CARGO_BUILD_JOBS:-2}"
+  test -x "$cargo_target_dir/release/ows"
+
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-cli.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -qF "require('@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64')" index.js
+  grep -qF '@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64' bin/ows
+  node --check index.js
+  node --check bin/ows
+
+  cp "$cargo_target_dir/release/libows_node.so" "$main_build_dir/$native_binary"
+  llvm-strip --strip-all "$main_build_dir/$native_binary"
+  chmod 0644 "$main_build_dir/$native_binary"
+  cp "$cargo_target_dir/release/ows" "$main_build_dir/$cli_binary"
+  llvm-strip --strip-all "$main_build_dir/$cli_binary"
+  chmod 0755 "$main_build_dir/$cli_binary"
+  test -s "$main_build_dir/$native_binary"
+  test -x "$main_build_dir/$cli_binary"
+
+  mkdir -p "$work_dir/cli-smoke-home"
+  HOME="$work_dir/cli-smoke-home" "$main_build_dir/$cli_binary" --version | grep -q '^ows '
+  node - "$main_build_dir/$native_binary" <<'NODE'
+const assert = require('node:assert/strict');
+const binding = require(process.argv[2]);
+const functions = [
+  'generateMnemonic', 'deriveAddress', 'createWallet', 'importWalletMnemonic',
+  'importWalletPrivateKey', 'listWallets', 'getWallet', 'deleteWallet',
+  'exportWallet', 'renameWallet', 'signTransaction', 'signMessage',
+  'signTypedData', 'signHash', 'signAuthorization', 'signNep413Message',
+  'createPolicy', 'listPolicies', 'getPolicy', 'deletePolicy',
+  'createApiKey', 'listApiKeys', 'revokeApiKey', 'signAndSend',
+];
+for (const name of functions) assert.equal(typeof binding[name], 'function', `missing export ${name}`);
+const phrase = binding.generateMnemonic(12);
+assert.equal(phrase.split(' ').length, 12);
+assert.ok(binding.deriveAddress(phrase, 'ethereum').startsWith('0x'));
+NODE
+}
+
+package() {
+  cd "$package_dir"
+  manifest_clear_scripts package.json
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  node --check index.js
+  node --check bin/ows
+  grep -q "case 'openharmony':" index.js
+  grep -qF "require('@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64')" index.js
+  grep -qF '@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64' bin/ows
+  test -s "$main_build_dir/$native_binary"
+  test -x "$main_build_dir/$cli_binary"
+
+  node - "$slot_package" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.deepEqual(pkg.bin, { ows: 'bin/ows' });
+assert.deepEqual(pkg.files, ['index.js', 'index.d.ts', 'bin/ows', 'README.md']);
+assert.equal(pkg.scripts, undefined, 'development scripts must be cleared');
+assert.equal(pkg.optionalDependencies[slotPackage], version);
+const platforms = ['linux-x64-gnu', 'linux-arm64-gnu', 'darwin-x64', 'darwin-arm64'];
+assert.equal(Object.keys(pkg.optionalDependencies).length, platforms.length + 1);
+for (const platform of platforms) {
+  const name = `@open-wallet-standard/core-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `${name} must track the upstream version`);
+}
+function walk(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(directory, entry.name);
+    return entry.isDirectory() ? walk(file) : [file];
+  });
+}
+assert.deepEqual(walk('.').filter((file) => file.endsWith('.node')), [], 'main package must not embed a native binding');
+for (const file of ['index.js', 'index.d.ts', 'bin/ows', 'README.md']) {
+  assert.ok(fs.existsSync(file), `missing published file ${file}`);
+}
+const loader = fs.readFileSync('index.js', 'utf8');
+assert.match(loader, /case 'openharmony':/);
+assert.ok(loader.includes("require('@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64')"));
+const cli = fs.readFileSync('bin/ows', 'utf8');
+assert.ok(cli.includes('"openharmony-arm64": {'));
+assert.ok(cli.includes('pkg: "@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64"'));
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  local slot_output_dir="${work_dir}/${slot_name}-${version}"
+  test -s "$main_build_dir/$native_binary"
+  test -x "$main_build_dir/$cli_binary"
+  rm -rf "$slot_output_dir"
+  mkdir -p "$slot_output_dir"
+  cp "$main_build_dir/$native_binary" "$slot_output_dir/$native_binary"
+  cp "$main_build_dir/$cli_binary" "$slot_output_dir/$cli_binary"
+  chmod 0644 "$slot_output_dir/$native_binary"
+  chmod 0755 "$slot_output_dir/$cli_binary"
+  cat >"$slot_output_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "${cli_binary}"
+  ],
+  "engines": {
+    "node": ">= 18"
+  }
+}
+EOF
+  test -s "$slot_output_dir/$native_binary"
+  test -s "$slot_output_dir/$cli_binary"
+}
+
+slot_openharmony_arm64_package() {
+  local slot_output_dir="${work_dir}/${slot_name}-${version}"
+  local smoke_home="${work_dir}/slot-cli-smoke-home"
+  cd "$slot_output_dir"
+  test -s "$native_binary"
+  test -s "$cli_binary"
+  test ! -L "$native_binary"
+  test ! -L "$cli_binary"
+  test ! -x "$native_binary"
+  test -x "$cli_binary"
+
+  mkdir -p "$smoke_home"
+  node - "$native_binary" "$cli_binary" "$version" "$slot_package" "$smoke_home" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const [nativeBinary, cliBinary, version, slotPackage, smokeHome] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.main, nativeBinary);
+assert.deepEqual(pkg.files, [nativeBinary, cliBinary]);
+assert.equal(pkg.scripts, undefined);
+assert.equal(pkg.name, undefined, 'normalize injects the publish name');
+assert.equal(pkg.repository, undefined, 'normalize injects repository metadata');
+
+function verifyElf(file) {
+  const stat = fs.lstatSync(file);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${file} must be a regular file`);
+  assert.ok(stat.size > 0, `${file} must not be empty`);
+  const header = fs.readFileSync(file).subarray(0, 20);
+  assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], `${file} is not ELF`);
+  assert.equal(header[4], 2, `${file} must be 64-bit ELF`);
+  assert.equal(header[5], 1, `${file} must be little-endian ELF`);
+  assert.equal(header.readUInt16LE(18), 183, `${file} must target AArch64`);
+}
+verifyElf(nativeBinary);
+verifyElf(cliBinary);
+assert.equal(fs.lstatSync(nativeBinary).mode & 0o111, 0);
+assert.notEqual(fs.lstatSync(cliBinary).mode & 0o111, 0);
+assert.equal(path.resolve(nativeBinary), path.join(process.cwd(), nativeBinary));
+
+const binding = require(path.resolve(nativeBinary));
+for (const name of ['generateMnemonic', 'deriveAddress', 'createWallet', 'signMessage', 'createPolicy', 'signAndSend']) {
+  assert.equal(typeof binding[name], 'function', `missing export ${name}`);
+}
+const phrase = binding.generateMnemonic(12);
+assert.equal(phrase.split(' ').length, 12);
+const env = { ...process.env, HOME: smokeHome, USERPROFILE: smokeHome, OWS_MNEMONIC: undefined };
+const versionRun = spawnSync(path.resolve(cliBinary), ['--version'], { encoding: 'utf8', env });
+assert.equal(versionRun.status, 0, versionRun.stderr);
+assert.match(versionRun.stdout, /^ows \d+\.\d+\.\d+/);
+const deriveRun = spawnSync(path.resolve(cliBinary), ['mnemonic', 'derive', '--chain', 'ethereum'], {
+  encoding: 'utf8',
+  env: { ...env, OWS_MNEMONIC: phrase },
+});
+assert.equal(deriveRun.status, 0, deriveRun.stderr);
+assert.equal(deriveRun.stdout.trim(), binding.deriveAddress(phrase, 'ethereum'));
+NODE
+}

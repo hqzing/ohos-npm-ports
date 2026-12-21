@@ -1,0 +1,29 @@
+--- a/index.js
++++ b/index.js
+@@ -148,6 +148,26 @@
+         throw new Error(`Unsupported architecture on macOS: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    switch (arch) {
++      case 'arm64':
++        localFileExisted = existsSync(
++          join(__dirname, 'ows-node.openharmony-arm64.node')
++        )
++        try {
++          if (localFileExisted) {
++            nativeBinding = require('./ows-node.openharmony-arm64.node')
++          } else {
++            nativeBinding = require('@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64')
++          }
++        } catch (e) {
++          loadError = e
++        }
++        break
++      default:
++        throw new Error(`Unsupported architecture on OpenHarmony: ${arch}`)
++    }
++    break
+   case 'freebsd':
+     if (arch !== 'x64') {
+       throw new Error(`Unsupported architecture on FreeBSD: ${arch}`)

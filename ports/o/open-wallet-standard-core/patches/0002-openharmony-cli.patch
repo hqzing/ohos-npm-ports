@@ -1,0 +1,9 @@
+--- a/bin/ows
++++ b/bin/ows
+@@ -24,2 +24,6 @@
+   },
++  "openharmony-arm64": {
++    pkg: "@ohos-npm-ports/open-wallet-standard-core-openharmony-arm64",
++    bin: "ows",
++  },
+ };
