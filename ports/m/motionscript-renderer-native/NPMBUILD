@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+pkgname="motionscript-renderer-native"
+upstream="@motionscript/renderer-native"
+version="1.12.0"
+revision=1
+source="https://registry.npmjs.org/@motionscript/renderer-native/-/renderer-native-${version}.tgz"
+sha256="91d06f33b889619e132fc46e01c25183b09c5c8694d9fe63f59d7551ab75e82d"
+resource "upstream" \
+  "https://codeload.github.com/motionscript-dev/motionscript/tar.gz/refs/tags/v${version}" \
+  "bcffcac1e2e7a35cd21258a26ef740f131a4b8877b25a45b3fad9043adbf02a8"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+native_binary="ms-renderer-native.node"
+rust_target="aarch64-unknown-linux-ohos"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+root_dir="$NPMBUILD_WORK_DIR"
+port_dir="$NPMBUILD_DIR"
+package_dir="${root_dir}/${pkgname}-${version}"
+source_dir="${root_dir}/source"
+target_dir="${root_dir}/cargo-target"
+
+prepare() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "$rust_target"
+  extract_source "$package_dir"
+  extract_resource "upstream" "$source_dir"
+}
+
+build() {
+  local native_dir="$source_dir/packages/renderer-native/native"
+  local native_lib="$target_dir/${rust_target}/addon/libms_renderer_native.so"
+
+  # The upstream npm package only ships desktop prebuilt platform packages and
+  # JavaScript loaders. Build the same napi-rs addon from the pinned v${version}
+  # source tag with the container's aarch64-unknown-linux-ohos Rust host.
+  cd "$native_dir"
+  rm -f rust-toolchain.toml
+  CARGO_TARGET_DIR="$target_dir" \
+    cargo build --locked --profile addon --target "$rust_target" -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$native_lib"
+
+  install -m 0644 "$native_lib" "$root_dir/$native_binary"
+  llvm-strip --strip-all "$root_dir/$native_binary"
+  chmod 0644 "$root_dir/$native_binary"
+  test -s "$root_dir/$native_binary"
+
+  node - "$root_dir/$native_binary" "$version" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [addonPath, version] = process.argv.slice(2);
+const bytes = fs.readFileSync(addonPath);
+assert.ok(bytes.length > 0, "native addon is empty");
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], "addon is not ELF");
+assert.equal(bytes[4], 2, "addon is not a 64-bit ELF");
+assert.equal(bytes[5], 1, "addon is not little-endian ELF");
+assert.equal(bytes.readUInt16LE(18), 183, "addon is not an AArch64 ELF");
+assert.ok(bytes.includes(Buffer.from("napi_register_module_v1")), "N-API registration symbol is missing");
+const addon = require(addonPath);
+assert.equal(typeof addon.NativeRenderer, "function");
+assert.equal(typeof addon.MsText, "function");
+for (const name of ["validateShader", "decodeImage", "rasterizeSvg", "resizeImage", "encodePng", "encodeJpeg"]) {
+  assert.equal(typeof addon[name], "function", `missing native export ${name}`);
+}
+assert.ok(addon.NativeRenderer.effectNames().includes("blur"), "native effect registry is incomplete");
+const good = "fn fill(in: FillIn) -> vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }";
+const bad = "fn fill(in: FillIn) -> vec4f { return nope; }";
+assert.equal(JSON.parse(addon.validateShader(0, good)).ok, true);
+assert.equal(JSON.parse(addon.validateShader(0, bad)).ok, false);
+const straight = new Uint8Array([255, 0, 0, 255, 255, 255, 255, 128]);
+const png = addon.encodePng(straight, 2, 1);
+assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const decoded = addon.decodeImage(png);
+assert.equal(decoded.width, 2);
+assert.equal(decoded.height, 1);
+assert.deepEqual([...decoded.data], [255, 0, 0, 255, 128, 128, 128, 128]);
+const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="#00ff00"/></svg>');
+const raster = addon.rasterizeSvg(svg, 8, 8);
+assert.equal(raster.width, 8);
+assert.equal(raster.height, 8);
+assert.deepEqual([...raster.data.subarray(0, 4)], [0, 255, 0, 255]);
+const text = new addon.MsText();
+assert.deepEqual(text.measureText("", 12, "Inter", 400, 0, 0), [0, 0]);
+console.log(`native addon smoke OK (${bytes.length} bytes, upstream ${version})`);
+NODE
+
+  # Rewrap the registry tarball as the binary-free JavaScript loader. The
+  # OpenHarmony addon lives in the optional platform slot package, matching the
+  # upstream per-platform distribution model.
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
+  grep -q 'platform === "openharmony" && arch === "arm64"' dist/native.js
+  grep -q 'return "openharmony-arm64";' dist/native.js
+  node --check dist/native.js
+  node --check dist/index.js
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_dependency optionalDependencies package.json "@motionscript/renderer-native-openharmony-arm64" "npm:${slot_package}@${version}"
+  grep -Fq '"@motionscript/renderer-native-openharmony-arm64"' package.json
+}
+
+package() {
+  local package_path="$root_dir/${pkgname}-${version}"
+
+  cd "$package_path"
+  test -f dist/index.js
+  test -f dist/index.d.ts
+  test -f dist/native.js
+  test -f dist/native.d.ts
+  if find . -name '*.node' -print | grep -q .; then
+    echo "native addon must live in the OpenHarmony platform slot package" >&2
+    exit 1
+  fi
+
+  node --check dist/index.js
+  node --check dist/native.js
+  grep -q 'platform === "openharmony" && arch === "arm64"' dist/native.js
+  grep -q 'return "openharmony-arm64";' dist/native.js
+
+  node - "$version" "$slot_package" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const [version, slotPackage] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, "module");
+assert.equal(pkg.main, "dist/index.js");
+assert.equal(pkg.exports["."].default, "./dist/index.js");
+assert.ok(pkg.files.includes("dist"), "compiled loader distribution must be published");
+assert.equal(
+  pkg.optionalDependencies["@motionscript/renderer-native-openharmony-arm64"],
+  `npm:${slotPackage}@${version}`,
+  "OpenHarmony platform package alias must use the npm alias syntax",
+);
+for (const platform of ["darwin-arm64", "darwin-x64", "linux-x64-gnu", "linux-arm64-gnu", "win32-x64-msvc"]) {
+  const name = `@motionscript/renderer-native-${platform}`;
+  assert.equal(pkg.optionalDependencies[name], version, `missing or drifted optional dependency ${name}`);
+}
+for (const lifecycle of ["preinstall", "install", "postinstall", "prepare"]) {
+  assert.equal(pkg.scripts?.[lifecycle], undefined, `unexpected lifecycle script ${lifecycle}`);
+}
+NODE
+}
+
+slot_openharmony_arm64_build() {
+  local main_build_dir="$NPMBUILD_DIR/build"
+  local main_package_dir="$main_build_dir/${pkgname}-${version}"
+  local slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+  local addon_file="$main_build_dir/$native_binary"
+
+  test -s "$addon_file"
+  test -d "$main_package_dir"
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  install -m 0644 "$addon_file" "$slot_package_dir/$native_binary"
+  cp "$main_package_dir/LICENSE" "$main_package_dir/NOTICE" \
+    "$main_package_dir/THIRD_PARTY_NOTICES.txt" "$slot_package_dir/"
+
+  cat >"$slot_package_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "Apache-2.0",
+  "main": "${native_binary}",
+  "files": [
+    "${native_binary}",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}
+JSON
+}
+
+slot_openharmony_arm64_package() {
+  local main_build_dir="$NPMBUILD_DIR/build"
+  local slot_package_dir="$NPMBUILD_WORK_DIR/${slot_name}-${version}"
+  local addon_file="$slot_package_dir/$native_binary"
+
+  test -d "$slot_package_dir"
+  test -s "$addon_file"
+  test ! -L "$addon_file"
+  test ! -x "$addon_file"
+  for file in LICENSE NOTICE THIRD_PARTY_NOTICES.txt; do
+    test -s "$slot_package_dir/$file"
+  done
+
+  node - "$slot_package_dir" "$version" "$main_build_dir" "$native_binary" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const [slotDir, version, mainBuildDir, binaryName] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(slotDir, "package.json"), "utf8"));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.os, ["openharmony"]);
+assert.deepEqual(pkg.cpu, ["arm64"]);
+assert.equal(pkg.main, binaryName);
+for (const file of [binaryName, "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.txt"]) {
+  assert.ok(pkg.files.includes(file), `missing published file ${file}`);
+  assert.ok(fs.statSync(path.join(slotDir, file)).size > 0, `empty published file ${file}`);
+}
+const binary = path.join(slotDir, binaryName);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), "OpenHarmony addon must be a regular file");
+assert.equal(stat.mode & 0o111, 0, "OpenHarmony addon must not be executable");
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, "r");
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, "OpenHarmony addon must be 64-bit ELF");
+assert.equal(header[5], 1, "OpenHarmony addon must be little-endian");
+assert.equal(header.readUInt16LE(18), 183, "OpenHarmony addon must target AArch64");
+const addon = require(binary);
+for (const name of ["NativeRenderer", "MsText", "validateShader", "decodeImage", "rasterizeSvg", "resizeImage", "encodePng", "encodeJpeg"]) {
+  assert.ok(name in addon, `missing native export ${name}`);
+}
+const encoded = addon.encodePng(new Uint8Array([255, 0, 0, 255]), 1, 1);
+const decoded = addon.decodeImage(encoded);
+assert.deepEqual([decoded.width, decoded.height], [1, 1]);
+assert.deepEqual([...decoded.data], [255, 0, 0, 255]);
+const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="#0000ff"/></svg>');
+const raster = addon.rasterizeSvg(svg);
+assert.deepEqual([raster.width, raster.height], [2, 1]);
+assert.deepEqual([...raster.data.subarray(0, 4)], [0, 0, 255, 255]);
+assert.equal(JSON.parse(addon.validateShader(0, "fn fill(in: FillIn) -> vec4f { return nope; }")).ok, false);
+assert.equal(fs.existsSync(path.join(mainBuildDir, binaryName)), true);
+NODE
+}

@@ -1,0 +1,11 @@
+--- a/dist/native.js
++++ b/dist/native.js
+@@ -6,6 +6,8 @@
+         return `darwin-${arch}`;
+     if (platform === "win32" && arch === "x64")
+         return "win32-x64-msvc";
++    if (platform === "openharmony" && arch === "arm64")
++        return "openharmony-arm64";
+     if (platform === "linux" && (arch === "x64" || arch === "arm64")) {
+         // glibc reports its version; musl (Alpine) does not, and no musl build ships.
+         const report = process.report?.getReport();
