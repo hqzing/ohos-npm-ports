@@ -1,0 +1,6 @@
+--- a/index.js
++++ b/index.js
+@@ -14,2 +14,3 @@
+   "win32-arm64": "@dotsec/core-win32-arm64-msvc",
++  "openharmony-arm64": "./dotsec-core.node",
+ };

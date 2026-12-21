@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+pkgname="dotsec-core"
+upstream="@dotsec/core"
+version="7.0.1"
+revision=1
+source="https://registry.npmjs.org/@dotsec/core/-/core-${version}.tgz"
+sha256="c7bff21f5b9af0b9d23b51295608637f16b5328ce5c8e87dd8e2b8028696dd94"
+resource "upstream_source" \
+  "https://codeload.github.com/jpwesselink/dotsec-rs/tar.gz/refs/tags/dotsec-core-v${version}" \
+  "9350117371dfbb95b8e177bc4895f662be16e6ceeeb8adaedc28ae0f629707c5"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="dotsec-core.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  # The npm tarball contains only the generated ESM loader and typings. Build
+  # the N-API addon from the matching verified upstream tag with OHOS Rust.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+  cargo build --locked --release -p dotsec-napi -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libdotsec_napi.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  cp "$cargo_target_dir/release/libdotsec_napi.so" "$native_binary"
+  chmod 0644 "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  grep -q "openharmony-arm64" index.js
+  grep -qF '"openharmony-arm64": "./dotsec-core.node"' index.js
+  node --check index.js
+
+  node --input-type=module - "$native_binary" <<'JS'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const nativeBinary = process.argv[2];
+const header = readFileSync(nativeBinary).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = await import(pathToFileURL(resolve('index.js')).href);
+for (const name of [
+  'parse',
+  'validate',
+  'toJson',
+  'format',
+  'validateAgainstSchema',
+  'formatBySchema',
+  'discoverSchema',
+  'loadSchema',
+  'parseSchema',
+  'schemaToJsonSchema',
+  'schemaToTypescript',
+]) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+assert.equal(typeof api.default, 'object');
+assert.equal(typeof api.default.generateHeader, 'function');
+assert.equal(typeof api.default.hasHeader, 'function');
+
+const entries = api.parse('# @encrypt\nDB_URL="postgres://localhost"\nDEBUG=true\n');
+assert.equal(entries.length, 2);
+assert.equal(entries[0].key, 'DB_URL');
+assert.equal(entries[0].value, 'postgres://localhost');
+assert.equal(entries[0].quoteType, 'Double');
+assert.deepEqual(entries[0].directives, [{ name: 'encrypt' }]);
+assert.equal(entries[1].quoteType, 'None');
+assert.deepEqual(JSON.parse(api.toJson('FOO=bar\nPORT=3000\n')), { FOO: 'bar', PORT: '3000' });
+assert.equal(api.validate('# @type=number\nPORT=hello\n')[0].severity, 'error');
+assert.equal(api.format('# comment\nFOO="bar"\n'), '# comment\nFOO="bar"\n');
+
+const loaded = process.report?.getReport?.().sharedObjects ?? [];
+assert.ok(
+  loaded.some((file) => basename(file.replaceAll('\\', '/')) === nativeBinary),
+  `loader did not select bundled ${nativeBinary}: ${loaded.join(', ')}`,
+);
+JS
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  node --check index.js
+  grep -q "openharmony-arm64" index.js
+  grep -qF '"openharmony-arm64": "./dotsec-core.node"' index.js
+
+  node --input-type=module - "$native_binary" "$version" <<'JS'
+import assert from 'node:assert/strict';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [nativeBinary, version] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'package.json files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'README.md', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 6, 'desktop platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@dotsec/core-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `${name} must track upstream ${version}`);
+}
+const stat = lstatSync(nativeBinary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = openSync(nativeBinary, 'r');
+try {
+  readSync(fd, header, 0, header.length, 0);
+} finally {
+  closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+
+const api = await import(pathToFileURL(resolve('index.js')).href);
+for (const name of [
+  'parse',
+  'validate',
+  'toJson',
+  'format',
+  'validateAgainstSchema',
+  'formatBySchema',
+  'discoverSchema',
+  'loadSchema',
+  'parseSchema',
+  'schemaToJsonSchema',
+  'schemaToTypescript',
+]) {
+  assert.equal(typeof api[name], 'function', `missing public export ${name}`);
+}
+const entries = api.parse('FOO="bar"\n');
+assert.equal(entries[0].key, 'FOO');
+assert.equal(entries[0].value, 'bar');
+assert.deepEqual(JSON.parse(api.toJson('FOO=bar\n')), { FOO: 'bar' });
+const loaded = process.report?.getReport?.().sharedObjects ?? [];
+assert.ok(
+  loaded.some((file) => basename(file.replaceAll('\\', '/')) === nativeBinary),
+  `packaged loader must select bundled ${nativeBinary}: ${loaded.join(', ')}`,
+);
+JS
+}
