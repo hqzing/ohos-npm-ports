@@ -1,0 +1,38 @@
+--- a/native-host.mjs
++++ b/native-host.mjs
+@@ -27,6 +27,11 @@
+         metadata: () => require("@microsoft/fast-build-linux-x64/native-build.json"),
+         load: () => require("@microsoft/fast-build-linux-x64"),
+     },
++    "openharmony-arm64": {
++        manifest: () => require("./native/openharmony-arm64/package.json"),
++        metadata: () => require("./native/openharmony-arm64/native-build.json"),
++        load: () => require("./native/openharmony-arm64/fast-build.node"),
++    },
+     "win32-arm64": {
+         manifest: () => require("@microsoft/fast-build-win32-arm64/package.json"),
+         metadata: () => require("@microsoft/fast-build-win32-arm64/native-build.json"),
+@@ -58,6 +63,9 @@
+     if (platform === "win32" && (arch === "arm64" || arch === "x64")) {
+         return `win32-${arch}`;
+     }
++    if (platform === "openharmony" && arch === "arm64") {
++        return "openharmony-arm64";
++    }
+     if (platform === "linux" && (arch === "arm64" || arch === "x64")) {
+         let report;
+         try {
+@@ -94,8 +102,11 @@
+     const target = hostTarget();
+     const selected = packages[target];
+     const name = `@microsoft/fast-build-${target}`;
+-    const version = require("./package.json").version;
+-    const repair = `Reinstall @microsoft/fast-build@${version} with optional dependencies enabled for the deployment target; include ${name}@${version} in server deployment output.`;
++    const version = require("./native-build.json").version;
++    const repair =
++        target === "openharmony-arm64"
++            ? `Reinstall @microsoft/fast-build@${version} so the bundled OpenHarmony arm64 native host is restored; include ${name}@${version} in server deployment output.`
++            : `Reinstall @microsoft/fast-build@${version} with optional dependencies enabled for the deployment target; include ${name}@${version} in server deployment output.`;
+     let manifest;
+     try {
+         manifest = selected.manifest();

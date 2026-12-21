@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+pkgname="microsoft-fast-build"
+upstream="@microsoft/fast-build"
+version="0.25.0"
+revision=1
+# The npm tarball ships only desktop native packages; build the OpenHarmony
+# node-host addon from the matching FAST source commit.
+bump=false
+source="https://registry.npmjs.org/@microsoft/fast-build/-/fast-build-${version}.tgz"
+sha256="c2a2dd7b55bbe44d547d493c1c62e2c155684f0b8deb70029624068ea2120fd5"
+source_revision="fd448c53bd8b29feee42134be3c064670588e56a"
+resource "upstream_source" \
+  "https://codeload.github.com/microsoft/fast/tar.gz/${source_revision}" \
+  "848c57761c14b4c9c531a9e8ca32f7a02dd2f4eced5c14466794b3c41825b32c"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+target_dir="$build_dir/target"
+native_addon="native/openharmony-arm64/fast-build.node"
+native_metadata="native/openharmony-arm64/native-build.json"
+native_manifest="native/openharmony-arm64/package.json"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos" ]
+
+  cd "$source_dir"
+  CARGO_TARGET_DIR="$target_dir" \
+    FAST_BUILD_SOURCE_REVISION="$source_revision" \
+    cargo build --locked --release \
+      --manifest-path crates/microsoft-fast-build/Cargo.toml \
+      --features node-host --lib \
+      -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libmicrosoft_fast_build.so"
+
+  mkdir -p "$package_dir/${native_addon%/*}"
+  cp "$target_dir/release/libmicrosoft_fast_build.so" "$package_dir/$native_addon"
+  llvm-strip --strip-all "$package_dir/$native_addon"
+  chmod 0644 "$package_dir/$native_addon"
+  test -s "$package_dir/$native_addon"
+  test ! -L "$package_dir/$native_addon"
+
+  node - "$version" "$package_dir" "$source_revision" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [version, packageDir, sourceRevision] = process.argv.slice(2);
+const parent = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+const buildInfo = JSON.parse(fs.readFileSync(path.join(packageDir, 'native-build.json'), 'utf8'));
+assert.equal(parent.version, version);
+assert.equal(buildInfo.version, version);
+assert.equal(buildInfo.sourceRevision, sourceRevision);
+assert.equal(buildInfo.packageName, parent.name);
+assert.equal(buildInfo.napi, 8);
+const target = 'openharmony-arm64';
+const name = `${buildInfo.packageName}-${target}`;
+const nativeDir = path.join(packageDir, 'native', target);
+fs.writeFileSync(path.join(nativeDir, 'package.json'), `${JSON.stringify({
+  name,
+  version,
+  main: 'fast-build.node',
+  os: ['openharmony'],
+  cpu: ['arm64'],
+  fastBuild: { target, nodeApi: buildInfo.napi },
+}, null, 2)}\n`);
+fs.writeFileSync(path.join(nativeDir, 'native-build.json'), `${JSON.stringify({
+  packageName: name,
+  version,
+  target,
+  sourceRevision: buildInfo.sourceRevision,
+  napi: buildInfo.napi,
+}, null, 2)}\n`);
+const addonPath = path.join(nativeDir, 'fast-build.node');
+const stat = fs.lstatSync(addonPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony addon must be a non-empty regular file');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const bytes = fs.readFileSync(addonPath);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon is not ELF');
+assert.equal(bytes[4], 2, 'addon is not 64-bit ELF');
+assert.equal(bytes[5], 1, 'addon is not little-endian ELF');
+assert.equal(bytes.readUInt16LE(18), 183, 'addon is not AArch64 ELF');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+const addon = require(addonPath);
+assert.equal(typeof addon.NativeProgram, 'function');
+assert.deepEqual(addon.nativeHostInfo(), {
+  version,
+  napiVersion: buildInfo.napi,
+  artifactFormat: 'fast-server-native',
+  artifactSchemas: [1, 2, 3],
+});
+const { compileServerArtifact } = require(path.join(packageDir, 'server.js'));
+const artifact = Buffer.from(compileServerArtifact('<p>{{message}}</p>'));
+const program = new addon.NativeProgram(artifact, '{}');
+assert.equal(
+  program.renderEntryJson(Buffer.from('{"message":"<&"}')).toString('utf8'),
+  '<p>&lt;&amp;</p>',
+);
+NODE
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-host.patch"
+  grep -Fq 'if (platform === "openharmony" && arch === "arm64")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/package.json")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/native-build.json")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/fast-build.node")' native-host.mjs
+  grep -Fq 'const version = require("./native-build.json").version;' native-host.mjs
+  node --check native-host.mjs
+  node --check server.js
+  node --check bin/fast.js
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json "$native_addon" "$native_metadata" "$native_manifest"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+
+  test -s "$native_addon"
+  test ! -L "$native_addon"
+  test -s "$native_metadata"
+  test -s "$native_manifest"
+  node --check native-host.mjs
+  node --check server.js
+  node --check cem.js
+  node --check component-sources.js
+  node --check bin/fast.js
+  node --check wasm/microsoft_fast_build.js
+  node --check wasm/convert/microsoft_fast_convert.js
+  grep -Fq 'if (platform === "openharmony" && arch === "arm64")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/package.json")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/native-build.json")' native-host.mjs
+  grep -Fq 'require("./native/openharmony-arm64/fast-build.node")' native-host.mjs
+  grep -Fq 'const version = require("./native-build.json").version;' native-host.mjs
+
+  node - "$version" "$native_addon" "$native_metadata" "$native_manifest" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const [version, nativeAddon, nativeMetadata, nativeManifest] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version);
+assert.deepEqual(pkg.bin, { fast: 'bin/fast.js' });
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const file of [
+  'native/openharmony-arm64/fast-build.node',
+  'native/openharmony-arm64/native-build.json',
+  'native/openharmony-arm64/package.json',
+  'native-host.mjs',
+  'server.js',
+  'bin',
+  'wasm/microsoft_fast_build_bg.wasm',
+  'wasm/convert/microsoft_fast_convert_bg.wasm',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+const expectedOptional = Object.fromEntries([
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64',
+  'linux-x64',
+  'win32-arm64',
+  'win32-x64',
+].map((target) => [`@microsoft/fast-build-${target}`, version]));
+assert.deepEqual(pkg.optionalDependencies, expectedOptional);
+
+const nestedManifest = JSON.parse(fs.readFileSync(nativeManifest, 'utf8'));
+assert.equal(nestedManifest.name, '@microsoft/fast-build-openharmony-arm64');
+assert.equal(nestedManifest.version, version);
+assert.equal(nestedManifest.main, 'fast-build.node');
+assert.deepEqual(nestedManifest.os, ['openharmony']);
+assert.deepEqual(nestedManifest.cpu, ['arm64']);
+assert.deepEqual(nestedManifest.fastBuild, { target: 'openharmony-arm64', nodeApi: 8 });
+const nestedMetadata = JSON.parse(fs.readFileSync(nativeMetadata, 'utf8'));
+const rootMetadata = JSON.parse(fs.readFileSync('native-build.json', 'utf8'));
+assert.equal(nestedMetadata.packageName, nestedManifest.name);
+assert.equal(nestedMetadata.version, version);
+assert.equal(nestedMetadata.target, 'openharmony-arm64');
+assert.equal(nestedMetadata.napi, 8);
+assert.match(nestedMetadata.sourceRevision, /^[a-f0-9]{40}$/);
+assert.equal(nestedMetadata.sourceRevision, rootMetadata.sourceRevision);
+
+const stat = fs.lstatSync(nativeAddon);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony addon must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony addon is empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony addon must not be executable');
+const bytes = fs.readFileSync(nativeAddon);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'addon is not ELF');
+assert.equal(bytes[4], 2, 'addon is not 64-bit ELF');
+assert.equal(bytes[5], 1, 'addon is not little-endian ELF');
+assert.equal(bytes.readUInt16LE(18), 183, 'addon is not AArch64 ELF');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+
+const addon = require(`./${nativeAddon}`);
+assert.equal(typeof addon.NativeProgram, 'function');
+assert.deepEqual(addon.nativeHostInfo(), {
+  version,
+  napiVersion: 8,
+  artifactFormat: 'fast-server-native',
+  artifactSchemas: [1, 2, 3],
+});
+
+(async () => {
+  const { loadNativeHost } = await import(pathToFileURL(path.resolve('native-host.mjs')).href);
+  const { compileServerArtifact } = require('./server.js');
+  const Program = loadNativeHost();
+  const artifact = Buffer.from(compileServerArtifact('<p>{{message}}</p>'));
+  const program = new Program(artifact);
+  assert.equal(
+    program.renderEntryJson(Buffer.from('{"message":"<&"}')).toString('utf8'),
+    '<p>&lt;&amp;</p>',
+  );
+  const loaded = Object.keys(require.cache)
+    .filter((file) => file.endsWith('.node'))
+    .map((file) => path.resolve(file));
+  assert.ok(
+    loaded.includes(path.resolve(nativeAddon)),
+    `OpenHarmony loader did not select the bundled addon: ${loaded.join(', ')}`,
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+NODE
+}
