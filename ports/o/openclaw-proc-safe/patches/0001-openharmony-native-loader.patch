@@ -1,0 +1,53 @@
+diff --git a/dist/native.js b/dist/native.js
+--- a/dist/native.js
++++ b/dist/native.js
+@@ -39,10 +39,15 @@
+         return { reason: "load-failed", code: "UNKNOWN" };
+     }
+ }
++function nativePackageForTarget(target) {
++    if (target === "openharmony-arm64")
++        return "@ohos-npm-ports/openclaw-proc-safe-openharmony-arm64";
++    return `@openclaw/proc-safe-${target}`;
++}
+ /** Read cached diagnostics without loading native code. */
+ export function getNativeDiagnostic() {
+     const selected = target();
+-    const packageName = selected === undefined ? undefined : `@openclaw/proc-safe-${selected}`;
++    const packageName = selected === undefined ? undefined : nativePackageForTarget(selected);
+     const manifest = require("../package.json");
+     return {
+         ...loadOutcome,
+@@ -171,10 +176,13 @@
+         return selectedTarget;
+     const { platform, arch } = process;
+     const suffix = platform === "linux" ? `-${isMusl() ? "musl" : "gnu"}` : platform === "win32" ? "-msvc" : "";
+-    targetDescription = `${platform}-${arch}${suffix}`;
++    targetDescription = platform === "openharmony" && arch === "arm64" ? "openharmony-arm64" : `${platform}-${arch}${suffix}`;
+     if ((arch === "x64" || arch === "arm64") && ["darwin", "freebsd", "win32", "linux"].includes(platform)) {
+         selectedTarget = targetDescription;
+     }
++    else if (platform === "openharmony" && arch === "arm64") {
++        selectedTarget = targetDescription;
++    }
+     return selectedTarget;
+ }
+ export function getNativeBinding() {
+@@ -186,7 +194,7 @@
+         try {
+             const selected = target();
+             if (selected) {
+-                binding = initialize(() => require(`@openclaw/proc-safe-${selected}`));
++                binding = initialize(() => require(nativePackageForTarget(selected)));
+                 loadOutcome = { reason: typeof binding?.readProcessIdentity === "function" ? "loaded" : "capability-missing" };
+             }
+             else
+@@ -194,7 +202,7 @@
+         }
+         catch (error) {
+             loadError = error;
+-            loadOutcome = classifyLoadFailure(error, `@openclaw/proc-safe-${selectedTarget}`);
++            loadOutcome = classifyLoadFailure(error, nativePackageForTarget(selectedTarget));
+         }
+     }
+     if (!binding && mode === "require") {

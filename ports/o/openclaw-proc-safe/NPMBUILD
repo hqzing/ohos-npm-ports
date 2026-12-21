@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+pkgname="openclaw-proc-safe"
+upstream="@openclaw/proc-safe"
+version="0.9.0"
+revision=1
+source="https://registry.npmjs.org/@openclaw/proc-safe/-/proc-safe-${version}.tgz"
+sha256="23656b4823edb81a4cc79246c07b8a3f0be0bb6ade139c1cc32a3f447f0617e1"
+resource "upstream" \
+  "https://codeload.github.com/openclaw/proc-safe/tar.gz/refs/tags/v${version}" \
+  "1dc992c0d8ae5a38cbbcd3040a5920f1b0c2b02825a44db4ac840d30461ad66a"
+dist_tag="latest"
+
+slot_name="openclaw-proc-safe-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+root_dir="$NPMBUILD_WORK_DIR"
+port_dir="$NPMBUILD_DIR"
+source_dir="$root_dir/source"
+package_dir="$root_dir/${pkgname}-${version}"
+slot_package_dir="$root_dir/${slot_name}-${version}"
+
+prepare() {
+  # The npm tarball carries the built ESM distribution and declaration files.
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$port_dir/patches/0001-openharmony-native-loader.patch"
+  patch -p1 <"$port_dir/patches/0002-openharmony-platform-support.patch"
+
+  # pnpm is not available on OpenHarmony and publication provenance is owned
+  # by the release pipeline, not the upstream package manifest.
+  node -e '
+    const fs = require("node:fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    delete pkg.packageManager;
+    if (pkg.publishConfig) delete pkg.publishConfig.provenance;
+    fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  '
+  ! grep -q '"packageManager"' package.json
+  ! grep -q '"provenance"' package.json
+
+  # Assertions against the patched distribution and OpenHarmony loader wiring.
+  grep -q 'nativePackageForTarget' dist/native.js
+  grep -q '"@ohos-npm-ports/openclaw-proc-safe-openharmony-arm64"' dist/native.js
+  grep -q '"openharmony-arm64"' dist/native.js
+  grep -q '"openharmony"' dist/identity.js
+  grep -q '"openharmony"' dist/inspect.js
+  grep -q '"openharmony"' dist/diagnostics.js
+  grep -q '"openharmony"' dist/reaper.js
+  grep -q '"openharmony"' dist/systemd.js
+  grep -q '"openharmony"' dist/filesystem-launch.js
+  grep -q '"openharmony"' dist/test-support.js
+  for file in dist/*.js; do
+    node --check "$file"
+  done
+}
+
+package() {
+  cd "$package_dir"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+
+  node --input-type=module - "$slot_package" "$version" <<'NODE'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { getNativeDiagnostic } from "./dist/native.js";
+
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const [slotPackage, version] = process.argv.slice(2);
+assert.equal("packageManager" in pkg, false, "packageManager pin must be removed");
+assert.equal("provenance" in (pkg.publishConfig ?? {}), false, "upstream provenance flag must be removed");
+assert.equal(pkg.optionalDependencies[slotPackage], version, "OpenHarmony slot dependency must track the upstream version");
+for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+  if (name.startsWith("@openclaw/proc-safe-") && range !== version) {
+    throw new Error(`${name} drifted from upstream version ${version}: ${range}`);
+  }
+}
+assert.ok(pkg.files.includes("dist/**/*.js"), "compiled JavaScript must remain published");
+assert.ok(pkg.files.includes("dist/**/*.d.ts"), "declaration files must remain published");
+const diagnostic = getNativeDiagnostic();
+if (process.platform === "openharmony" && process.arch === "arm64") {
+  assert.equal(diagnostic.target, "openharmony-arm64");
+  assert.equal(diagnostic.packageName, slotPackage);
+  assert.equal(diagnostic.packageVersion, version);
+}
+console.log("main package manifest and native loader target mapping OK");
+NODE
+
+  grep -qF '"@ohos-npm-ports/openclaw-proc-safe-openharmony-arm64"' package.json
+  if find . -name '*.node' -print | grep -q .; then
+    echo "OpenHarmony native binding must live in the platform slot package" >&2
+    exit 1
+  fi
+}
+
+slot_openharmony_arm64_prepare() {
+  # Native bindings are built from the matching upstream source tag, never
+  # copied from another platform package.
+  extract_resource "upstream" "$source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$root_dir/target"
+  cargo build --locked --release -p proc-safe-native --lib --bin proc-safe-filesystem-launch \
+    --no-default-features -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$CARGO_TARGET_DIR/release/libproc_safe_native.so"
+  test -x "$CARGO_TARGET_DIR/release/proc-safe-filesystem-launch"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$root_dir/target/release/libproc_safe_native.so" "$slot_package_dir/proc-safe-native.node"
+  chmod 0644 "$slot_package_dir/proc-safe-native.node"
+  cp "$root_dir/target/release/proc-safe-filesystem-launch" "$slot_package_dir/proc-safe-filesystem-launch"
+  chmod 0755 "$slot_package_dir/proc-safe-filesystem-launch"
+  cp "$source_dir/LICENSE" "$slot_package_dir/LICENSE"
+
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "os": ["openharmony"],
+  "cpu": ["arm64"],
+  "main": "proc-safe-native.node",
+  "files": [
+    "proc-safe-native.node",
+    "proc-safe-filesystem-launch",
+    "LICENSE"
+  ],
+  "engines": { "node": ">=22" }
+}
+EOF
+
+  test -s "$slot_package_dir/proc-safe-native.node"
+  test -x "$slot_package_dir/proc-safe-filesystem-launch"
+  test -s "$slot_package_dir/package.json"
+  grep -q '"os": \["openharmony"\]' "$slot_package_dir/package.json"
+  grep -q '"cpu": \["arm64"\]' "$slot_package_dir/package.json"
+  grep -q 'proc-safe-native.node' "$slot_package_dir/package.json"
+  grep -q 'proc-safe-filesystem-launch' "$slot_package_dir/package.json"
+
+  node - "$slot_package_dir/proc-safe-native.node" <<'NODE'
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const binding = require(process.argv[2]);
+for (const name of [
+  "readProcessIdentity",
+  "readProcessCommand",
+  "listProcesses",
+  "inspectSupported",
+  "samplePageCacheResidency",
+  "becomeChildSubreaper",
+  "isChildSubreaper",
+  "inspectChildWaitState",
+  "reapChild",
+  "collectOwnedChildExit",
+  "childObservationSupported",
+  "connectSystemd",
+  "systemdSupported",
+  "installKillGroupSeccompFilter",
+]) {
+  assert.equal(typeof binding[name], "function", `missing native binding export: ${name}`);
+}
+console.log("OpenHarmony native binding loads with required exports");
+NODE
+
+  node - "$slot_package_dir/proc-safe-filesystem-launch" <<'NODE'
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+
+const result = spawnSync(process.argv[2], [], { encoding: "utf8" });
+assert.equal(result.status, 126, "filesystem launcher must fail closed without a target");
+assert.match(result.stderr, /proc-safe filesystem launch:/);
+console.log("OpenHarmony filesystem launcher fails closed without a target");
+NODE
+}

@@ -1,0 +1,151 @@
+diff --git a/dist/identity.js b/dist/identity.js
+--- a/dist/identity.js
++++ b/dist/identity.js
+@@ -3,7 +3,7 @@
+ import { getNativeBinding, validatePid } from "./native.js";
+ import { walkProcessAncestry } from "./identity-ancestry.js";
+ function platformSupported() {
+-    return ["darwin", "linux", "win32", "freebsd"].includes(process.platform)
++    return ["darwin", "linux", "openharmony", "win32", "freebsd"].includes(process.platform)
+         && ["x64", "arm64"].includes(process.arch);
+ }
+ /** null means no kernel object exists; retained exited objects still have an identity. */
+diff --git a/dist/inspect.js b/dist/inspect.js
+--- a/dist/inspect.js
++++ b/dist/inspect.js
+@@ -14,7 +14,7 @@
+     return ["darwin", "win32"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
+ }
+ function commandSupported() {
+-    return censusSupported() || process.platform === "linux" && ["x64", "arm64"].includes(process.arch);
++    return censusSupported() || (process.platform === "linux" || process.platform === "openharmony") && ["x64", "arm64"].includes(process.arch);
+ }
+ /** Exact command observation; only explicitly named environment keys leave native code. */
+ export function readProcessCommand(pid, options) {
+@@ -24,7 +24,7 @@
+         throw new ProcSafeError("invalid-argument", "environmentKeys must contain nonempty names without NUL or equals");
+     }
+     if (!commandSupported())
+-        throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux or Windows");
++        throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux, OpenHarmony or Windows");
+     const query = getNativeBinding()?.readProcessCommand;
+     if (!query)
+         throw new ProcSafeError("helper-unavailable", "native process command inspection is unavailable");
+diff --git a/dist/diagnostics.js b/dist/diagnostics.js
+--- a/dist/diagnostics.js
++++ b/dist/diagnostics.js
+@@ -9,8 +9,8 @@
+     if (!Number.isSafeInteger(options?.maxPages) || options.maxPages < 1) {
+         throw new ProcSafeError("invalid-argument", "maxPages must be a positive safe integer");
+     }
+-    if (process.platform !== "linux")
+-        throw new ProcSafeError("unsupported-platform", "page-cache sampling requires Linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony")
++        throw new ProcSafeError("unsupported-platform", "page-cache sampling requires Linux or OpenHarmony");
+     const sample = getNativeBinding()?.samplePageCacheResidency;
+     if (!sample)
+         throw new ProcSafeError("helper-unavailable", "native page-cache sampling is unavailable");
+@@ -23,7 +23,7 @@
+ }
+ export function isSupported() {
+     try {
+-        return process.platform === "linux" && typeof getNativeBinding()?.samplePageCacheResidency === "function";
++        return (process.platform === "linux" || process.platform === "openharmony") && typeof getNativeBinding()?.samplePageCacheResidency === "function";
+     }
+     catch {
+         return false;
+diff --git a/dist/reaper.js b/dist/reaper.js
+--- a/dist/reaper.js
++++ b/dist/reaper.js
+@@ -2,8 +2,8 @@
+ import { fromNativeError } from "./native-error.js";
+ import { getNativeBinding, validatePid } from "./native.js";
+ function binding() {
+-    if (process.platform !== "linux")
+-        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony")
++        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux or OpenHarmony");
+     const native = getNativeBinding();
+     if (!native?.becomeChildSubreaper || !native.isChildSubreaper || !native.inspectChildWaitState || !native.reapChild) {
+         throw new ProcSafeError("helper-unavailable", "native child reaping is unavailable");
+@@ -58,8 +58,8 @@
+ export function collectOwnedChildExit(target) {
+     if (target !== "all-owned")
+         validatePid(target);
+-    if (process.platform !== "linux")
+-        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony")
++        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux or OpenHarmony");
+     try {
+         const native = getNativeBinding();
+         if (!native?.collectOwnedChildExit)
+@@ -74,7 +74,7 @@
+ }
+ /** True when the kernel supports the waitid mask the reaper contract requires. */
+ export function childObservationSupported() {
+-    if (process.platform !== "linux")
++    if (process.platform !== "linux" && process.platform !== "openharmony")
+         return false;
+     try {
+         return getNativeBinding()?.childObservationSupported?.() === true;
+diff --git a/dist/systemd.js b/dist/systemd.js
+--- a/dist/systemd.js
++++ b/dist/systemd.js
+@@ -37,8 +37,8 @@
+     static async #connect(mode, address, options) {
+         validateOptions(options);
+         text(address, mode === "machine" ? "machine" : "address");
+-        if (process.platform !== "linux")
+-            throw new ProcSafeError("unsupported-platform", "systemd is supported only on Linux");
++        if (process.platform !== "linux" && process.platform !== "openharmony")
++            throw new ProcSafeError("unsupported-platform", "systemd is supported only on Linux and OpenHarmony");
+         const connect = getNativeBinding()?.connectSystemd;
+         if (!connect)
+             throw new ProcSafeError("helper-unavailable", "native systemd support is unavailable");
+@@ -141,7 +141,7 @@
+ }
+ export function isSupported() {
+     try {
+-        if (process.platform !== "linux")
++        if (process.platform !== "linux" && process.platform !== "openharmony")
+             return false;
+         const native = getNativeBinding();
+         return typeof native?.connectSystemd === "function" && native.systemdSupported?.() === true;
+diff --git a/dist/filesystem-launch.js b/dist/filesystem-launch.js
+--- a/dist/filesystem-launch.js
++++ b/dist/filesystem-launch.js
+@@ -9,8 +9,8 @@
+  * Inherited descriptors remain capabilities; callers must select them explicitly.
+  */
+ export function prepareFilesystemRestrictedLaunch(options) {
+-    if (process.platform !== "linux") {
+-        throw new ProcSafeError("unsupported-platform", "filesystem-restricted launch requires Linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony") {
++        throw new ProcSafeError("unsupported-platform", "filesystem-restricted launch requires Linux or OpenHarmony");
+     }
+     if (getNativeModeSetting().mode === "off") {
+         throw new ProcSafeError("helper-unavailable", "native proc-safe helpers are disabled");
+diff --git a/dist/test-support.js b/dist/test-support.js
+--- a/dist/test-support.js
++++ b/dist/test-support.js
+@@ -7,7 +7,8 @@
+ }
+ /** Irreversible calling-thread filter. Only use inside a disposable fixture process. */
+ export function installKillGroupSeccompFilter() {
+-    requirePlatform("linux");
++    if (process.platform !== "linux" && process.platform !== "openharmony")
++        throw new ProcSafeError("unsupported-platform", "test fixture requires Linux or OpenHarmony");
+     const install = getNativeBinding()?.installKillGroupSeccompFilter;
+     if (!install)
+         throw new ProcSafeError("helper-unavailable", "native seccomp fixture is unavailable");
+@@ -51,8 +52,8 @@
+ }
+ export function isSupported() {
+     try {
+-        const binding = (process.platform === "linux" || process.platform === "win32") ? getNativeBinding() : undefined;
+-        return process.platform === "linux" ? typeof binding?.installKillGroupSeccompFilter === "function"
++        const binding = (process.platform === "linux" || process.platform === "openharmony" || process.platform === "win32") ? getNativeBinding() : undefined;
++        return (process.platform === "linux" || process.platform === "openharmony") ? typeof binding?.installKillGroupSeccompFilter === "function"
+             : process.platform === "win32" && typeof binding?.spawnRawWithoutConsole === "function" && typeof binding.hasConsoleWindow === "function";
+     }
+     catch {
