@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+pkgname="kurrent-bridge"
+upstream="@kurrent/bridge"
+version="0.2.2"
+revision=1
+source="https://registry.npmjs.org/@kurrent/bridge/-/bridge-${version}.tgz"
+sha256="30fa7c7aa45c6dce45eff3a21ccebb368c01ea82ba9b4910b0fc1718e00a5028"
+resource "upstream" \
+  "https://codeload.github.com/kurrent-io/KurrentDB-Bridge-Client/tar.gz/refs/tags/v${version}" \
+  "e6f9b140e48caa73a9c5a887ec3c51d42b822b4eb7061ce7e74920b2a2165378"
+dist_tag="latest"
+
+slot_name="kurrent-bridge-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+root_dir="$NPMBUILD_WORK_DIR"
+package_dir="$root_dir/${pkgname}-${version}"
+upstream_source_dir="$root_dir/upstream-source"
+slot_package_dir="$root_dir/${slot_name}-${version}"
+target_dir="$root_dir/target"
+
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+prepare() {
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "process.platform === 'openharmony'" lib/load.js
+  grep -qF "require('@ohos-npm-ports/kurrent-bridge-openharmony-arm64')" lib/load.js
+  grep -qF "'linux-x64-musl': () => require('@kurrent/bridge-linux-x64-musl')" lib/load.js
+  node --check lib/load.js
+  node --check lib/index.js
+}
+
+package() {
+  cd "$package_dir"
+  manifest_set_dependency optionalDependencies package.json "$slot_package" "${version}"
+  grep -qF "\"${slot_package}\": \"${version}\"" package.json
+  node --check lib/load.js
+  node --check lib/index.js
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require("./package.json");
+    assert.equal(pkg.version, process.argv[1]);
+    assert.equal(pkg.main, "./lib/index.js");
+    assert.equal(pkg.dependencies["@neon-rs/load"], "^0.1.82");
+    assert.equal(pkg.optionalDependencies[process.argv[2]], process.argv[1]);
+    for (const [name, range] of Object.entries(pkg.optionalDependencies)) {
+      if (name === process.argv[2]) continue;
+      assert.ok(name.startsWith("@kurrent/bridge-"), `unexpected optional dependency: ${name}`);
+      assert.equal(range, process.argv[1], `${name} must remain pinned to ${process.argv[1]}`);
+    }
+  ' "${version}" "$slot_package"
+}
+
+slot_openharmony_arm64_prepare() {
+  command -v cargo >/dev/null
+  [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
+  brew install -y cmake
+  extract_resource "upstream" "$upstream_source_dir"
+}
+
+slot_openharmony_arm64_build() {
+  cd "$upstream_source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  # aws-lc-sys 0.26.0 declares CMake 3.0 compatibility, which CMake 4 rejects
+  # unless the minimum policy version is raised for the configure step.
+  export CMAKE_POLICY_VERSION_MINIMUM=3.5
+  cargo build --locked --release -p bridge -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libbridge.so"
+  mkdir -p "$root_dir/smoke"
+  cp "$target_dir/release/libbridge.so" "$root_dir/smoke/index.node"
+  node -e '
+    const assert = require("node:assert/strict");
+    const addon = require(process.argv[1]);
+    assert.equal(typeof addon.createClient, "function");
+    assert.equal(typeof addon.readStreamNext, "function");
+  ' "$root_dir/smoke/index.node"
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_package_dir"
+  mkdir -p "$slot_package_dir"
+  cp "$target_dir/release/libbridge.so" "$slot_package_dir/index.node"
+  chmod 0644 "$slot_package_dir/index.node"
+  llvm-strip --strip-all "$slot_package_dir/index.node"
+  cp "$upstream_source_dir/LICENSE.md" "$slot_package_dir/LICENSE.md"
+  cat >"$slot_package_dir/package.json" <<EOF
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "index.node",
+  "files": [
+    "index.node",
+    "LICENSE.md"
+  ],
+  "os": [
+    "openharmony"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}
+EOF
+  test -s "$slot_package_dir/index.node"
+  test -s "$slot_package_dir/LICENSE.md"
+  node -e '
+    const assert = require("node:assert/strict");
+    const pkg = require(process.argv[1]);
+    assert.equal(pkg.version, process.argv[2]);
+    assert.equal(pkg.main, "index.node");
+    assert.deepEqual(pkg.os, ["openharmony"]);
+    assert.deepEqual(pkg.cpu, ["arm64"]);
+    assert.ok(pkg.files.includes("index.node"));
+    const addon = require(process.argv[3]);
+    assert.equal(typeof addon.createClient, "function");
+    assert.equal(typeof addon.readStreamNext, "function");
+  ' "$slot_package_dir/package.json" "${version}" "$slot_package_dir/index.node"
+}

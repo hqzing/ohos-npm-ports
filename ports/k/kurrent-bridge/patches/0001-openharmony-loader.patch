@@ -1,0 +1,35 @@
+--- a/lib/load.js
++++ b/lib/load.js
+@@ -6,15 +6,20 @@
+ //
+ //   https://www.npmjs.com/package/@neon-rs/cli
+ Object.defineProperty(exports, "__esModule", { value: true });
+-module.exports = require('@neon-rs/load').proxy({
+-    platforms: {
+-        'win32-x64-msvc': () => require('@kurrent/bridge-win32-x64-msvc'),
+-        'darwin-x64': () => require('@kurrent/bridge-darwin-x64'),
+-        'darwin-arm64': () => require('@kurrent/bridge-darwin-arm64'),
+-        'linux-x64-gnu': () => require('@kurrent/bridge-linux-x64-gnu'),
+-        'linux-arm64-gnu': () => require('@kurrent/bridge-linux-arm64-gnu'),
+-        'linux-arm64-musl': () => require('@kurrent/bridge-linux-arm64-musl'),
+-        'linux-x64-musl': () => require('@kurrent/bridge-linux-x64-musl')
+-    },
+-    debug: () => require('../index.node')
+-});
++if (process.platform === 'openharmony' && process.arch === 'arm64') {
++    module.exports = require('@ohos-npm-ports/kurrent-bridge-openharmony-arm64');
++}
++else {
++    module.exports = require('@neon-rs/load').proxy({
++        platforms: {
++            'win32-x64-msvc': () => require('@kurrent/bridge-win32-x64-msvc'),
++            'darwin-x64': () => require('@kurrent/bridge-darwin-x64'),
++            'darwin-arm64': () => require('@kurrent/bridge-darwin-arm64'),
++            'linux-x64-gnu': () => require('@kurrent/bridge-linux-x64-gnu'),
++            'linux-arm64-gnu': () => require('@kurrent/bridge-linux-arm64-gnu'),
++            'linux-arm64-musl': () => require('@kurrent/bridge-linux-arm64-musl'),
++            'linux-x64-musl': () => require('@kurrent/bridge-linux-x64-musl')
++        },
++        debug: () => require('../index.node')
++    });
++}
