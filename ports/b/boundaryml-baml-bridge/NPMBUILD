@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+pkgname="boundaryml-baml-bridge"
+upstream="@boundaryml/baml-bridge"
+version="0.28.0"
+revision=1
+source="https://registry.npmjs.org/@boundaryml/baml-bridge/-/baml-bridge-${version}.tgz"
+sha256="eeceb78041f429facc176eba1d43a67e7c18d61b22eee59ad8d367e9dffc99c0"
+resource "upstream_source" \
+  "https://codeload.github.com/BoundaryML/baml/tar.gz/refs/tags/baml-language-${version}" \
+  "d00857aa920f3194802247fc777511255bcf6e012de676284ee83f1ee88cac84"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+source_dir="$build_dir/source"
+package_dir="$build_dir/${pkgname}-${version}"
+target_dir="$build_dir/target"
+native_binary="baml_node.openharmony-arm64.node"
+
+prepare() {
+  brew install -y cmake
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  # The npm tarball already ships the generated ESM loader, which probes
+  # ./baml_node.openharmony-arm64.node on OpenHarmony before optional platform
+  # packages. Build the native addon from the matching upstream Rust tag.
+  test -s "$package_dir/dist/native.js"
+  grep -q "process.platform === 'openharmony'" "$package_dir/dist/native.js"
+  grep -q "./${native_binary}" "$package_dir/dist/native.js"
+
+  cd "$source_dir/baml_language"
+  # The repository pins a rustup channel; this container's cargo already
+  # targets OpenHarmony directly.
+  rm -f rust-toolchain.toml
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p bridge_typescript -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/libbaml_node.so"
+
+  cp "$target_dir/release/libbaml_node.so" "$package_dir/dist/$native_binary"
+  llvm-strip --strip-all "$package_dir/dist/$native_binary"
+  chmod 0644 "$package_dir/dist/$native_binary"
+  test -s "$package_dir/dist/$native_binary"
+  test ! -L "$package_dir/dist/$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json "dist/$native_binary"
+  test -s "$package_dir/dist/$native_binary"
+  test ! -L "$package_dir/dist/$native_binary"
+
+  node --check dist/index.js
+  node --check dist/native.js
+  grep -q "process.platform === 'openharmony'" dist/native.js
+  grep -q "./${native_binary}" dist/native.js
+  grep -q "@boundaryml/baml-bridge-openharmony-arm64" dist/native.js
+
+  port_version="$version" port_binary="$native_binary" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const version = process.env.port_version;
+const binary = process.env.port_binary;
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@boundaryml/baml-bridge');
+assert.equal(pkg.version, version);
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.main, undefined);
+assert.equal(pkg.exports['.'].import, './dist/index.js');
+assert.equal(pkg.exports['.'].types, './dist/index.d.ts');
+assert.ok(Array.isArray(pkg.files), 'files must be an array');
+assert.ok(pkg.files.includes('dist'), 'dist must be published');
+assert.ok(pkg.files.includes(`dist/${binary}`), 'OpenHarmony binding must be declared in files');
+for (const name of ['preinstall', 'install', 'postinstall', 'prepublish', 'prepublishOnly']) {
+  assert.ok(!Object.hasOwn(pkg.scripts ?? {}, name), `unexpected lifecycle script: ${name}`);
+}
+const optional = pkg.optionalDependencies ?? {};
+assert.ok(Object.keys(optional).length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@boundaryml/baml-bridge-'), `unexpected optional dependency: ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must remain ${version}`);
+}
+
+const binaryPath = path.join('dist', binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46], 'binding must be ELF');
+assert.equal(header[4], 2, 'binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian ELF');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+
+// Loading dist/native.js exercises the generated OpenHarmony loader and the
+// packaged addon without needing the runtime protobuf dependency installed in
+// the staging directory; test.mjs verifies the full installed package API.
+const native = await import(pathToFileURL(path.join(process.cwd(), 'dist/native.js')).href);
+assert.equal(native.getVersion(), version);
+assert.equal(native.getToolchainVersion(), version);
+assert.equal(native.getBridgeRuntimeVersion(), version);
+const runtime = native.BamlRuntime.initializeRuntime('.', {
+  'main.baml': 'function Answer() -> int { 42 }',
+});
+assert.ok(runtime instanceof native.BamlRuntime);
+assert.ok(native.getRuntime() instanceof native.BamlRuntime);
+const image = native.BamlImage.fromUrl('https://example.test/cat.png', 'image/png');
+assert.equal(image.url(), 'https://example.test/cat.png');
+assert.equal(image.mimeType(), 'image/png');
+NODE
+}
