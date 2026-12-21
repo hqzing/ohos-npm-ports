@@ -1,0 +1,10 @@
+--- a/vendor/fontique/Cargo.toml
++++ b/vendor/fontique/Cargo.toml
+@@ -49,6 +49,7 @@
+ ]
+ system = [
+     "std",
++    "fontconfig-dlopen",
+     "dep:windows",
+     "dep:windows-core",
+     "dep:objc2",

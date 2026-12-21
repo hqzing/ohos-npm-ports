@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+pkgname="kinetographdev-native"
+upstream="@kinetographdev/native"
+version="0.4.0"
+revision=1
+source="https://registry.npmjs.org/@kinetographdev/native/-/native-${version}.tgz"
+sha256="314b683e62d21ca28627bfdde69ed200c1e5ce817e14d0550fa5e40b078362cd"
+ffmpeg_version="9.1"
+openh264_version="2.6.0"
+libvpx_version="1.15.0"
+skia_version="m153-0.101.2"
+gn_commit="3dff66ec91e3e0f39ab1b00cf7abcc6b097bae35"
+dist_tag="latest"
+
+resource "upstream_source" \
+  "https://codeload.github.com/0xS4N4TG/kinetograph/tar.gz/refs/tags/v${version}" \
+  "d3fb401163432f69a978b59c097848f5f62bb69a9ce24e7de61f763beedf8a46"
+resource "ffmpeg_source" \
+  "https://ffmpeg.org/releases/ffmpeg-${ffmpeg_version}.tar.xz" \
+  "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+resource "skia_source" \
+  "https://codeload.github.com/rust-skia/skia/tar.gz/${skia_version}" \
+  "30c8b51a0a32fae63562c303bdc91605519a9598951422610e3fb8685b3c4f6f"
+resource "openh264_source" \
+  "https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v${openh264_version}" \
+  "558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a69"
+resource "libvpx_source" \
+  "https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v${libvpx_version}" \
+  "e935eded7d81631a538bfae703fd1e293aad1c7fd3407ba00440c95105d2011e"
+resource "gn_source" \
+  "https://codeload.github.com/timniederhausen/gn/tar.gz/${gn_commit}" \
+  "5b2cf47f8801840cd287234decd4c7e075f9cd0821ed8407a06dea5044a71f57"
+
+packages=(
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/upstream-source"
+ffmpeg_dir="$build_dir/ffmpeg-${ffmpeg_version}"
+ffmpeg_build_dir="$build_dir/ffmpeg-build"
+ffmpeg_prefix="$build_dir/ffmpeg-prefix"
+openh264_dir="$build_dir/openh264-${openh264_version}"
+libvpx_dir="$build_dir/libvpx-${libvpx_version}"
+libvpx_build_dir="$build_dir/libvpx-build"
+skia_source_dir="$build_dir/skia-${skia_version}"
+gn_source_dir="$build_dir/gn-source"
+gn_build_dir="$build_dir/gn-build"
+native_binary="kinetograph.openharmony-arm64.node"
+
+prepare() {
+  local ohos_native_dir
+
+  command -v cargo >/dev/null
+  command -v clang >/dev/null
+  command -v clang++ >/dev/null
+  command -v git >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patch >/dev/null
+  command -v python3 >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  ohos_native_dir="$(brew --prefix ohos-sdk-native)"
+  test -x "$ohos_native_dir/build-tools/cmake/bin/ninja"
+  test -f "$ohos_native_dir/llvm/lib/libclang.so"
+
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+  extract_resource "ffmpeg_source" "$ffmpeg_dir"
+  extract_resource "openh264_source" "$openh264_dir"
+  extract_resource "libvpx_source" "$libvpx_dir"
+  extract_resource "skia_source" "$skia_source_dir"
+  extract_resource "gn_source" "$gn_source_dir"
+
+  # The pinned GN host tool uses std::ranges algorithms missing from the
+  # OpenHarmony SDK's libc++; use the standard algorithms with the same order.
+  cd "$gn_source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-gn-cxx20-ranges.patch"
+  grep -q 'std::sort(include_dirs.begin()' src/gn/rust_project_writer.cc
+  CC=clang CXX=clang++ CXXFLAGS='-Wno-error' \
+    python3 build/gen.py --out-path "$gn_build_dir" --no-last-commit-position --allow-warnings --no-static-libstdc++
+  printf '%s\n' \
+    '#ifndef OUT_LAST_COMMIT_POSITION_H_' \
+    '#define OUT_LAST_COMMIT_POSITION_H_' \
+    '#define LAST_COMMIT_POSITION_NUM 0' \
+    '#define LAST_COMMIT_POSITION "0 (000000000000)"' \
+    '#endif' >"$gn_build_dir/last_commit_position.h"
+  "$ohos_native_dir/build-tools/cmake/bin/ninja" -C "$gn_build_dir" gn
+  test -x "$gn_build_dir/gn"
+
+  # Resolve Skia's third-party sources into the extracted tree so the cargo
+  # build of skia-bindings uses this pinned source offline.
+  cd "$skia_source_dir"
+  python3 tools/git-sync-deps
+}
+
+build() {
+  local jobs ohos_native_dir
+
+  jobs="${CARGO_BUILD_JOBS:-2}"
+  ohos_native_dir="$(brew --prefix ohos-sdk-native)"
+  export ohos_sdk_native="$ohos_native_dir"
+  export LIBCLANG_PATH="$ohos_native_dir/llvm/lib"
+  export SKIA_GN_COMMAND="$gn_build_dir/gn"
+  export SKIA_NINJA_COMMAND="$ohos_native_dir/build-tools/cmake/bin/ninja"
+  export SKIA_SOURCE_DIR="$skia_source_dir"
+  export KINETOGRAPH_SKIA_SOURCE="$skia_source_dir"
+  export RUST_FONTCONFIG_DLOPEN=1
+  export LD_LIBRARY_PATH="$(brew --prefix)/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export CXXSTDLIB=""
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+
+  # OpenHarmony has no fontconfig; select fontique's dlopen backend so the
+  # build does not require a host fontconfig library or link one.
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-fontique-fontconfig-dlopen.patch"
+  grep -q '"fontconfig-dlopen",' vendor/fontique/Cargo.toml
+
+  # Skia m153 uses C++20 ranges and aggregate optional emplacement added after
+  # the OpenHarmony SDK's libc++; keep the same behavior with standard C++17.
+  patch -d "$skia_source_dir" -p1 <"$NPMBUILD_DIR/patches/0003-skia-libcxx15-compat.patch"
+  grep -q 'fData.emplace(Data{ci, ci})' "$skia_source_dir/src/pdf/SkPDFTag.cpp"
+  grep -q 'childSpans.rbegin()' "$skia_source_dir/src/pdf/SkPDFTag.cpp"
+
+  # Build the LGPL static FFmpeg libraries plus OpenH264 and libvpx that the
+  # addon links for media probing, decoding, audio resampling and video
+  # encoding (H.264 and VP9).
+  rm -rf "$ffmpeg_build_dir" "$ffmpeg_prefix" "$libvpx_build_dir"
+  mkdir -p "$ffmpeg_build_dir" "$ffmpeg_prefix/lib/pkgconfig" "$ffmpeg_prefix/include/wels" "$libvpx_build_dir"
+
+  cd "$openh264_dir"
+  make -j"$jobs" CC=clang CXX=clang++ AR=llvm-ar USE_ASM=No BUILDTYPE=Release V=No libopenh264.a
+  test -s libopenh264.a
+  install -m 0644 libopenh264.a "$ffmpeg_prefix/lib/libopenh264.a"
+  install -m 0644 codec/api/wels/*.h "$ffmpeg_prefix/include/wels/"
+  cat >"$ffmpeg_prefix/lib/pkgconfig/openh264.pc" <<EOF
+prefix=$ffmpeg_prefix
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: OpenH264
+Description: OpenH264 is a codec library which supports H.264 encoding and decoding.
+Version: $openh264_version
+Libs: -L\${libdir} -lopenh264
+Libs.private: -lc++ -lpthread -lm
+Cflags: -I\${includedir}
+EOF
+
+  cd "$libvpx_build_dir"
+  CC=clang CXX=clang++ AR=llvm-ar NM=llvm-nm AS=clang "$libvpx_dir/configure" \
+    --target=arm64-linux-gcc \
+    --prefix="$ffmpeg_prefix" \
+    --disable-examples \
+    --disable-tools \
+    --disable-docs \
+    --disable-unit-tests \
+    --disable-webm-io \
+    --disable-libyuv \
+    --disable-install-bins \
+    --enable-pic \
+    --enable-vp9-highbitdepth \
+    --extra-cflags='-D__MUSL__' \
+    --extra-cxxflags='-D__MUSL__'
+  make -j"$jobs" target=libs .libs
+  make target=libs .install-libs
+  test -s "$ffmpeg_prefix/lib/libvpx.a"
+  test -f "$ffmpeg_prefix/lib/pkgconfig/vpx.pc"
+
+  export PKG_CONFIG_PATH="$ffmpeg_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  cd "$ffmpeg_build_dir"
+  "$ffmpeg_dir/configure" \
+    --prefix="$ffmpeg_prefix" \
+    --disable-everything \
+    --disable-doc \
+    --disable-shared \
+    --disable-programs \
+    --disable-network \
+    --disable-autodetect \
+    --disable-debug \
+    --enable-stripping \
+    --enable-pic \
+    --enable-static \
+    --enable-avdevice \
+    --enable-avfilter \
+    --enable-avformat \
+    --enable-avcodec \
+    --enable-avutil \
+    --enable-swscale \
+    --enable-swresample \
+    --enable-demuxers \
+    --enable-parsers \
+    --enable-bsfs \
+    --enable-protocol=file \
+    --enable-protocol=pipe \
+    --enable-protocol=fd \
+    --enable-decoder=h264,hevc,vp8,vp9,av1,aac,mp3,mp3float,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le,pcm_mulaw,pcm_alaw,prores,mjpeg,gif,png,webp,rawvideo,mpeg4,mpeg2video,mpeg1video,ac3,eac3,alac,amrnb,amrwb,wmav1,wmav2,wmv3,dnxhd,dvvideo,mp2 \
+    --enable-encoder=aac,pcm_s16le,prores_ks,gif,png,mjpeg,rawvideo,libopenh264,libvpx_vp9 \
+    --enable-muxer=mp4,mov,matroska,webm,gif,image2,rawvideo,wav \
+    --enable-libopenh264 \
+    --enable-libvpx \
+    --pkg-config-flags=--static \
+    --arch=aarch64 \
+    --target-os=linux \
+    --cc=clang \
+    --cxx=clang++ \
+    --ar=llvm-ar \
+    --ranlib=llvm-ranlib \
+    --nm=llvm-nm \
+    --strip=llvm-strip \
+    --extra-cflags='-D__MUSL__'
+  make -j"$jobs"
+  make install
+  test -f "$ffmpeg_prefix/lib/pkgconfig/libavcodec.pc"
+  test -f "$ffmpeg_prefix/lib/libavformat.a"
+  grep -q '#define CONFIG_LIBOPENH264_ENCODER 1' "$ffmpeg_build_dir/config_components.h"
+  grep -q '#define CONFIG_LIBVPX_VP9_ENCODER 1' "$ffmpeg_build_dir/config_components.h"
+  unset FFMPEG_DIR
+
+  # Build the Node-API cdylib for the OpenHarmony aarch64 host from the pinned
+  # upstream tag; the npm tarball only contains the generated loader and types.
+  cd "$source_dir"
+  cargo build --locked --release -p kinetograph-node --features ffmpeg-static -j "$jobs"
+  test -s "$CARGO_TARGET_DIR/release/libkinetograph_node.so"
+
+  cd "$package_dir"
+  install -m 0644 "$CARGO_TARGET_DIR/release/libkinetograph_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+
+  # Run the complete upstream CPU suite against the freshly built addon.
+  install -m 0644 "$native_binary" "$source_dir/crates/node/$native_binary"
+  node --test "$source_dir/crates/node/test/load.test.cjs" "$source_dir/crates/node/test/cpu.test.cjs"
+  rm -f "$source_dir/crates/node/$native_binary"
+
+  grep -q "process.platform === 'openharmony'" "$package_dir/index.js"
+  grep -q "./$native_binary" "$package_dir/index.js"
+  grep -q "\"$native_binary\"" "$package_dir/package.json"
+  node --check "$package_dir/index.js"
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e build
+  test ! -e node_modules
+  test -f index.js
+  test -f index.d.ts
+  test -f NOTICE
+  node --check index.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "require('./$native_binary')" index.js
+  grep -q "\"$native_binary\"" package.json
+
+  node - "$package_dir" "$version" "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, version, nativeBinary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.ok(pkg.files.includes('index.js'));
+assert.ok(pkg.files.includes('index.d.ts'));
+assert.ok(pkg.files.includes(nativeBinary), 'OpenHarmony binding must be published');
+const binary = path.join(root, nativeBinary);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'binding must be a regular file');
+assert.ok(stat.size > 0, 'binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'binding must not be executable');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binary, 'r');
+try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'binding must target AArch64');
+assert.ok(fs.readFileSync(binary).includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
+  assert.ok(name.startsWith('@kinetographdev/native-'), `unexpected optional dependency ${name}`);
+  assert.equal(range, version, `optional dependency ${name} drifted from upstream version`);
+}
+const addon = require(root);
+assert.match(addon.version(), /^\d+\.\d+\.\d+/);
+assert.equal(typeof addon.validateScene, 'function');
+assert.equal(typeof addon.inspect, 'function');
+assert.equal(typeof addon.layoutText, 'function');
+JS
+}
