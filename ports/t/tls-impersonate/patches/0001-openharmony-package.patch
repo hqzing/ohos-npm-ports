@@ -1,0 +1,21 @@
+--- a/package.json
++++ b/package.json
+@@ -23,7 +23,7 @@
+   "type": "module",
+   "main": "dist/index.js",
+   "types": "dist/index.d.ts",
+-  "gypfile": true,
++  "gypfile": false,
+   "files": [
+     "dist",
+     "native",
+@@ -36,7 +36,8 @@
+   "os": [
+     "linux",
+     "darwin",
+-    "win32"
++    "win32",
++    "openharmony"
+   ],
+   "scripts": {
+     "install": "node-gyp-build",

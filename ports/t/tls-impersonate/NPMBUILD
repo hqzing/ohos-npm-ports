@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+pkgname="tls-impersonate"
+upstream="tls-impersonate"
+version="0.2.2"
+revision=1
+source="https://registry.npmjs.org/tls-impersonate/-/tls-impersonate-${version}.tgz"
+sha256="5192addf015036cc189b8f3e655923bfabef0face0beb677fd072d798de8b579"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+work_dir="$NPMBUILD_DIR"
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+tools_dir="$build_dir/tools"
+
+prepare() {
+  # Node's OpenHarmony headers need C++20 <source_location>; the SDK clang 15
+  # predates it. llvm@22 matches the libc++ ABI used to build the Node runtime.
+  brew unlink ohos-sdk >/dev/null 2>&1 || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local llvm_bin
+  llvm_bin="$(brew --prefix)/opt/llvm@22/bin"
+
+  cd "$package_dir"
+  patch -p1 <"$work_dir/patches/0001-openharmony-package.patch"
+  grep -q '"openharmony"' package.json
+  grep -q '"gypfile": false' package.json
+  manifest_set_files package.json dist native prebuilds
+  manifest_remove_script package.json install
+
+  # Install the runtime loader and isolate node-gyp so the upstream dev
+  # dependencies are not pulled into the build.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  mkdir -p "$tools_dir"
+  npm install --prefix "$tools_dir" --ignore-scripts --no-audit --no-fund \
+    --no-package-lock node-gyp node-gyp-build
+
+  export PATH="$llvm_bin:$(brew --prefix)/opt/lld@22/bin:$PATH"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  "$tools_dir/node_modules/.bin/node-gyp" rebuild \
+    --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/tls_impersonate.node
+
+  # Upstream prebuildify names this package's binding
+  # prebuilds/<platform>-<arch>/tls-impersonate.glibc.node. Publish the
+  # OpenHarmony build in the same directory layout, without a misleading libc
+  # tag because node-gyp-build's libc default is glibc only for Linux.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/tls_impersonate.node \
+    prebuilds/openharmony-arm64/tls-impersonate.node
+  "$llvm_bin/llvm-strip" --strip-all \
+    prebuilds/openharmony-arm64/tls-impersonate.node
+  chmod 0644 prebuilds/openharmony-arm64/tls-impersonate.node
+
+  # node-gyp-build prefers build/Release over prebuilds/ and would otherwise
+  # resolve the local compile tree instead of the shape that gets published.
+  rm -rf build
+
+  node - "$tools_dir/node_modules/node-gyp-build" "$package_dir" <<'NODE'
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const load = require(process.argv[2]);
+const resolved = load.path(process.argv[3]);
+assert.equal(
+  path.relative(process.argv[3], resolved).split(path.sep).join("/"),
+  "prebuilds/openharmony-arm64/tls-impersonate.node",
+);
+NODE
+
+  node --input-type=module <<'NODE'
+import assert from "node:assert/strict";
+const { isSupported, impersonate } = await import("./dist/index.js");
+assert.equal(isSupported(), true);
+const result = impersonate({
+  cipherSuites: [0x1302, 0x1301, 0x1303, 0xc02b, 0xc02f],
+  extensions: [{ type: 0 }, { type: 10 }, { type: 13 }, { type: 43 }, { type: 51 }],
+  supportedGroups: [0x001d, 0x0017, 0x0018],
+  keyShareGroups: [0x001d],
+  signatureAlgorithms: [0x0403, 0x0804, 0x0401],
+  supportedVersions: [0x0304, 0x0303],
+  alpnProtocols: ["h2", "http/1.1"],
+});
+assert.ok(result.tlsOptions.secureContext);
+assert.deepEqual(result.tlsOptions.ALPNProtocols, ["h2", "http/1.1"]);
+assert.ok(Array.isArray(result.unsupported));
+NODE
+
+  # Drop local build inputs/outputs so the published layout has no implicit
+  # node-gyp rebuild path and no extra native ELF files for pack signing.
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  local prebuild="prebuilds/openharmony-arm64/tls-impersonate.node"
+  test -s "$prebuild"
+  test ! -L "$prebuild"
+  test ! -e build
+  test ! -e node_modules
+  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+    test -s "prebuilds/${platform}/tls-impersonate.glibc.node"
+  done
+
+  node --check dist/index.js
+  node --check dist/native.js
+
+  node - "$prebuild" <<'NODE'
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const addonPath = process.argv[2];
+const header = Buffer.alloc(20);
+const fd = fs.openSync(addonPath, "r");
+try {
+  fs.readSync(fd, header, 0, header.length, 0);
+} finally {
+  fs.closeSync(fd);
+}
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+assert.equal(pkg.main, "dist/index.js");
+assert.equal(pkg.gypfile, false);
+assert.ok(Array.isArray(pkg.os) && pkg.os.includes("openharmony"));
+assert.deepEqual(pkg.files, ["dist", "native", "prebuilds"]);
+assert.ok(!pkg.files.includes("binding.gyp"));
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(typeof pkg.dependencies?.["node-gyp-build"], "string");
+
+const addon = require("./" + addonPath);
+for (const name of [
+  "addCustomExtension",
+  "isPredefinedExtension",
+  "getSSLCtxAvailable",
+  "enablePostHandshakeAuth",
+  "setCiphersuites",
+  "getCiphers",
+  "setOptions",
+  "clearOptions",
+  "setSecurityLevel",
+  "getSecurityLevel",
+  "installSecureSigalgCallback",
+]) {
+  assert.equal(typeof addon[name], "function", `missing native export ${name}`);
+}
+assert.equal(addon.getSSLCtxAvailable(), true);
+assert.equal(addon.isPredefinedExtension(0), true);
+assert.equal(addon.isPredefinedExtension(0x1a2b), false);
+assert.equal(typeof addon.constants.SSL_EXT_CLIENT_HELLO, "number");
+assert.equal(addon.constants.SSL_EXT_CLIENT_HELLO > 0, true);
+NODE
+
+  node - "$tools_dir/node_modules/node-gyp-build" "$package_dir" <<'NODE'
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const load = require(process.argv[2]);
+const resolved = load.path(process.argv[3]);
+assert.equal(
+  path.relative(process.argv[3], resolved).split(path.sep).join("/"),
+  "prebuilds/openharmony-arm64/tls-impersonate.node",
+);
+NODE
+}
