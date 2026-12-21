@@ -1,0 +1,18 @@
+--- a/dist/rust-formatter.js
++++ b/dist/rust-formatter.js
+@@ -33,6 +33,15 @@
+     catch {
+         // Local build not present, fall back to platform-specific npm package.
+     }
++    if (platform() === 'openharmony' && arch() === 'arm64') {
++        try {
++            const native = require('../native/mdx-formatter-napi.openharmony-arm64.node');
++            return native;
++        }
++        catch {
++            // Packaged OpenHarmony binding not available, surface a build hint below.
++        }
++    }
+     const packageName = getPackageName();
+     if (packageName) {
+         try {

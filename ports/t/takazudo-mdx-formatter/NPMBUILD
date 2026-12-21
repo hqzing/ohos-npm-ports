@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+pkgname="takazudo-mdx-formatter"
+upstream="@takazudo/mdx-formatter"
+version="1.3.2"
+revision=1
+source="https://registry.npmjs.org/@takazudo/mdx-formatter/-/mdx-formatter-${version}.tgz"
+sha256="9f323f46373ece2f0a14895640cb838faf1b5e6c8c8d7985d7d8b81e69f22ad7"
+resource "upstream_source" \
+  "https://codeload.github.com/Takazudo/mdx-formatter/tar.gz/refs/tags/v${version}" \
+  "ce694b5a778f64af2dad8952250228b6140d7d34678184dbe4fa521137c5f605"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+source_dir="$NPMBUILD_WORK_DIR/upstream-source-${version}"
+target_dir="$NPMBUILD_WORK_DIR/cargo-target"
+native_binding="native/mdx-formatter-napi.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  local jobs="${CARGO_BUILD_JOBS:-2}"
+
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
+
+  export CARGO_TARGET_DIR="$target_dir"
+  cd "$source_dir"
+  cargo test --locked --release -p mdx-formatter-core -j "$jobs"
+  cargo build --locked --release -p mdx-formatter-napi -j "$jobs"
+  test -s "$target_dir/release/libmdx_formatter_napi.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-loader.patch"
+  grep -q "platform() === 'openharmony' && arch() === 'arm64'" dist/rust-formatter.js
+  grep -qF "require('../native/mdx-formatter-napi.openharmony-arm64.node')" dist/rust-formatter.js
+  node --check dist/rust-formatter.js
+
+  mkdir -p native
+  cp "$target_dir/release/libmdx_formatter_napi.so" "$native_binding"
+  llvm-strip --strip-all "$native_binding"
+  chmod 0644 "$native_binding"
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+
+  manifest_add_files package.json "$native_binding"
+  manifest_clear_scripts package.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binding"
+  test ! -L "$native_binding"
+  test ! -e node_modules
+  test ! -e package-lock.json
+  node --check dist/index.js
+  node --check dist/rust-formatter.js
+  node --check dist/cli.js
+  node --check format-stdin.js
+  grep -q "platform() === 'openharmony' && arch() === 'arm64'" dist/rust-formatter.js
+  grep -qF "require('../native/mdx-formatter-napi.openharmony-arm64.node')" dist/rust-formatter.js
+  grep -qF "\"$native_binding\"" package.json
+
+  node --input-type=module - "$package_dir" <<'NODE'
+import assert from 'node:assert/strict';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import path from 'node:path';
+
+const [packageDir] = process.argv.slice(2);
+const bindingRel = 'native/mdx-formatter-napi.openharmony-arm64.node';
+const bindingPath = path.join(packageDir, ...bindingRel.split('/'));
+const pkg = JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.type, 'module');
+assert.equal(pkg.bin?.['mdx-formatter'], './dist/cli.js');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist/'));
+assert.ok(pkg.files.includes(bindingRel), 'published files must include the OpenHarmony binding');
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+for (const dependency of ['chalk', 'commander', 'glob', 'ignore', 'js-yaml']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency ${dependency}`);
+}
+for (const file of ['dist/index.js', 'dist/cli.js', 'format-stdin.js', bindingRel]) {
+  assert.ok(existsSync(path.join(packageDir, ...file.split('/'))), `missing packaged file ${file}`);
+}
+
+const stat = lstatSync(bindingPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+
+const header = Buffer.alloc(20);
+const descriptor = openSync(bindingPath, 'r');
+try {
+  assert.equal(readSync(descriptor, header, 0, header.length, 0), header.length);
+} finally {
+  closeSync(descriptor);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+NODE
+}
