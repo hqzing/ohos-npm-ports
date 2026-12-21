@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+pkgname="oxfmt-linux-arm64-gnu"
+upstream="@oxfmt/linux-arm64-gnu"
+version="0.28.0"
+revision=1
+source="https://registry.npmjs.org/@oxfmt/linux-arm64-gnu/-/linux-arm64-gnu-${version}.tgz"
+sha256="f86c2abaedf185880da38ae29dd58b74d283859bbb22bdda708422848d67ce63"
+resource "upstream_source" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxfmt_v${version}" \
+  "d516d3a8ae10cce86345a23001bafbaaad7945f64ebad7b542e3b95bbdadc881"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="oxfmt.openharmony-arm64.node"
+legacy_binary="oxfmt.linux-arm64-gnu.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+
+  # Upstream publishes only a Linux glibc prebuild. Build the pinned 0.28.0
+  # oxfmt N-API crate from source with the container's OpenHarmony Rust host.
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$build_dir/cargo-target"
+  cargo build --locked --release -p oxfmt -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/liboxfmt.so"
+
+  cd "$package_dir"
+  cp "$CARGO_TARGET_DIR/release/liboxfmt.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+  rm -f "$legacy_binary"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+
+  node - "$native_binary" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary] = process.argv.slice(2);
+const stat = fs.lstatSync(binary);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(binary);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(!bytes.includes(Buffer.from('GLIBC_')), 'binding must not depend on glibc');
+assert.ok(!bytes.includes(Buffer.from('libc.so.6')), 'binding must not depend on glibc libc');
+const addon = require(path.resolve(binary));
+assert.deepEqual(Object.keys(addon).sort(), ['Severity', 'format', 'runCli']);
+assert.equal(addon.Severity.Error, 'Error');
+assert.equal(typeof addon.format, 'function');
+assert.equal(typeof addon.runCli, 'function');
+(async () => {
+  const init = async (numThreads) => {
+    assert.equal(numThreads, 1);
+    return [];
+  };
+  const embedded = async (options, parserName, code) => code;
+  const file = async (options, parserName, fileName, code) => code;
+  const tailwind = async (filepath, options, classes) => classes;
+  const result = await addon.format(
+    'smoke.ts',
+    'interface Foo{bar:string}\n',
+    {},
+    init,
+    embedded,
+    file,
+    tailwind,
+  );
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.code, 'interface Foo {\n  bar: string;\n}\n');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$native_binary"
+  test ! -L "$native_binary"
+  test ! -e "$legacy_binary"
+  test -f package.json
+  test -f LICENSE
+
+  manifest_set_files package.json "$native_binary" LICENSE
+  node - package.json "$native_binary" <<'JS'
+const fs = require('node:fs');
+const [file, binary] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+pkg.os = ['openharmony'];
+pkg.cpu = ['arm64'];
+pkg.main = binary;
+delete pkg.libc;
+fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+JS
+
+  grep -q '"main": "oxfmt.openharmony-arm64.node"' package.json
+  grep -q '"openharmony"' package.json
+  grep -q '"arm64"' package.json
+  grep -qF '"oxfmt.openharmony-arm64.node"' package.json
+  ! grep -q '"libc"' package.json
+
+  node - "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.libc, undefined, 'libc must be removed for OpenHarmony');
+assert.equal(pkg.type, 'commonjs');
+assert.equal(pkg.license, 'MIT');
+assert.equal(pkg.version, version);
+assert.ok(Array.isArray(pkg.files), 'published files must be an array');
+assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
+assert.ok(pkg.files.includes('LICENSE'), 'published files must include LICENSE');
+assert.ok(!pkg.files.includes('oxfmt.linux-arm64-gnu.node'), 'glibc binding must not be published');
+const binaryPath = path.resolve(binary);
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony binding must be a regular file');
+assert.ok(stat.size > 0, 'OpenHarmony binding must not be empty');
+assert.equal(stat.mode & 0o111, 0, 'OpenHarmony binding must not be executable');
+const bytes = fs.readFileSync(binaryPath);
+const header = bytes.subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony binding must be 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')), 'N-API registration symbol is missing');
+assert.ok(!bytes.includes(Buffer.from('GLIBC_')), 'binding must not depend on glibc');
+assert.ok(!bytes.includes(Buffer.from('libc.so.6')), 'binding must not depend on glibc libc');
+const addon = require(process.cwd());
+assert.deepEqual(Object.keys(addon).sort(), ['Severity', 'format', 'runCli']);
+assert.equal(addon.Severity.Error, 'Error');
+assert.equal(typeof addon.format, 'function');
+assert.equal(typeof addon.runCli, 'function');
+(async () => {
+  const init = async () => [];
+  const embedded = async (options, parserName, code) => code;
+  const file = async (options, parserName, fileName, code) => code;
+  const tailwind = async (filepath, options, classes) => classes;
+  const result = await addon.format('smoke.js', 'const  answer={a:1,b:2}\n', {}, init, embedded, file, tailwind);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.code, 'const answer = { a: 1, b: 2 };\n');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+}
