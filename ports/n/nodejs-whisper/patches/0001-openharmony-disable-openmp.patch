@@ -1,0 +1,22 @@
+--- a/native/CMakeLists.txt
++++ b/native/CMakeLists.txt
+@@ -17,6 +17,19 @@
+     endforeach()
+ endif()
+ set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
++# OpenHarmony's SDK clang advertises OpenMP, but the runtime does not ship
++# libomp.so. Use ggml's pthread CPU thread pool so the addon has no libomp
++# runtime dependency.
++include(CheckCXXSourceCompiles)
++check_cxx_source_compiles("
++#ifndef __OHOS__
++#error not OpenHarmony
++#endif
++int main() { return 0; }
++" NODEJS_WHISPER_OPENHARMONY)
++if(NODEJS_WHISPER_OPENHARMONY)
++    set(GGML_OPENMP OFF CACHE BOOL "Use pthread CPU threads on OpenHarmony" FORCE)
++endif()
+ if(WIN32)
+     # Node workers unload the addon on exit. ggml's own thread pool joins its
+     # threads during cleanup; OpenMP threads can outlive the Windows DLL.

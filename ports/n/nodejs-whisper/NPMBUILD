@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+pkgname="nodejs-whisper"
+upstream="nodejs-whisper"
+version="0.4.1"
+revision=1
+source="https://registry.npmjs.org/nodejs-whisper/-/nodejs-whisper-${version}.tgz"
+sha256="a54f27947d0ebe2eece58a97889669e7c735a1d76db16b03cf4f778601380cbb"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+
+prepare() {
+  # The native addon build uses upstream's cmake-js script; the container's
+  # default clang already targets aarch64-unknown-linux-ohos.
+  brew install -y cmake ninja
+  extract_source "$package_dir"
+}
+
+build() {
+  cd "$package_dir"
+
+  # OpenHarmony's runtime does not ship libomp.so, so disable OpenMP in the
+  # bundled whisper.cpp/ggml build and rely on ggml's pthread CPU thread pool.
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-disable-openmp.patch"
+  grep -q 'NODEJS_WHISPER_OPENHARMONY' native/CMakeLists.txt
+  grep -q 'set(GGML_OPENMP OFF' native/CMakeLists.txt
+
+  # Install dependencies plus upstream's optional cmake-js builder without
+  # running lifecycle scripts.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund --no-package-lock
+  export PATH="$package_dir/node_modules/.bin:$PATH"
+
+  # Build the N-API addon from the bundled whisper.cpp sources. Upstream's
+  # findNativeAddon() resolves prebuilds/<platform>-<arch>/<variant>/nodejs_whisper.node,
+  # which is prebuilds/openharmony-arm64/default/nodejs_whisper.node here.
+  node scripts/build-native.js
+  test -s build/default/Release/nodejs_whisper.node
+
+  mkdir -p prebuilds/openharmony-arm64/default
+  cp build/default/Release/nodejs_whisper.node prebuilds/openharmony-arm64/default/nodejs_whisper.node
+  chmod 0644 prebuilds/openharmony-arm64/default/nodejs_whisper.node
+  llvm-strip --strip-all prebuilds/openharmony-arm64/default/nodejs_whisper.node
+
+  # Remove local build outputs so loader checks exercise the publish layout.
+  rm -rf build node_modules package-lock.json
+
+  # The OpenHarmony addon is shipped prebuilt; consumers must not run the
+  # upstream install-time cmake-js build or install cmake-js as an optional dep.
+  manifest_remove_script package.json install prepack
+  manifest_remove_dependency optionalDependencies package.json cmake-js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.scripts?.prepack, undefined);
+assert.equal(pkg.optionalDependencies?.['cmake-js'], undefined);
+assert.equal(require('./scripts/native-platform'), 'openharmony-arm64');
+const addonPath = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'default', 'nodejs_whisper.node');
+const { findNativeAddon } = require('./dist/native.js');
+assert.equal(findNativeAddon(), addonPath);
+const addon = require(addonPath);
+assert.equal(addon.apiVersion, 2);
+assert.equal(addon.cuda, false);
+assert.equal(typeof addon.Context, 'function');
+assert.equal(typeof addon.takeLogs, 'function');
+NODE
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s prebuilds/openharmony-arm64/default/nodejs_whisper.node
+  test ! -L prebuilds/openharmony-arm64/default/nodejs_whisper.node
+  test ! -e build
+  test ! -e node_modules
+  test -f dist/index.js
+  test -f dist/nativeWorker.js
+  test -f cpp/whisper.cpp/src/whisper.cpp
+  node --check dist/index.js
+  node --check dist/native.js
+  node --check scripts/native-platform.js
+  grep -q "process.platform === 'linux'" scripts/native-platform.js
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.equal(pkg.scripts?.install, undefined);
+assert.equal(pkg.scripts?.prepack, undefined);
+assert.equal(pkg.optionalDependencies?.['cmake-js'], undefined);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.bin?.['nodejs-whisper'], 'dist/downloadModel.js');
+
+const addonPath = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'default', 'nodejs_whisper.node');
+const header = fs.readFileSync(addonPath).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+
+const { findNativeAddon } = require('./dist/native.js');
+assert.equal(findNativeAddon(), addonPath);
+assert.equal(findNativeAddon(true), undefined);
+const addon = require(addonPath);
+assert.equal(addon.apiVersion, 2);
+assert.equal(addon.cuda, false);
+assert.equal(typeof addon.Context, 'function');
+assert.equal(typeof addon.takeLogs, 'function');
+
+// The packaged addon must not require a missing libomp runtime library.
+const binary = fs.readFileSync(addonPath);
+assert.equal(binary.includes(Buffer.from('libomp.so')), false);
+assert.throws(
+  () => new addon.Context('/nonexistent/ggml-model.bin', false),
+  /Failed to load Whisper model/
+);
+NODE
+}
