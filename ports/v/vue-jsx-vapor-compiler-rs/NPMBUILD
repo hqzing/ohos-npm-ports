@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+pkgname="vue-jsx-vapor-compiler-rs"
+upstream="@vue-jsx-vapor/compiler-rs"
+version="3.2.32"
+revision=1
+source="https://registry.npmjs.org/@vue-jsx-vapor/compiler-rs/-/compiler-rs-${version}.tgz"
+sha256="7743b91a3cde3db57e676a530d9d4d1636d0c6d97597befe52373076e22b97de"
+resource "source_archive" \
+  "https://codeload.github.com/vuejs/vue-jsx-vapor/tar.gz/refs/tags/v${version}" \
+  "60e478ee5d1a36a8f63daa828e551082916492056e69165e0c8e4697a417bfd2"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+work_dir="$NPMBUILD_WORK_DIR"
+source_dir="${work_dir}/source"
+package_dir="${work_dir}/${pkgname}-${version}"
+native_binary="compiler-rs.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir/packages/compiler-rs"
+  export CARGO_TARGET_DIR="$work_dir/cargo-target"
+  cargo test --locked --release --tests -j "${CARGO_BUILD_JOBS:-2}"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$work_dir/cargo-target/release/libcompiler_rs.so"
+
+  # Upstream's loader probes ./compiler-rs.openharmony-arm64.node on OpenHarmony
+  # before falling back to platform packages, so bundle that binding locally.
+  cp "$work_dir/cargo-target/release/libcompiler_rs.so" "$package_dir/$native_binary"
+  llvm-strip --strip-all "$package_dir/$native_binary"
+  chmod 0644 "$package_dir/$native_binary"
+  test -s "$package_dir/$native_binary"
+}
+
+package() {
+  cd "$package_dir"
+
+  manifest_add_files package.json "$native_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_clear_scripts package.json
+  # Drop the upstream registry pin so local/temporary registry publishing works.
+  node - package.json <<'NODE'
+const { readFileSync, writeFileSync } = require('node:fs');
+const [manifestPath] = process.argv.slice(2);
+const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'));
+delete pkg.publishConfig;
+writeFileSync(manifestPath, `${JSON.stringify(pkg, null, 2)}\n`);
+NODE
+
+  node --check index.js
+  node --input-type=module --check < browser-entry.js
+  grep -q "process.platform === 'openharmony'" index.js
+  grep -q "./compiler-rs.openharmony-arm64.node" index.js
+
+  node - "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const version = process.argv[2];
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const nativeBinary = 'compiler-rs.openharmony-arm64.node';
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.types, 'index.d.ts');
+assert.equal(pkg.browser, 'browser-entry.js');
+assert.ok(Array.isArray(pkg.files), 'package files must be an array');
+for (const file of ['index.js', 'index.d.ts', 'browser-entry.js', nativeBinary]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed from the published manifest');
+assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be removed from the published manifest');
+const optional = pkg.optionalDependencies ?? {};
+const optionalNames = Object.keys(optional);
+assert.ok(optionalNames.length > 0, 'upstream platform optionalDependencies must be preserved');
+for (const [name, range] of Object.entries(optional)) {
+  assert.ok(name.startsWith('@vue-jsx-vapor/compiler-rs-'), `unexpected optionalDependency ${name}`);
+  assert.equal(range, version, `optionalDependencies["${name}"] must be ${version}`);
+}
+const binaryPath = nativeBinary;
+const stat = fs.lstatSync(binaryPath);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'OpenHarmony binding must be a non-empty regular file');
+const header = Buffer.alloc(20);
+const fd = fs.openSync(binaryPath, 'r');
+try {
+  assert.equal(fs.readSync(fd, header, 0, header.length, 0), header.length);
+} finally {
+  fs.closeSync(fd);
+}
+assert.ok(header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), 'OpenHarmony binding must be an ELF file');
+assert.equal(header[4], 2, 'OpenHarmony binding must be a 64-bit ELF');
+assert.equal(header[5], 1, 'OpenHarmony binding must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony binding must target AArch64');
+const binding = require(`./${binaryPath}`);
+assert.equal(typeof binding.transform, 'function');
+const output = binding.transform('const view = <div>{value}</div>;', { filename: 'Check.jsx' });
+assert.deepEqual(output.errors, []);
+assert.match(output.code, /_setNodes/);
+NODE
+}
