@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+pkgname="xprofiler"
+upstream="xprofiler"
+version="4.0.0"
+revision=1
+source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
+sha256="99026156403925815744cc3d414a1d5bbb6eafdd6b99e78ffb9ed6507949524a"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+prebuild_rel="prebuilds/openharmony-arm64/xprofiler.node"
+
+prepare() {
+  # Node 26 headers require C++20 <source_location>, which the default OHOS
+  # SDK clang lacks. Use llvm@22 to match the libc++ ABI of the node runtime.
+  brew unlink ohos-sdk || true
+  brew install -y llvm@22 lld@22
+  extract_source "$package_dir"
+}
+
+build() {
+  local brew_prefix llvm_bin
+
+  brew_prefix="$(brew --prefix)"
+  llvm_bin="$brew_prefix/opt/llvm@22/bin"
+  export CC="$llvm_bin/clang"
+  export CXX="$llvm_bin/clang++"
+  export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$package_dir/node_modules/.bin:$PATH"
+
+  cd "$package_dir"
+
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-native-build.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-runtime-support.patch"
+  grep -q "OS == 'linux' or OS == 'openharmony'" binding.gyp
+  grep -q "#if defined(__OHOS__)" src/platform/unix/mallopt/linux.cc
+  grep -q "prebuilds', 'openharmony-arm64', 'xprofiler.node" xprofiler.js
+  grep -q "platform === 'openharmony'" lib/xctl.js
+  node --check xprofiler.js
+  node --check lib/xctl.js
+  node --check bin/xprofctl
+
+  # Install runtime dependencies and node-gyp without running the upstream
+  # install script, then compile the NAN/V8 addon for OpenHarmony AArch64.
+  npm install --ignore-scripts --omit=dev --no-audit --no-fund \
+    --no-package-lock --no-save node-gyp
+  node-pre-gyp rebuild --jobs=max --nodedir="$brew_prefix"
+  test -s build/Release/xprofiler.node
+
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/xprofiler.node "$prebuild_rel"
+  "$llvm_bin/llvm-strip" --strip-all "$prebuild_rel"
+  chmod 0644 "$prebuild_rel"
+  rm -rf build
+
+  # OpenHarmony installs use the packaged prebuild while desktop consumers
+  # compile the upstream NAN/V8 addon with node-pre-gyp.
+  mkdir -p scripts
+  cp "$NPMBUILD_DIR/install.js" scripts/install.js
+  manifest_remove_script package.json install
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (!pkg.scripts || typeof pkg.scripts !== 'object') pkg.scripts = {};
+pkg.scripts.install = 'node scripts/install.js';
+fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+NODE
+  manifest_add_files package.json "$prebuild_rel" 'scripts/install.js'
+
+  node --check scripts/install.js
+
+  # Verify the installed loader selects the packaged OpenHarmony prebuild.
+  node - "$prebuild_rel" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [prebuildRel] = process.argv.slice(2);
+const prebuild = path.resolve(prebuildRel);
+const stat = fs.lstatSync(prebuild);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(prebuild).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+assert.ok(!fs.existsSync('build'), 'local build outputs must not remain');
+const xprofiler = require('./');
+assert.equal(typeof xprofiler, 'function');
+assert.equal(typeof xprofiler.setConfig, 'function');
+assert.equal(typeof xprofiler.getXprofilerConfig, 'function');
+assert.ok(
+  Object.keys(require.cache).some((file) => path.resolve(file) === prebuild),
+  'OpenHarmony loader did not select the packaged prebuild',
+);
+NODE
+
+  rm -rf node_modules package-lock.json
+}
+
+package() {
+  cd "$package_dir"
+
+  test -s "$prebuild_rel"
+  test ! -L "$prebuild_rel"
+  test ! -e build
+  test ! -d node_modules
+  test -s scripts/install.js
+
+  grep -q "OS == 'linux' or OS == 'openharmony'" binding.gyp
+  grep -q "prebuilds', 'openharmony-arm64', 'xprofiler.node" xprofiler.js
+  grep -q "platform === 'openharmony'" lib/xctl.js
+  grep -q '"install": "node scripts/install.js"' package.json
+  node --check xprofiler.js
+  node --check lib/xctl.js
+  node --check lib/utils.js
+  node --check bin/xprofctl
+  node --check scripts/install.js
+
+  node - "$prebuild_rel" "$version" <<'NODE'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [prebuildRel, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.version, version, 'package must keep the bare upstream version before normalize');
+assert.equal(pkg.main, 'xprofiler.js');
+assert.equal(pkg.bin?.xprofctl, 'bin/xprofctl');
+assert.equal(pkg.scripts?.install, 'node scripts/install.js');
+assert.equal(pkg.scripts?.prepare, undefined);
+assert.ok(Array.isArray(pkg.files), 'published package must declare files');
+for (const file of [
+  'prebuilds/openharmony-arm64/xprofiler.node',
+  'scripts/install.js',
+  'xprofiler.js',
+  'lib',
+  'bin',
+  'src',
+  'binding.gyp',
+]) {
+  assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+}
+for (const dependency of ['@mapbox/node-pre-gyp', 'moment', 'nan', 'uuid', 'yargs']) {
+  assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency: ${dependency}`);
+}
+const stat = fs.lstatSync(prebuildRel);
+assert.ok(stat.isFile() && !stat.isSymbolicLink(), 'OpenHarmony prebuild must be a regular file');
+assert.equal(stat.mode & 0o111, 0, 'native addon must not be executable');
+const header = fs.readFileSync(prebuildRel).subarray(0, 20);
+assert.deepEqual([...header.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(header[4], 2, 'OpenHarmony prebuild must be ELF64');
+assert.equal(header[5], 1, 'OpenHarmony prebuild must be little-endian');
+assert.equal(header.readUInt16LE(18), 183, 'OpenHarmony prebuild must target AArch64');
+NODE
+}

@@ -1,0 +1,22 @@
+diff --git a/binding.gyp b/binding.gyp
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -62,3 +62,3 @@
+             "conditions": [
+-                ["OS == 'linux'", {
++                ["OS == 'linux' or OS == 'openharmony'", {
+                     "cflags": [
+diff --git a/src/platform/unix/mallopt/linux.cc b/src/platform/unix/mallopt/linux.cc
+--- a/src/platform/unix/mallopt/linux.cc
++++ b/src/platform/unix/mallopt/linux.cc
+@@ -5,4 +5,10 @@
+ int AvoidRssLeak(int threshold) {
++#if defined(__OHOS__)
++  // OpenHarmony's musl allocator does not expose glibc's M_MMAP_THRESHOLD.
++  (void)threshold;
++  return 0;
++#else
+   int rc = mallopt(M_MMAP_THRESHOLD, threshold);
+   return rc;
++#endif
+ };

@@ -1,0 +1,23 @@
+diff --git a/xprofiler.js b/xprofiler.js
+--- a/xprofiler.js
++++ b/xprofiler.js
+@@ -13,3 +13,5 @@
+ const binary = require('@mapbox/node-pre-gyp');
+-const bindingPath = binary.find(path.resolve(path.join(__dirname, './package.json')));
++const bindingPath = process.platform === 'openharmony'
++  ? path.resolve(__dirname, 'prebuilds', 'openharmony-arm64', 'xprofiler.node')
++  : binary.find(path.resolve(path.join(__dirname, './package.json')));
+ const xprofiler = require(bindingPath);
+diff --git a/lib/xctl.js b/lib/xctl.js
+--- a/lib/xctl.js
++++ b/lib/xctl.js
+@@ -59,3 +59,3 @@
+   /* istanbul ignore next */
+-  if (platform === 'darwin' || platform === 'linux') {
++  if (platform === 'darwin' || platform === 'linux' || platform === 'openharmony') {
+     ipcPath = path.join(logDir, `xprofiler-uds-path-${pid}.sock`);
+@@ -79,3 +79,3 @@
+   /* istanbul ignore next */
+-  if (platform === 'darwin' || platform === 'linux') {
++  if (platform === 'darwin' || platform === 'linux' || platform === 'openharmony') {
+     serverCtlPath = path.join(logDir, pkg.xctlIpcPath.unix);
