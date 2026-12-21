@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+pkgname="appthreat-sqlite3"
+upstream="@appthreat/sqlite3"
+version="9.1.0"
+revision=1
+source="https://registry.npmjs.org/@appthreat/sqlite3/-/sqlite3-9.1.0.tgz"
+sha256="474b56d6d2be36adf4b51e984c35c26b9fec32529b8dae5e3e9cc2eb9b8cb772"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+resource "upstream" \
+  "https://codeload.github.com/AppThreat/node-sqlite3/tar.gz/refs/tags/v${version}" \
+  "89be107eaaa1d6153c5ca14ee06a76f3502404afee44773cab9491a5523f2b69"
+
+prepare() {
+  extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  # The npm tarball omits the upstream test suite; fetch the matching tag so
+  # build() can run it against the packaged OpenHarmony prebuild.
+  extract_resource "upstream" "$NPMBUILD_WORK_DIR/upstream-${version}"
+}
+
+build() {
+  local source_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local upstream_dir="$NPMBUILD_WORK_DIR/upstream-${version}"
+
+  cd "$source_dir"
+  cp -R "$upstream_dir/test" test
+  cp -R "$upstream_dir/tools" tools
+  cp -R "$upstream_dir/bench" bench
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-callback-scopes.patch"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-prebuild-check.patch"
+  grep -q 'Napi::CallbackScope' src/async.h
+  grep -q 'Napi::CallbackScope' src/statement.cc
+  grep -q 'openharmony' tools/check-prebuilds.mjs
+
+  # pnpm is not available as an OpenHarmony package manager; the package has
+  # no runtime dependency on it.
+  node - <<'NODE'
+const fs = require('node:fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+if (pkg.packageManager !== undefined) {
+  delete pkg.packageManager;
+  fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 4)}\n`);
+}
+NODE
+
+  # Build the OpenHarmony addon from the bundled SQLite amalgamation.
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock --omit=dev
+  test -x node_modules/.bin/node-gyp
+  node_modules/.bin/node-gyp rebuild --nodedir="$(brew --prefix)" --jobs=max
+  test -s build/Release/node_sqlite3.node
+
+  # Place the source-built addon in node-gyp-build's prebuild layout and
+  # keep the verified upstream prebuilds for the other platforms.
+  mkdir -p prebuilds/openharmony-arm64
+  cp build/Release/node_sqlite3.node prebuilds/openharmony-arm64/@appthreat+sqlite3.node
+  rm -rf build
+
+  node tools/check-prebuilds.mjs
+  node test/support/createdb.js
+  node tools/check-no-only.js
+  node tools/run-tests.mjs
+  rm -rf test tools bench
+
+  # Verify loader resolution, ELF target, and a real native query against
+  # the packaged OpenHarmony prebuild.
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import nodeGypBuild from 'node-gyp-build';
+import sqlite3 from './lib/sqlite3.js';
+
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', '@appthreat+sqlite3.node');
+assert.equal(path.resolve(nodeGypBuild.path(process.cwd())), expected);
+const header = fs.readFileSync(expected).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.equal(sqlite3.NATIVE_INTERFACE_VERSION, 1);
+const db = await sqlite3.open(':memory:');
+try {
+  const row = await db.get('SELECT sqlite_version() AS version, 1 + 1 AS value');
+  assert.equal(row.version, sqlite3.VERSION);
+  assert.match(row.version, /^3\.\d+\.\d+$/);
+  assert.equal(row.value, 2);
+} finally {
+  await db.close();
+}
+NODE
+}
+
+package() {
+  local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+  local prebuild
+
+  cd "$package_dir"
+  test ! -d build
+  test ! -d test
+  test ! -d tools
+  test ! -d bench
+  test ! -e package-lock.json
+
+  for prebuild in \
+    darwin-arm64/@appthreat+sqlite3.node \
+    darwin-x64/@appthreat+sqlite3.node \
+    linux-arm64/@appthreat+sqlite3.glibc.node \
+    linux-arm64/@appthreat+sqlite3.musl.node \
+    linux-x64/@appthreat+sqlite3.glibc.node \
+    linux-x64/@appthreat+sqlite3.musl.node \
+    win32-arm64/@appthreat+sqlite3.node \
+    win32-x64/@appthreat+sqlite3.node \
+    openharmony-arm64/@appthreat+sqlite3.node; do
+    test -s "prebuilds/${prebuild}"
+  done
+  if find prebuilds -type l | grep -q .; then
+    echo 'prebuilds must contain regular files, not symbolic links' >&2
+    exit 1
+  fi
+
+  for prebuild in lib/*.js; do
+    node --check "$prebuild"
+  done
+
+  node - <<'NODE'
+const assert = require('node:assert/strict');
+const pkg = require('./package.json');
+assert.equal(pkg.packageManager, undefined);
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('prebuilds/'));
+assert.ok(pkg.dependencies && pkg.dependencies['node-addon-api']);
+assert.ok(pkg.dependencies['node-gyp-build']);
+assert.equal(pkg.dependencies.bindings, undefined);
+assert.equal(pkg.dependencies['prebuild-install'], undefined);
+assert.equal(pkg.scripts && pkg.scripts.install, 'node-gyp-build');
+for (const name of ['preinstall', 'postinstall', 'prepare']) {
+  assert.equal(pkg.scripts && pkg.scripts[name], undefined, `unexpected lifecycle script: ${name}`);
+}
+NODE
+
+  node --input-type=module - <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import nodeGypBuild from 'node-gyp-build';
+import sqlite3 from './lib/sqlite3.js';
+
+const expected = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', '@appthreat+sqlite3.node');
+assert.equal(path.resolve(nodeGypBuild.path(process.cwd())), expected);
+const header = fs.readFileSync(expected).subarray(0, 20);
+assert.equal(header.subarray(0, 4).toString('hex'), '7f454c46');
+assert.equal(header[4], 2);
+assert.equal(header[5], 1);
+assert.equal(header.readUInt16LE(18), 183);
+assert.equal(typeof sqlite3.Database, 'function');
+assert.equal(typeof sqlite3.Statement, 'function');
+assert.equal(typeof sqlite3.Backup, 'function');
+const db = await sqlite3.open(':memory:');
+try {
+  const row = await db.get('SELECT 6 * 7 AS value, sqlite_version() AS version');
+  assert.equal(row.value, 42);
+  assert.equal(row.version, sqlite3.VERSION);
+} finally {
+  await db.close();
+}
+NODE
+
+  rm -rf node_modules node_modules/.package-lock.json
+}

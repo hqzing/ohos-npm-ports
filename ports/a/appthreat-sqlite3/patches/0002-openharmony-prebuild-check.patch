@@ -1,0 +1,10 @@
+--- a/tools/check-prebuilds.mjs
++++ b/tools/check-prebuilds.mjs
+@@ -95,6 +95,7 @@
+ const EXPECTED_FORMAT = {
+     linux: 'elf',
+     android: 'elf',
++    openharmony: 'elf',
+     darwin: 'macho',
+     win32: 'pe',
+ };
