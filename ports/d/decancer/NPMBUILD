@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+pkgname="decancer"
+upstream="decancer"
+version="4.0.0"
+revision=1
+source="https://registry.npmjs.org/decancer/-/decancer-${version}.tgz"
+sha256="111afd16ca3602e47243447bf469a6adbd29ca6d1e0984b43b5e0e3788cf34de"
+resource "source_tag" \
+  "https://codeload.github.com/null8626/decancer/tar.gz/refs/tags/v${version}" \
+  "e24b31c9acc3c4105ac7faaf9b57eab84dafbe1a635ff000a3aa84cfcedea1ca"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+native_binary="decancer.openharmony-arm64.node"
+
+prepare() {
+  command -v cargo >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+  extract_source "$package_dir"
+  extract_resource "source_tag" "$source_dir"
+}
+
+build() {
+  cd "$source_dir/bindings/node"
+  export CARGO_TARGET_DIR="$build_dir/target"
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -f "$build_dir/target/release/libdecancer_node.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  cp "$build_dir/target/release/libdecancer_node.so" "$native_binary"
+  llvm-strip --strip-all "$native_binary"
+  chmod 0644 "$native_binary"
+
+  manifest_remove_script package.json prepublishOnly
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  manifest_set_files package.json 'src/lib.js' 'typings.d.ts' 'README.md' "$native_binary"
+
+  cp "$source_dir/bindings/node/test.cjs" "$source_dir/bindings/node/retain_data.json" .
+  node --test test.cjs
+  rm -f test.cjs retain_data.json
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test ! -e test.cjs
+  test ! -e retain_data.json
+  node --check src/lib.js
+  grep -q "openharmony: {" src/lib.js
+  grep -q "arm64: 'openharmony-arm64'" src/lib.js
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const { existsSync, readFileSync } = require('node:fs');
+const version = process.argv[2];
+const binary = 'decancer.openharmony-arm64.node';
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(pkg.main, 'src/lib.js');
+assert.equal(pkg.typings, 'typings.d.ts');
+assert.ok(pkg.files.includes('src/lib.js'));
+assert.ok(pkg.files.includes('typings.d.ts'));
+assert.ok(pkg.files.includes('README.md'));
+assert.ok(pkg.files.includes(binary));
+assert.ok(existsSync(binary));
+assert.ok(readFileSync(binary).subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])));
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'));
+const optional = pkg.optionalDependencies ?? {};
+assert.equal(Object.keys(optional).length, 13);
+for (const [name, range] of Object.entries(optional)) {
+  assert.equal(range, version, name);
+}
+const decancer = require(process.cwd());
+assert.equal(typeof decancer, 'function');
+assert.equal(typeof decancer.options, 'function');
+const cured = decancer('vＥⓡ𝔂 𝔽𝕌Ňℕｙ ţ乇𝕏𝓣');
+assert.equal(cured.equals('very funny text'), true);
+assert.equal(cured.toString(), 'very funny text');
+assert.throws(() => cured.censor('funny', ''), /Replacement string is empty/);
+JS
+}

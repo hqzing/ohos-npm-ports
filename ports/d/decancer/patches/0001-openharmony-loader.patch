@@ -1,0 +1,8 @@
+--- a/src/lib.js
++++ b/src/lib.js
+@@ -29,2 +29,5 @@
+     x64: 'freebsd-x64'
++  },
++  openharmony: {
++    arm64: 'openharmony-arm64'
+   }
