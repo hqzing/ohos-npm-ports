@@ -165,6 +165,28 @@ test('AI repair collects logs from the latest completed failure', () => {
   ] })), '');
 });
 
+test('AI repair reuses pre-rebase failure logs when the current SHA has no completed CI', () => {
+  const state = { repository: 'example/ports', headSha: 'new-sha', headRef: 'automation/port-demo' };
+  const execute = (command, args) => {
+    assert.equal(command, 'gh');
+    const endpoint = args.at(-1);
+    if (endpoint.includes('head_sha=new-sha')) return JSON.stringify({ workflow_runs: [
+      { id: 12, name: 'CI', status: 'in_progress', conclusion: null },
+    ] });
+    if (endpoint.includes('branch=automation%2Fport-demo')) return JSON.stringify({ workflow_runs: [
+      { id: 10, name: 'CI', status: 'completed', conclusion: 'failure', html_url: 'pre-rebase-run' },
+    ] });
+    if (endpoint.includes('/actions/runs/10/jobs')) return JSON.stringify([{ jobs: [
+      { id: 42, name: 'consumer (ports/d/demo, win32-x64)', conclusion: 'failure', html_url: 'job-url' },
+    ] }]);
+    if (endpoint.endsWith('/actions/jobs/42/logs')) return 'AssertionError: desktop consumer failed';
+    throw new Error(`Unexpected request: ${endpoint}`);
+  };
+  const context = collectFailureContext(state, execute);
+  assert.match(context, /pre-rebase-run/);
+  assert.match(context, /AssertionError: desktop consumer failed/);
+});
+
 test('AI repair is a label-triggered same-repository workflow without status labels', () => {
   assert.match(workflow, /types: \[labeled\]/);
   assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-bump'\)/);
