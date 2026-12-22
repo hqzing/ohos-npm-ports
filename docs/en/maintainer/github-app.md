@@ -44,7 +44,7 @@ Each matrix job in `bump.yml` creates a short-lived App Token with `actions/crea
 cli/npm-ports bump-pr "${{ matrix.port }}"
 ```
 
-`ai-bump.yml` runs only after a maintainer adds `request-ai-bump`. During preparation, it creates an App Token with Contents read and Pull requests write permissions solely for removing the label. This makes label removal and subsequent commits appear as `ohos-npm-ports-automation[bot]`. The default `GITHUB_TOKEN` continues to validate PRs and read Actions logs, so the App does not need Actions permission.
+`ai-repair.yml` runs only after a maintainer adds `request-ai-repair`. During preparation, it creates an App Token with Contents read and Pull requests write permissions solely for removing the label. This makes label removal and subsequent commits appear as `ohos-npm-ports-automation[bot]`. The default `GITHUB_TOKEN` continues to validate PRs and read Actions logs, so the App does not need Actions permission.
 
 The workflow reads failed CI logs to provide error context. The AI container receives only `DEEPSEEK_API_KEY`, never the App private key, App Token, or repository credentials. Only after independent builds and functional tests pass does the host create the publishing App Token, apply the repair patch in a fresh clone, amend the original commit, and push with force-with-lease.
 
@@ -60,8 +60,8 @@ First manually dispatch a port with an upstream update and confirm:
 
 1. Checks start automatically when the PR is created.
 2. The PR contains exactly one commit for that port.
-3. After a build failure, adding `request-ai-bump` starts the AI repair check.
+3. After a build failure, adding `request-ai-repair` starts the AI repair check.
 4. AI pushes only after independent build verification, the PR still contains one commit, and new CI starts automatically.
 5. Neither workflow runs `npm publish`.
 
-Use AI repair Checks and comments to determine results; no additional status labels are maintained. To retry, add `request-ai-bump` again.
+Use AI repair Checks and comments to determine results; no additional status labels are maintained. To retry, add `request-ai-repair` again.

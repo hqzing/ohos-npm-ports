@@ -44,7 +44,7 @@ bump 和 AI 修复工作流使用 GitHub App 创建、更新 PR。GitHub 为防�
 cli/npm-ports bump-pr "${{ matrix.port }}"
 ```
 
-`ai-bump.yml` 只在维护者添加 `request-ai-bump` 标签后运行。准备阶段生成一个仅有 Contents 只读和 Pull requests 写权限的 App Token，专门用于移除标签，使标签操作与后续提交统一显示为 `ohos-npm-ports-automation[bot]`。默认 `GITHUB_TOKEN` 继续用于 PR 校验和 Actions 日志读取，不要求 App 增加 Actions 权限。
+`ai-repair.yml` 只在维护者添加 `request-ai-repair` 标签后运行。准备阶段生成一个仅有 Contents 只读和 Pull requests 写权限的 App Token，专门用于移除标签，使标签操作与后续提交统一显示为 `ohos-npm-ports-automation[bot]`。默认 `GITHUB_TOKEN` 继续用于 PR 校验和 Actions 日志读取，不要求 App 增加 Actions 权限。
 
 工作流读取失败 CI 日志，为 AI 提供错误上下文。AI 容器只获得 `DEEPSEEK_API_KEY`，不会获得 App 私钥、App Token 或仓库凭据。独立构建和功能测试通过后，宿主环境才生成发布用 App Token，在全新克隆中应用修复补丁、amend 原提交并使用 force-with-lease 推送。
 
@@ -60,8 +60,8 @@ cli/npm-ports bump-pr "${{ matrix.port }}"
 
 1. PR 创建后自动开始检查。
 2. PR 只包含该 port 的一个提交。
-3. 构建失败后添加 `request-ai-bump`，AI 修复 check 开始运行。
+3. 构建失败后添加 `request-ai-repair`，AI 修复 check 开始运行。
 4. AI 修复通过独立构建后才推送，PR 仍只有一个提交，新 CI 自动开始。
 5. 两个工作流都没有执行 npm publish。
 
-AI 修复的 Checks 和评论用于判断执行结果，不使用额外的运行状态标签。需要重试时，重新添加 `request-ai-bump` 即可。
+AI 修复的 Checks 和评论用于判断执行结果，不使用额外的运行状态标签。需要重试时，重新添加 `request-ai-repair` 即可。

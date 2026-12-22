@@ -8,15 +8,14 @@ import {
   assertPortPaths,
   assertTargetVersion,
   collectFailureContext,
-  requestLabelForBranch,
   singlePortDirectory,
   stageRepair,
-} from '../.github/scripts/ai-bump.mjs';
+} from '../.github/scripts/ai-repair.mjs';
 
-const workflow = readFileSync('.github/workflows/ai-bump.yml', 'utf8');
-const script = readFileSync('.github/scripts/ai-bump.mjs', 'utf8');
+const workflow = readFileSync('.github/workflows/ai-repair.yml', 'utf8');
+const script = readFileSync('.github/scripts/ai-repair.mjs', 'utf8');
 
-test('AI bump accepts exactly one port including a version-line slot', () => {
+test('AI repair accepts exactly one port including a version-line slot', () => {
   assert.equal(singlePortDirectory([
     'ports/b/bufferutil/NPMBUILD',
     'ports/b/bufferutil/patches/0001-update-package-json.patch',
@@ -30,13 +29,13 @@ test('AI bump accepts exactly one port including a version-line slot', () => {
   assert.throws(() => singlePortDirectory([]), /no changed files/);
 });
 
-test('AI repair labels preserve bump and new-port intent', () => {
-  assert.equal(requestLabelForBranch('automation/bump-bufferutil-4.1.0'), 'request-ai-bump');
-  assert.equal(requestLabelForBranch('automation/port-bufferutil-4.1.0'), 'request-ai-port-repair');
-  assert.throws(() => requestLabelForBranch('feature/manual-port'), /bump and port/);
-  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-port-repair'\)/);
+test('AI repair uses one label for automated and same-repository human PRs', () => {
+  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-repair'\)/);
+  assert.doesNotMatch(workflow, /request-ai-bump|request-ai-port-repair/);
+  const prepare = script.slice(script.indexOf('function prepare'), script.indexOf('function promptFor'));
+  assert.doesNotMatch(prepare, /pr\.user\.type|requestLabelForBranch/);
   const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function repair'));
-  assert.match(prompt, /Repair an automatic \$\{kind\} PR/);
+  assert.match(prompt, /Repair a pull request for an npm package/);
 });
 
 test('AI repair accepts any source file inside the selected port only', () => {
@@ -51,7 +50,7 @@ test('AI repair accepts any source file inside the selected port only', () => {
 });
 
 test('staging keeps tracked and declared source files and removes build outputs', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ai-bump-stage-'));
+  const root = mkdtempSync(join(tmpdir(), 'ai-repair-stage-'));
   const previous = process.cwd();
   const write = (path, text) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -79,7 +78,7 @@ test('staging keeps tracked and declared source files and removes build outputs'
     process.chdir(root);
     stageRepair(
       { portDirectory: 'ports/b/bufferutil' },
-      { AI_BUMP_REPORT_DIR: join(root, 'report'), GITHUB_WORKSPACE: root },
+      { AI_REPAIR_REPORT_DIR: join(root, 'report'), GITHUB_WORKSPACE: root },
     );
     assert.deepEqual(git('diff', '--cached', '--name-only').split('\n'), [
       'ports/b/bufferutil/NPMBUILD',
@@ -100,7 +99,7 @@ test('staging keeps tracked and declared source files and removes build outputs'
 });
 
 test('staging removes nested Git build repositories without removing staged sources', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ai-bump-nested-repo-'));
+  const root = mkdtempSync(join(tmpdir(), 'ai-repair-nested-repo-'));
   const previous = process.cwd();
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   try {
@@ -120,7 +119,7 @@ test('staging removes nested Git build repositories without removing staged sour
     process.chdir(root);
     stageRepair(
       { portDirectory: 'ports/b/bufferutil' },
-      { AI_BUMP_REPORT_DIR: join(root, 'report'), GITHUB_WORKSPACE: root },
+      { AI_REPAIR_REPORT_DIR: join(root, 'report'), GITHUB_WORKSPACE: root },
     );
     assert.deepEqual(git('diff', '--cached', '--name-only').split('\n'), ['ports/b/bufferutil/NPMBUILD']);
     assert.throws(() => execFileSync('test', ['-e', nested]), /Command failed/);
@@ -189,12 +188,11 @@ test('AI repair reuses pre-rebase failure logs when the current SHA has no compl
 
 test('AI repair is a label-triggered same-repository workflow without status labels', () => {
   assert.match(workflow, /types: \[labeled\]/);
-  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-bump'\)/);
-  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-port-repair'\)/);
+  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-repair'\)/);
   assert.match(workflow, /head\.repo\.full_name == github\.repository/);
   assert.doesNotMatch(workflow, /pull_request_target|workflow_run/);
   assert.doesNotMatch(workflow, /ai-running|ai-success|ai-failed/);
-  assert.match(workflow, /group: ai-bump-pr-/);
+  assert.match(workflow, /group: ai-repair-pr-/);
 });
 
 test('AI credentials are scoped to their respective steps', () => {
@@ -240,7 +238,7 @@ test('publishing applies the verified patch in a fresh clone', () => {
   const publish = script.slice(script.indexOf('function publish'), script.indexOf('function finalize'));
   assert.match(publish, /user\.name=ohos-npm-ports-automation\[bot\]/);
   assert.match(publish, /user\.email=351004333\+ohos-npm-ports-automation\[bot\]@users\.noreply\.github\.com/);
-  assert.doesNotMatch(publish, /AI_BUMP_PUSH_TOKEN|DEEPSEEK_API_KEY|user\.name=github-actions\[bot\]/);
+  assert.doesNotMatch(publish, /AI_REPAIR_PUSH_TOKEN|DEEPSEEK_API_KEY|user\.name=github-actions\[bot\]/);
 });
 
 test('AI prompt forbids trailing whitespace in generated patches', () => {

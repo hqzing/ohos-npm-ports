@@ -21,7 +21,7 @@ test('all container users select the renamed public image', () => {
     '.github/workflows/ci.yml',
     '.github/workflows/build-docker-image.yml',
     '.github/actions/install-matrix/action.yml',
-    '.github/scripts/ai-bump.mjs',
+    '.github/scripts/ai-repair.mjs',
     'docs/zh-CN/contributor/contributing.md',
   ]) {
     const source = readFileSync(file, 'utf8');
