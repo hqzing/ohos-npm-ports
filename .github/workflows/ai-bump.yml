@@ -14,6 +14,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  diagnose:
+    runs-on: ubuntu-slim
+    steps:
+      - name: Show label context
+        env:
+          EVENT_LABEL: ${{ github.event.label.name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          printf 'event label: %s\n' "$EVENT_LABEL"
+          printf 'head repository: %s\n' "$HEAD_REPOSITORY"
+          printf 'repository: %s\n' "$REPOSITORY"
+          printf 'PR labels: %s\n' "$PR_LABELS"
   repair:
     if: >
       ${{ github.event.pull_request.head.repo.full_name == github.repository &&
