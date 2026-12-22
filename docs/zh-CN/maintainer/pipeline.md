@@ -8,7 +8,7 @@
 | `port-lint.yml` | ports 变更的 PR | NPMBUILD、辅助脚本、patch 和 commit message 检查 |
 | `ci.yml` | ports/基础设施变更、main push、手动 | 自动构建（输入没变的 port 取 npm 上已发布的 tarball）、临时 Verdaccio、artifact、五平台 consumer。`conclusion` 全绿后，白名单 main 由独立的 `publish` job 正式发布 |
 | `bump.yml` | 每周日 00:00 UTC 定时触发，也可手动触发 | 通过 GitHub App 逐个 port 执行 `npm-ports bump-pr`，无开放 PR 时创建独立PR |
-| `ai-bump.yml` | 维护者给自动升级 PR 添加 `request-ai-bump` 标签 | 在隔离容器中修复构建，独立验证后 amend 回原提交并推送，触发完整 CI |
+| `ai-repair.yml` | 维护者给自动化或同仓库 PR 添加 `request-ai-repair` 标签 | 在隔离容器中修复构建，独立验证后 amend 回原提交并推送，触发完整 CI |
 | `ai-port.yml` | 维护者手动输入上游 npm 包名 | AI 制作新 port 配方和测试，独立验证后由 App 创建单提交 PR |
 
 port 目录为 `ports/<首字母>/<name>` 或 `ports/<首字母>/<name>@<版本线>`。变更检测按这一级建立矩阵。手动 dispatch 默认构建全部 port（要强制重建时用它），artifact replay 仍按 sourceSha 和输入不变性复用。
@@ -85,9 +85,7 @@ bump 矩阵按 port 隔离失败。`bump-pr` 一次处理一个 port，要求干
 
 bump 只根据 `upstream` 查询 npm registry。主 port 跟随指定 dist-tag，`@` port 只选择版本线内最高 semver。写入时精确修改 NPMBUILD 中的版本、revision、主 source/sha256 和引用 `${version}` 的 resource，重新计算对应摘要，不扫描或改写补丁，也不全局替换字符串。固定资源不随主版本误更新。npm 预览版本与源码没有可靠映射的 port 必须禁用自动 bump。自动更新不代表上游 patch 必然兼容，补丁仍需贡献者审查并经过真实构建。
 
-bump 构建失败后，维护者可以添加 `request-ai-bump` 标签请求 AI 修复。工作流只接受同仓库、机器人创建、目标为 main 且只修改一个 port 的单提交 PR，并检查标签操作者具有写权限。开始后触发标签会被移除，执行状态直接查看 PR Checks，不维护额外状态标签。
-
-新移植 PR 使用独立的 `request-ai-port-repair` 标签触发同一套修复流程。它只接受机器人创建的 `automation/port-*` 分支，不会把新移植当作上游升级处理，目标版本和单 commit 限制保持不变。
+构建失败后，维护者可以向自动升级、自动移植或同仓库人类贡献者发起的 PR 添加 `request-ai-repair`，统一请求 AI 修复。PR 必须以 main 为目标，只包含一个 commit，修改一个 port 且包含 NPMBUILD，标签操作者必须具有写权限。开始后触发标签会被移除，执行状态直接查看 PR Checks，不维护额外状态标签。fork PR 不进入这个带凭据的修复流程。
 
 AI 可以修改该 port 内已有 Git 跟踪的骨架文件，包括 `test.mjs`、补丁和辅助代码，且必须保持目标版本。新增源文件由 AI 按仓库相对路径显式写入报告目录，宿主校验后加入验证，其他未跟踪文件作为构建产物清理。工作流读取当前提交最近完成的失败 CI 及具体失败任务日志，为修复提供平台和错误上下文。宿主独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`，再从全新克隆应用修复补丁、amend 原提交并使用 force-with-lease 推送。功能测试复用构建产物，打包和功能测试都不重复编译。AI 容器不接触 App 或仓库凭据，AI 自己声明成功不能代替真实验证。其他桌面平台的失败仍以推送后的完整 CI 为准。
 

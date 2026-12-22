@@ -10,20 +10,19 @@ permissions:
   actions: read
 
 concurrency:
-  group: ai-bump-pr-${{ github.event.pull_request.number }}
+  group: ai-repair-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   repair:
     if: >
       ${{ github.event.pull_request.head.repo.full_name == github.repository &&
-      (contains(github.event.pull_request.labels.*.name, 'request-ai-bump') ||
-      contains(github.event.pull_request.labels.*.name, 'request-ai-port-repair')) }}
+      contains(github.event.pull_request.labels.*.name, 'request-ai-repair') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 240
     env:
-      AI_BUMP_STATE: /tmp/ai-bump-state.json
-      AI_BUMP_REPORT_DIR: /tmp/ai-bump-report
+      AI_REPAIR_STATE: /tmp/ai-repair-state.json
+      AI_REPAIR_REPORT_DIR: /tmp/ai-repair-report
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,13 +48,13 @@ jobs:
           HAS_APP_ID: ${{ secrets.AUTOMATION_APP_ID != '' }}
           HAS_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
           HAS_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
-        run: node .github/scripts/ai-bump.mjs prepare
+        run: node .github/scripts/ai-repair.mjs prepare
       - name: Repair the port with DeepSeek
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: node .github/scripts/ai-bump.mjs repair
+        run: node .github/scripts/ai-repair.mjs repair
       - name: Independently verify the repair
-        run: node .github/scripts/ai-bump.mjs verify
+        run: node .github/scripts/ai-repair.mjs verify
       - uses: actions/create-github-app-token@v3
         id: app-token
         with:
@@ -68,7 +67,7 @@ jobs:
       - name: Amend and push the verified repair
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node .github/scripts/ai-bump.mjs publish
+        run: node .github/scripts/ai-repair.mjs publish
       - uses: actions/create-github-app-token@v3
         id: report-token
         if: always() && failure()
@@ -83,4 +82,4 @@ jobs:
         if: always() && failure()
         env:
           GH_TOKEN: ${{ steps.report-token.outputs.token }}
-        run: node .github/scripts/ai-bump.mjs finalize
+        run: node .github/scripts/ai-repair.mjs finalize

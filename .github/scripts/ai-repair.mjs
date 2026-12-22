@@ -15,12 +15,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const image = 'ghcr.io/ohos-node/ohos-npm-ports-ci-runner:latest';
-
-export function requestLabelForBranch(branch) {
-  if (branch.startsWith('automation/bump-')) return 'request-ai-bump';
-  if (branch.startsWith('automation/port-')) return 'request-ai-port-repair';
-  throw new Error('AI repair only accepts automated bump and port branches');
-}
+const requestLabel = 'request-ai-repair';
 
 function run(command, args) {
   execFileSync(command, args, { stdio: 'inherit' });
@@ -45,13 +40,13 @@ function writeFile(path, text) {
 }
 
 function statePath(env = process.env) {
-  if (!env.AI_BUMP_STATE) throw new Error('AI_BUMP_STATE is required');
-  return env.AI_BUMP_STATE;
+  if (!env.AI_REPAIR_STATE) throw new Error('AI_REPAIR_STATE is required');
+  return env.AI_REPAIR_STATE;
 }
 
 function reportDirectory(env = process.env) {
-  if (!env.AI_BUMP_REPORT_DIR) throw new Error('AI_BUMP_REPORT_DIR is required');
-  return env.AI_BUMP_REPORT_DIR;
+  if (!env.AI_REPAIR_REPORT_DIR) throw new Error('AI_REPAIR_REPORT_DIR is required');
+  return env.AI_REPAIR_REPORT_DIR;
 }
 
 function loadState(env = process.env) {
@@ -115,10 +110,10 @@ export function singlePortDirectory(paths) {
   const directories = new Set();
   for (const path of paths) {
     const match = /^ports\/[^/]+\/[^/]+\//.exec(path);
-    if (!match) throw new Error(`AI bump only accepts changes inside one port: ${path}`);
+    if (!match) throw new Error(`AI repair only accepts changes inside one port: ${path}`);
     directories.add(match[0].slice(0, -1));
   }
-  if (directories.size !== 1) throw new Error('AI bump requires exactly one changed port');
+  if (directories.size !== 1) throw new Error('AI repair requires exactly one changed port');
   return [...directories][0];
 }
 
@@ -190,11 +185,9 @@ function prepare(env = process.env) {
   }
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const pr = event.pull_request;
-  if (pr.base.ref !== 'main') throw new Error('AI bump only accepts PRs targeting main');
-  if (pr.head.repo?.full_name !== env.GITHUB_REPOSITORY) throw new Error('AI bump only accepts same-repository PRs');
-  const requestLabel = requestLabelForBranch(pr.head.ref);
+  if (pr.base.ref !== 'main') throw new Error('AI repair only accepts PRs targeting main');
+  if (pr.head.repo?.full_name !== env.GITHUB_REPOSITORY) throw new Error('AI repair only accepts same-repository PRs');
   if (event.label?.name !== requestLabel) throw new Error(`Missing ${requestLabel} label`);
-  if (pr.user.type !== 'Bot') throw new Error('AI bump only accepts bot-authored PRs');
 
   const permission = output('gh', [
     'api', `repos/${env.GITHUB_REPOSITORY}/collaborators/${encodeURIComponent(event.sender.login)}/permission`,
@@ -212,7 +205,7 @@ function prepare(env = process.env) {
   if (details.headRefOid !== pr.head.sha || details.headRefName !== pr.head.ref) {
     throw new Error('The PR changed after the label event; apply the label again');
   }
-  if (details.commits.length !== 1) throw new Error('AI bump requires a PR with exactly one commit');
+  if (details.commits.length !== 1) throw new Error('AI repair requires a PR with exactly one commit');
 
   const paths = details.files.map(({ path }) => path);
   const portDirectory = singlePortDirectory(paths);
@@ -240,8 +233,7 @@ function prepare(env = process.env) {
 }
 
 function promptFor(state) {
-  const kind = state.headRef.startsWith('automation/port-') ? 'new-port' : 'upstream upgrade';
-  return `Repair an automatic ${kind} PR for an npm package ported to OpenHarmony.
+  return `Repair a pull request for an npm package ported to OpenHarmony.
 
 Repository: /workspace
 PR title: ${state.title}
@@ -330,14 +322,14 @@ function comment(state, body) {
   try {
     run('gh', ['pr', 'comment', String(state.number), '--repo', state.repository, '--body', clip(body)]);
   } catch {
-    console.log('::warning::failed to post the AI bump comment');
+    console.log('::warning::failed to post the AI repair comment');
   }
 }
 
 function publish(env = process.env) {
   const state = loadState(env);
   if (!state.verified || !existsSync(state.patch)) throw new Error('Refusing to push an unverified repair');
-  const clone = `${dirname(statePath(env))}/ai-bump-publish`;
+  const clone = `${dirname(statePath(env))}/ai-repair-publish`;
   rmSync(clone, { recursive: true, force: true });
   run('gh', ['auth', 'setup-git']);
   run('git', [
@@ -378,11 +370,11 @@ const commands = { prepare, repair, verify, publish, finalize };
 if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   try {
     const command = commands[process.argv[2]];
-    if (!command) throw new Error(`Usage: node .github/scripts/ai-bump.mjs <${Object.keys(commands).join('|')}>`);
+    if (!command) throw new Error(`Usage: node .github/scripts/ai-repair.mjs <${Object.keys(commands).join('|')}>`);
     command();
   } catch (error) {
     console.error(`::error::${error.message}`);
-    if (process.env.AI_BUMP_REPORT_DIR) {
+    if (process.env.AI_REPAIR_REPORT_DIR) {
       try { writeFile(`${reportDirectory()}/error.txt`, `${error.message}\n`); } catch { }
     }
     process.exitCode = 1;
