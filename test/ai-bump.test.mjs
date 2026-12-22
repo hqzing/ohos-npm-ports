@@ -167,6 +167,7 @@ test('AI repair collects logs from the latest completed failure', () => {
 
 test('AI repair is a label-triggered same-repository workflow without status labels', () => {
   assert.match(workflow, /types: \[labeled\]/);
+  assert.match(workflow, /\$\{\{ \(github\.event\.label\.name == 'request-ai-bump' \|\| github\.event\.label\.name == 'request-ai-port-repair'\) &&/);
   assert.match(workflow, /github\.event\.label\.name == 'request-ai-bump'/);
   assert.match(workflow, /head\.repo\.full_name == github\.repository/);
   assert.doesNotMatch(workflow, /pull_request_target|workflow_run/);
