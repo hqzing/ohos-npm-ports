@@ -77,7 +77,13 @@ export function collectFailureContext(state, execute = output) {
   const runs = JSON.parse(execute('gh', [
     'api', `repos/${state.repository}/actions/runs?head_sha=${state.headSha}&event=pull_request&per_page=100`,
   ])).workflow_runs ?? [];
-  const latest = runs.find((run) => run.name === 'CI' && run.status === 'completed');
+  let latest = runs.find((run) => run.name === 'CI' && run.status === 'completed');
+  if (!latest && state.headRef) {
+    const previous = JSON.parse(execute('gh', [
+      'api', `repos/${state.repository}/actions/runs?branch=${encodeURIComponent(state.headRef)}&event=pull_request&per_page=100`,
+    ])).workflow_runs ?? [];
+    latest = previous.find((run) => run.name === 'CI' && run.status === 'completed' && run.conclusion === 'failure');
+  }
   if (latest?.conclusion !== 'failure') return '';
   const pages = JSON.parse(execute('gh', [
     'api', '--paginate', '--slurp', `repos/${state.repository}/actions/runs/${latest.id}/jobs?per_page=100&filter=latest`,
@@ -221,7 +227,7 @@ function prepare(env = process.env) {
     portDirectory,
     port,
     runUrl: runUrl(env),
-    failureContext: collectFailureContext({ repository: env.GITHUB_REPOSITORY, headSha: pr.head.sha }),
+    failureContext: collectFailureContext({ repository: env.GITHUB_REPOSITORY, headSha: pr.head.sha, headRef: pr.head.ref }),
   };
   writeFile(statePath(env), `${JSON.stringify(state, null, 2)}\n`);
   appendFileSync(env.GITHUB_OUTPUT, `port=${portDirectory}\n`);
