@@ -34,7 +34,7 @@ test('AI repair labels preserve bump and new-port intent', () => {
   assert.equal(requestLabelForBranch('automation/bump-bufferutil-4.1.0'), 'request-ai-bump');
   assert.equal(requestLabelForBranch('automation/port-bufferutil-4.1.0'), 'request-ai-port-repair');
   assert.throws(() => requestLabelForBranch('feature/manual-port'), /bump and port/);
-  assert.match(workflow, /github\.event\.label\.name == 'request-ai-port-repair'/);
+  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-port-repair'\)/);
   const prompt = script.slice(script.indexOf('function promptFor'), script.indexOf('function repair'));
   assert.match(prompt, /Repair an automatic \$\{kind\} PR/);
 });
@@ -167,8 +167,8 @@ test('AI repair collects logs from the latest completed failure', () => {
 
 test('AI repair is a label-triggered same-repository workflow without status labels', () => {
   assert.match(workflow, /types: \[labeled\]/);
-  assert.match(workflow, /\$\{\{ \(github\.event\.label\.name == 'request-ai-bump' \|\| github\.event\.label\.name == 'request-ai-port-repair'\) &&/);
-  assert.match(workflow, /github\.event\.label\.name == 'request-ai-bump'/);
+  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-bump'\)/);
+  assert.match(workflow, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'request-ai-port-repair'\)/);
   assert.match(workflow, /head\.repo\.full_name == github\.repository/);
   assert.doesNotMatch(workflow, /pull_request_target|workflow_run/);
   assert.doesNotMatch(workflow, /ai-running|ai-success|ai-failed/);
