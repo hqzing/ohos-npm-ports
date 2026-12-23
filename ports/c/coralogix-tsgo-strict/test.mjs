@@ -35,11 +35,20 @@ function createFixture(root) {
       skipLibCheck: true,
       plugins: [{ name: 'typescript-strict-plugin', paths: ['src/in-scope'] }],
     },
-    include: ['src/**/*'],
+    // Upstream 0.3.0 drops out-of-scope files from include expansion on Windows.
+    // Keep explicit files there so path and pragma filtering are still covered.
+    ...(process.platform === 'win32'
+      ? {
+        files: [
+          'src/in-scope/bad.ts',
+          'src/in-scope/opt-out.ts',
+          'src/out-of-scope/loose.ts',
+          'src/out-of-scope/opt-in.ts',
+        ],
+      }
+      : { include: ['src/**/*'] }),
   }, null, 2)}\n`);
-  // Upstream 0.3.0 canonicalizes the CLI cwd to a Windows verbatim `\\?\`
-  // path, which its plugin `paths` prefix comparison does not normalize.
-  // Opt the in-scope file in explicitly on win32 so the CLI still exercises it.
+  // The plugin paths prefix comparison does not normalize Windows verbatim paths.
   const badPragma = process.platform === 'win32' ? '// @ts-strict\n' : '';
   write(root, 'src/in-scope/bad.ts', `${badPragma}export function needsType(value) {\n  return value * 2;\n}\n`);
   write(root, 'src/in-scope/opt-out.ts', '// @ts-strict-ignore\nexport function skipped(value) {\n  return value * 2;\n}\n');
@@ -117,23 +126,47 @@ export default async function test({ projectDir, requirePackage, resolvePackage,
     const versionRun = runCli(['--version']);
     assert.ok(`${versionRun.stdout}${versionRun.stderr}`.includes(`tsgo-strict ${version}`), `${versionRun.stdout}${versionRun.stderr}`);
 
-    const cliRun = runCli(['--project', 'tsconfig.json'], [1]);
-    const cliOutput = `${cliRun.stdout}${cliRun.stderr}`;
-    assert.match(cliOutput, /TS7006/);
-    assert.match(cliOutput, /in-scope[\\/]bad\.ts/);
-    assert.match(cliOutput, /out-of-scope[\\/]opt-in\.ts/);
-    assert.doesNotMatch(cliOutput, /opt-out\.ts/);
-    assert.doesNotMatch(cliOutput, /out-of-scope[\\/]loose\.ts/);
+    if (process.platform !== 'win32') {
+      const cliRun = runCli(['--project', 'tsconfig.json'], [1]);
+      const cliOutput = `${cliRun.stdout}${cliRun.stderr}`;
+      assert.match(cliOutput, /TS7006/);
+      assert.match(cliOutput, /in-scope[\\/]bad\.ts/);
+      assert.match(cliOutput, /out-of-scope[\\/]opt-in\.ts/);
+      assert.doesNotMatch(cliOutput, /opt-out\.ts/);
+      assert.doesNotMatch(cliOutput, /out-of-scope[\\/]loose\.ts/);
 
-    const listed = runCli(['--project', 'tsconfig.json', '--list-files']);
-    const listedFiles = listed.stdout.trim().split('\n').map((line) => line.replaceAll('\\', '/'));
-    assert.ok(listedFiles.some((file) => file.endsWith('/src/in-scope/bad.ts')));
-    assert.ok(listedFiles.some((file) => file.endsWith('/src/out-of-scope/opt-in.ts')));
-    assert.ok(listedFiles.every((file) => !file.endsWith('/src/in-scope/opt-out.ts')));
-    assert.ok(listedFiles.every((file) => !file.endsWith('/src/out-of-scope/loose.ts')));
+      const listed = runCli(['--project', 'tsconfig.json', '--list-files']);
+      const listedFiles = listed.stdout.trim().split('\n').map((line) => line.replaceAll('\\', '/'));
+      assert.ok(listedFiles.some((file) => file.endsWith('/src/in-scope/bad.ts')));
+      assert.ok(
+        listedFiles.some((file) => file.endsWith('/src/out-of-scope/opt-in.ts')),
+        `Resolved files:\n${listedFiles.join('\n')}`,
+      );
+      assert.ok(listedFiles.every((file) => !file.endsWith('/src/in-scope/opt-out.ts')));
+      assert.ok(listedFiles.every((file) => !file.endsWith('/src/out-of-scope/loose.ts')));
+    }
 
     const api = load(upstream);
     assert.equal(typeof api.run, 'function');
+    if (process.platform === 'win32') {
+      // Upstream 0.3.0 canonicalizes the CLI cwd to a verbatim `\\?\` path.
+      // tsrs normalizes that into a `//?/...` network path and refuses to read
+      // the project, and this OpenHarmony-only port still ships the upstream
+      // Windows binary in both baseline and override modes. Exercise file
+      // listing through the N-API entry point, which receives an ordinary cwd.
+      const listed = await api.run({ project: 'tsconfig.json', cwd: fixture, listFiles: true });
+      assert.equal(listed.exitCode, 0);
+      assert.ok(Array.isArray(listed.files));
+      const listedFiles = listed.files.map((file) => file.replaceAll('\\', '/'));
+      assert.ok(listedFiles.some((file) => file.endsWith('/src/in-scope/bad.ts')));
+      assert.ok(
+        listedFiles.some((file) => file.endsWith('/src/out-of-scope/opt-in.ts')),
+        `Resolved files:\n${listedFiles.join('\n')}`,
+      );
+      assert.ok(listedFiles.every((file) => !file.endsWith('/src/in-scope/opt-out.ts')));
+      assert.ok(listedFiles.every((file) => !file.endsWith('/src/out-of-scope/loose.ts')));
+    }
+
     const full = await api.run({ project: 'tsconfig.json', cwd: fixture });
     assert.equal(full.backend, 'tsrs');
     assert.equal(full.exitCode, 1);
@@ -147,7 +180,10 @@ export default async function test({ projectDir, requirePackage, resolvePackage,
     assert.ok(full.diagnostics.some((diagnostic) => diagnostic.code === 7006));
     const files = full.diagnostics.map((diagnostic) => diagnostic.file.replaceAll('\\', '/'));
     assert.ok(files.some((file) => file.endsWith('/src/in-scope/bad.ts')));
-    assert.ok(files.some((file) => file.endsWith('/src/out-of-scope/opt-in.ts')));
+    assert.ok(
+      files.some((file) => file.endsWith('/src/out-of-scope/opt-in.ts')),
+      `Diagnostic files:\n${files.join('\n')}`,
+    );
     assert.ok(files.every((file) => !file.endsWith('/src/in-scope/opt-out.ts')));
     assert.ok(files.every((file) => !file.endsWith('/src/out-of-scope/loose.ts')));
 
