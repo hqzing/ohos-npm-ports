@@ -102,9 +102,13 @@ export default async function test({ projectDir, resolvePackage, importPackage, 
   const normalizeLoadedPath = (file) => {
     let resolved = file;
     try {
-      resolved = realpathSync(file);
+      resolved = realpathSync.native(file);
     } catch {
-      // Keep the loader-provided path if it no longer exists on disk.
+      try {
+        resolved = realpathSync(file);
+      } catch {
+        // Keep the loader-provided path if it no longer exists on disk.
+      }
     }
     const normalized = resolved.replaceAll('\\', '/');
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
