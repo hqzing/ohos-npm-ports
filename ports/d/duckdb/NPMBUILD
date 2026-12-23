@@ -56,9 +56,9 @@ build() {
   npm install --ignore-scripts --no-save --no-package-lock --no-audit --no-fund \
     node-gyp@^12.2.0 mocha@11.8.2
 
-  # npm-ports normalizes the package version to 1.4.4-1, while upstream prebuild
-  # assets are named after the upstream 1.4.4 release. Verify node-pre-gyp still
-  # resolves desktop prebuilds by upstream version instead of compiling source.
+  # npm-ports adds a revision suffix to the package version, while upstream
+  # prebuild assets are named after the upstream release. Verify node-pre-gyp
+  # still resolves desktop prebuilds by upstream version at any revision.
   node - "$version" <<'NODE'
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -66,19 +66,21 @@ const { evaluate } = require('@mapbox/node-pre-gyp/lib/util/versioning.js');
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const upstreamVersion = process.argv[2];
 pkg.name = '@ohos-npm-ports/duckdb';
-pkg.version = `${upstreamVersion}-1`;
-for (const [platform, arch] of [
-  ['win32', 'x64'],
-  ['linux', 'x64'],
-  ['linux', 'arm64'],
-  ['darwin', 'arm64'],
-]) {
-  const opts = evaluate(pkg, { target_platform: platform, target_arch: arch }, null);
-  assert.equal(
-    opts.package_name,
-    `duckdb-v${upstreamVersion}-node-v${process.versions.modules}-${platform}-${arch}.tar.gz`,
-    `unexpected desktop prebuild name for ${platform}-${arch}: ${opts.package_name}`,
-  );
+for (const version of [upstreamVersion, `${upstreamVersion}-preview`]) {
+  pkg.version = version;
+  for (const [platform, arch] of [
+    ['win32', 'x64'],
+    ['linux', 'x64'],
+    ['linux', 'arm64'],
+    ['darwin', 'arm64'],
+  ]) {
+    const opts = evaluate(pkg, { target_platform: platform, target_arch: arch }, null);
+    assert.equal(
+      opts.package_name,
+      `duckdb-v${upstreamVersion}-node-v${process.versions.modules}-${platform}-${arch}.tar.gz`,
+      `unexpected desktop prebuild name for ${platform}-${arch} at ${version}: ${opts.package_name}`,
+    );
+  }
 }
 NODE
 
