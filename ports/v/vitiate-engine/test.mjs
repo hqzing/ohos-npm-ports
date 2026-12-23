@@ -36,9 +36,11 @@ export default async function test({ requirePackage, resolvePackage, mode, versi
     const loader = readFileSync(join(packageRoot, 'index.js'), 'utf8');
     assert.match(loader, /process\.platform === 'openharmony'/);
     assert.ok(loader.includes(`./${nativeBinary}`));
-    const direct = requirePackage(binaryPath);
-    assert.equal(typeof direct.version, 'function');
-    assert.equal(direct.version(), version);
+    if (process.platform === 'openharmony' && process.arch === 'arm64') {
+      const direct = requirePackage(binaryPath);
+      assert.equal(typeof direct.version, 'function');
+      assert.equal(direct.version(), version);
+    }
   }
 
   const mapSize = 65536;
