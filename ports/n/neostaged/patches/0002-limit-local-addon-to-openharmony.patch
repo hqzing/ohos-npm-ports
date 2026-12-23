@@ -1,0 +1,34 @@
+diff --git a/dist/cli.js b/dist/cli.js
+--- a/dist/cli.js
++++ b/dist/cli.js
+@@ -122,20 +122,18 @@
+     throw new Error(`Unsupported platform: ${platform} ${arch}`);
+ }
+ function loadNativeAddon() {
+-    const localAddonPath = resolve(import.meta.dirname, '..', 'bin', 'neostaged.node');
+-    try {
++    if (process.platform === 'openharmony') {
++        const localAddonPath = resolve(import.meta.dirname, '..', 'bin', 'neostaged.node');
+         return require(localAddonPath);
+     }
+-    catch {
+-        const target = getTarget();
+-        const packageName = `@neostaged/neostaged-${target}`;
+-        try {
+-            return require(packageName);
+-        }
+-        catch (err) {
+-            const reason = err instanceof Error ? err.message : String(err);
+-            fail(`Failed to load native binary package (${packageName}): ${reason}`);
+-        }
++    const target = getTarget();
++    const packageName = `@neostaged/neostaged-${target}`;
++    try {
++        return require(packageName);
++    }
++    catch (err) {
++        const reason = err instanceof Error ? err.message : String(err);
++        fail(`Failed to load native binary package (${packageName}): ${reason}`);
+     }
+ }
+ try {

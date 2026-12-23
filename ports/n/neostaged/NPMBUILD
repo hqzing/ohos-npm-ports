@@ -54,9 +54,10 @@ build() {
   cp "$build_dir/zig-out/neostaged-openharmony-arm64.node" "$native_binary"
   chmod 0644 "$native_binary"
 
-  # Upstream's loader checks bin/neostaged.node before consulting the optional
-  # platform packages, so bundling the OpenHarmony addon there keeps the JS
-  # loader and desktop platform packages untouched.
+  # Only OpenHarmony should prefer the bundled addon. Other platforms must keep
+  # resolving their own optional native packages instead of loading this ELF.
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-limit-local-addon-to-openharmony.patch"
+  grep -q "process.platform === 'openharmony'" dist/cli.js
   manifest_add_files package.json "$native_binary"
   node --check dist/cli.js
   node --check dist/config.js
