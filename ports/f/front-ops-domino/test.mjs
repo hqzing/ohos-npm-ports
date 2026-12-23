@@ -117,7 +117,9 @@ export default async function test({
     assertAarch64Elf(bindingPath);
     assertAarch64Elf(cliPath);
     assert.equal(lstatSync(bindingPath).mode & 0o111, 0, 'binding must not be executable');
-    assert.notEqual(lstatSync(cliPath).mode & 0o111, 0, 'CLI binary must be executable');
+    if (process.platform !== 'win32') {
+      assert.notEqual(lstatSync(cliPath).mode & 0o111, 0, 'CLI binary must be executable');
+    }
   }
 
   const api = requirePackage(upstream);
