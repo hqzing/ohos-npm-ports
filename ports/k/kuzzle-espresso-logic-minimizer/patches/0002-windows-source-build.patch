@@ -77,3 +77,77 @@
  }
 
  void
+--- a/espresso-src/port.h
++++ b/espresso-src/port.h
+@@ -25,7 +25,7 @@
+ #endif /* MACHDEP_INCLUDED */
+
+
+-#ifndef __STDC__
++#if !defined(__STDC__) && !defined(_WIN32)
+ #ifndef __DATE__
+ #ifdef CUR_DATE
+ #define __DATE__	CUR_DATE
+@@ -78,7 +78,7 @@
+ #endif
+
+ /* Some systems have 'fixed' certain functions which used to be int */
+-#if defined(ultrix) || defined(SABER) || defined(hpux) || defined(aiws) || defined(apollo) || defined(__STDC__)
++#if defined(ultrix) || defined(SABER) || defined(hpux) || defined(aiws) || defined(apollo) || defined(__STDC__) || defined(_WIN32)
+ #define VOID_HACK void
+ #else
+ #define VOID_HACK int
+@@ -101,7 +101,7 @@
+
+ #define SIZET int
+
+-#ifdef __STDC__
++#if defined(__STDC__) || defined(_WIN32)
+ #define CONST const
+ #define VOIDSTAR   void *
+ #else
+@@ -111,7 +111,7 @@
+
+
+ /* Some machines fail to define some functions in stdio.h */
+-#ifndef __STDC__
++#if !defined(__STDC__) && !defined(_WIN32)
+ extern FILE *popen(), *tmpfile();
+ extern int pclose();
+ #ifndef clearerr		/* is a macro on many machines, but not all */
+@@ -124,7 +124,7 @@
+
+
+ /* most machines don't give us a header file for these */
+-#ifdef __STDC__
++#if defined(__STDC__) || defined(_WIN32)
+ #include <stdlib.h>
+ #else
+ #ifdef hpux
+@@ -146,7 +146,7 @@
+
+
+ /* some call it strings.h, some call it string.h; others, also have memory.h */
+-#ifdef __STDC__
++#if defined(__STDC__) || defined(_WIN32)
+ #include <string.h>
+ #else
+ /* ANSI C string.h -- 1/11/88 Draft Standard */
+@@ -160,7 +160,7 @@
+ /* assertion macro */
+
+ #ifndef assert
+-#ifdef __STDC__
++#if defined(__STDC__) || defined(_WIN32)
+ #include <assert.h>
+ #else
+ #ifndef NDEBUG
+@@ -179,7 +179,7 @@
+ #endif
+
+ /* handle the various limits */
+-#if defined(__STDC__) || defined(POSIX)
++#if defined(__STDC__) || defined(POSIX) || defined(_WIN32)
+ #include <limits.h>
+ #else
+ #define USHRT_MAX	(~ (unsigned short int) 0)

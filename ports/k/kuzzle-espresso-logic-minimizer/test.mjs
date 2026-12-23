@@ -1,3 +1,5 @@
+// @test-platforms: linux,darwin,openharmony
+// @test-platform-reason: Upstream 2.3.1 ships prebuilds only for Linux and macOS and its unpatched sources rely on POSIX-only headers, so the Windows baseline cannot compile; Windows installation of the port's MSVC source-build patch is covered by the generic install matrix.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

@@ -2,7 +2,7 @@
 pkgname="kuzzle-espresso-logic-minimizer"
 upstream="kuzzle-espresso-logic-minimizer"
 version="2.3.1"
-revision=1
+revision=2
 source="https://registry.npmjs.org/kuzzle-espresso-logic-minimizer/-/kuzzle-espresso-logic-minimizer-${version}.tgz"
 sha256="06b7505547606a3ed3778c8ccfb31cc5be318dda95ab0d79992d526de80ab469"
 resource "upstream_source" \
@@ -33,11 +33,13 @@ build() {
   grep -q 'tempPLA = fdopen(temp_fd, "w+")' bridge/bridge.c
 
   # Windows has no upstream prebuild and falls back to compiling from source;
-  # guard the POSIX-only timer headers and map strdup for MSVC.
+  # guard the POSIX-only timer headers, use standard headers and map strdup for MSVC.
   patch -p1 <"$NPMBUILD_DIR/patches/0002-windows-source-build.patch"
   grep -qF 'return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);' espresso-src/cpu_time.c
   grep -qF '#define strdup _strdup' espresso-src/strdup.h
   grep -qF '(void) seconds;' espresso-src/util_signature.c
+  grep -qF '#if defined(__STDC__) || defined(_WIN32)' espresso-src/port.h
+  grep -qF '#if !defined(__STDC__) && !defined(_WIN32)' espresso-src/port.h
   node --check index.js
 
   # Build the N-API addon from the bundled Espresso sources with the
@@ -86,6 +88,8 @@ package() {
   grep -qF 'return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);' espresso-src/cpu_time.c
   grep -qF '#define strdup _strdup' espresso-src/strdup.h
   grep -qF '(void) seconds;' espresso-src/util_signature.c
+  grep -qF '#if defined(__STDC__) || defined(_WIN32)' espresso-src/port.h
+  grep -qF '#if !defined(__STDC__) && !defined(_WIN32)' espresso-src/port.h
   grep -q '"target_name": "EspressoLogicMinimizer"' binding.gyp
 
   node - "$prebuild_file" <<'NODE'
