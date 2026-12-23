@@ -223,9 +223,9 @@ export default async function test({
     files: ['src/main.ts'],
     relationships: ['import'],
   });
-  assert.deepEqual(dependencies.roots, ['src/main.ts']);
+  assert.deepEqual(dependencies.roots.map((path) => path.replaceAll('\\', '/')), ['src/main.ts']);
   assert.deepEqual(
-    dependencies.files.map((file) => file.path),
+    dependencies.files.map((file) => file.path.replaceAll('\\', '/')),
     ['src/utils.ts'],
   );
   assert.deepEqual(await esm.dependencies({
@@ -239,7 +239,7 @@ export default async function test({
     files: ['src/utils.ts'],
     relationships: ['import'],
   });
-  const dependentPaths = dependents.files.map((file) => file.path).sort();
+  const dependentPaths = dependents.files.map((file) => file.path.replaceAll('\\', '/')).sort();
   assert.ok(dependentPaths.includes('src/main.ts'));
   assert.ok(dependentPaths.includes('src/utils.test.ts'));
   assert.deepEqual(await esm.dependents({
@@ -255,8 +255,8 @@ export default async function test({
 
   const planOptions = { root, framework: 'vitest', changedFiles: ['src/utils.ts'] };
   const plan = await cjs.testsPlan(planOptions);
-  assert.deepEqual(plan.changedFiles, ['src/utils.ts']);
-  const selectedTests = plan.selectedTests.map((entry) => entry.testFile).sort();
+  assert.deepEqual(plan.changedFiles.map((path) => path.replaceAll('\\', '/')), ['src/utils.ts']);
+  const selectedTests = plan.selectedTests.map((entry) => entry.testFile.replaceAll('\\', '/')).sort();
   assert.ok(selectedTests.includes('src/utils.test.ts'));
   assert.deepEqual(await esm.testsPlan(planOptions), plan);
 
@@ -310,7 +310,7 @@ export default async function test({
     ).stdout,
   );
   assert.deepEqual(
-    cliDependencies.files.map((file) => file.path),
+    cliDependencies.files.map((file) => file.path.replaceAll('\\', '/')),
     ['src/utils.ts'],
   );
   const cliDependents = JSON.parse(
@@ -320,7 +320,7 @@ export default async function test({
       { cwd: root },
     ).stdout,
   );
-  const cliDependentPaths = cliDependents.files.map((file) => file.path).sort();
+  const cliDependentPaths = cliDependents.files.map((file) => file.path.replaceAll('\\', '/')).sort();
   assert.deepEqual(cliDependentPaths, dependentPaths);
   const cliPlan = JSON.parse(
     tools.cli(
@@ -339,51 +339,75 @@ export default async function test({
     ).stdout,
   );
   assert.deepEqual(
-    cliPlan.selected_tests.map((entry) => entry.test_file).sort(),
+    cliPlan.selected_tests.map((entry) => entry.test_file.replaceAll('\\', '/')).sort(),
     selectedTests,
   );
 
   const impactDirectory = mkdtempSync(join(tmpdir(), 'no-mistakes-port-impact-'));
+  let planningImpactResult;
   try {
     const manifestPath = join(impactDirectory, 'changed-files.txt');
     writeFileSync(manifestPath, 'src/utils.ts\n');
-    const impact = tools.cli(
-      upstream,
-      ['planning-impact', '--changed-files', manifestPath, '--output-dir', impactDirectory],
-      { cwd: root },
-    );
-    assert.equal(impact.stdout, '');
-    assert.equal(impact.stderr, '');
-    for (const name of expectedArtifacts) {
-      const jsonPath = join(impactDirectory, `${name}.json`);
-      const statusPath = join(impactDirectory, `${name}.status`);
-      const stderrPath = join(impactDirectory, `${name}.stderr`);
-      assert.ok(existsSync(jsonPath), `missing planning artifact ${name}.json`);
-      assert.equal(readFileSync(statusPath, 'utf8'), '0\n');
-      assert.equal(readFileSync(stderrPath, 'utf8'), '');
-      assert.doesNotThrow(() => JSON.parse(readFileSync(jsonPath, 'utf8')));
-      if (process.platform !== 'win32') {
+    const impactArgs = [
+      'planning-impact',
+      '--changed-files',
+      manifestPath,
+      '--output-dir',
+      impactDirectory,
+    ];
+    if (process.platform === 'win32') {
+      // Upstream intentionally rejects planning-impact artifacts on Windows
+      // because Node cannot verify private Windows ACLs.
+      const impact = tools.cli(upstream, impactArgs, { cwd: root, codes: [1] });
+      assert.equal(impact.stdout, '');
+      assert.equal(
+        impact.stderr,
+        'Error: planning impact artifacts are unavailable on Windows because Node cannot verify private Windows ACLs\n',
+      );
+      for (const name of expectedArtifacts) {
+        for (const extension of ['json', 'status', 'stderr']) {
+          assert.equal(
+            existsSync(join(impactDirectory, `${name}.${extension}`)),
+            false,
+            `planning-impact must not write ${name}.${extension} on Windows`,
+          );
+        }
+      }
+      planningImpactResult = 'unsupported-on-windows';
+    } else {
+      const impact = tools.cli(upstream, impactArgs, { cwd: root });
+      assert.equal(impact.stdout, '');
+      assert.equal(impact.stderr, '');
+      for (const name of expectedArtifacts) {
+        const jsonPath = join(impactDirectory, `${name}.json`);
+        const statusPath = join(impactDirectory, `${name}.status`);
+        const stderrPath = join(impactDirectory, `${name}.stderr`);
+        assert.ok(existsSync(jsonPath), `missing planning artifact ${name}.json`);
+        assert.equal(readFileSync(statusPath, 'utf8'), '0\n');
+        assert.equal(readFileSync(stderrPath, 'utf8'), '');
+        assert.doesNotThrow(() => JSON.parse(readFileSync(jsonPath, 'utf8')));
         assert.equal(statSync(jsonPath).mode & 0o777, 0o600);
         assert.equal(statSync(statusPath).mode & 0o777, 0o600);
         assert.equal(statSync(stderrPath).mode & 0o777, 0o600);
       }
+      const dependencyArtifact = JSON.parse(
+        readFileSync(join(impactDirectory, 'dependencies.json'), 'utf8'),
+      );
+      assert.deepEqual(dependencyArtifact.roots.map((path) => path.replaceAll('\\', '/')), ['src/utils.ts']);
+      const dependentsArtifact = JSON.parse(
+        readFileSync(join(impactDirectory, 'dependents.json'), 'utf8'),
+      );
+      const artifactDependentPaths = dependentsArtifact.files
+        .map((file) => file.path.replaceAll('\\', '/'))
+        .sort();
+      assert.deepEqual(artifactDependentPaths, dependentPaths);
+      const planArtifact = JSON.parse(readFileSync(join(impactDirectory, 'plan.json'), 'utf8'));
+      assert.deepEqual(
+        planArtifact.selected_tests.map((entry) => entry.test_file.replaceAll('\\', '/')).sort(),
+        selectedTests,
+      );
+      planningImpactResult = expectedArtifacts;
     }
-    const dependencyArtifact = JSON.parse(
-      readFileSync(join(impactDirectory, 'dependencies.json'), 'utf8'),
-    );
-    assert.deepEqual(dependencyArtifact.roots, ['src/utils.ts']);
-    const dependentsArtifact = JSON.parse(
-      readFileSync(join(impactDirectory, 'dependents.json'), 'utf8'),
-    );
-    const artifactDependentPaths = dependentsArtifact.files
-      .map((file) => file.path)
-      .sort();
-    assert.deepEqual(artifactDependentPaths, dependentPaths);
-    const planArtifact = JSON.parse(readFileSync(join(impactDirectory, 'plan.json'), 'utf8'));
-    assert.deepEqual(
-      planArtifact.selected_tests.map((entry) => entry.test_file).sort(),
-      selectedTests,
-    );
   } finally {
     rmSync(impactDirectory, { recursive: true, force: true });
   }
@@ -401,7 +425,7 @@ export default async function test({
         validDiagramCount: validMermaid.diagramCount,
         invalidDiagnostics: invalidMermaid.diagnostics.length,
       },
-      dependencies: dependencies.files.map((file) => file.path),
+      dependencies: dependencies.files.map((file) => file.path.replaceAll('\\', '/')),
       dependents: dependentPaths,
       symbols: exportNames,
       testsPlan: selectedTests,
@@ -409,12 +433,12 @@ export default async function test({
       timeoutPolicy: true,
       cli: {
         version: cliVersion.stdout.trim(),
-        dependencies: cliDependencies.files.map((file) => file.path),
+        dependencies: cliDependencies.files.map((file) => file.path.replaceAll('\\', '/')),
         dependents: cliDependentPaths,
         symbols: cliSymbols.files[0].exports.map((entry) => entry.name).sort(),
-        testsPlan: cliPlan.selected_tests.map((entry) => entry.test_file).sort(),
+        testsPlan: cliPlan.selected_tests.map((entry) => entry.test_file.replaceAll('\\', '/')).sort(),
       },
-      planningImpact: expectedArtifacts,
+      planningImpact: planningImpactResult,
     },
     assets: [],
   };
