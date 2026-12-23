@@ -155,31 +155,22 @@
                      [
                        'OS=="mac"',
                        {
---- a/src/config.h
-+++ b/src/config.h
-@@ -28,6 +28,13 @@
-  public:
-   ~Conf();
-
-+  using RdKafka::ConfImpl::set;
-+
-+  RdKafka::Conf::ConfResult set(const std::string &name,
-+                                const std::string &value,
-+                                std::string &errstr) override;
-+  std::list<std::string> *dump() override;
-+
-   static Conf* create(RdKafka::Conf::ConfType, v8::Local<v8::Object>, std::string &);  // NOLINT
-   static void DumpConfig(std::list<std::string> *);
-
 --- a/src/config.cc
 +++ b/src/config.cc
-@@ -24,6 +24,43 @@
+@@ -165,3 +165,49 @@
+ }
 
- namespace NodeKafka {
-
-+RdKafka::Conf::ConfResult Conf::set(const std::string &name,
-+                                    const std::string &value,
-+                                    std::string &errstr) {
+ }  // namespace NodeKafka
++
++#ifdef _WIN32
++// The Windows NuGet librdkafkacpp library does not export the internal
++// ConfImpl implementation. Define its out-of-line virtual methods locally so
++// the addon vtable and RTTI do not reference missing library symbols.
++namespace RdKafka {
++
++RdKafka::Conf::ConfResult ConfImpl::set(const std::string &name,
++                                        const std::string &value,
++                                        std::string &errstr) {
 +  rd_kafka_conf_res_t res;
 +  char errbuf[512];
 +
@@ -196,7 +187,7 @@
 +  return static_cast<RdKafka::Conf::ConfResult>(res);
 +}
 +
-+std::list<std::string> *Conf::dump() {
++std::list<std::string> *ConfImpl::dump() {
 +  const char **arrc;
 +  size_t cnt;
 +  std::list<std::string> *arr;
@@ -214,6 +205,5 @@
 +  return arr;
 +}
 +
- void Conf::DumpConfig(std::list<std::string> *dump) {
-   for (std::list<std::string>::iterator it = dump->begin();
-          it != dump->end(); ) {
++}  // namespace RdKafka
++#endif
