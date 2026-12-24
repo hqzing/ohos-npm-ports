@@ -1,0 +1,87 @@
+name: Debug Windows process environment
+
+on:
+  push:
+    branches:
+      - debug/windows-env-20261224
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install the upstream CLI
+        run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock neostaged@0.3.2
+      - name: Reproduce native task execution
+        run: node probe.mjs
+      - name: Compare inherited and restricted process environments
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $node = (Get-Command node).Source
+          $cmd = $env:ComSpec
+          Write-Output "Node: $node"
+          & $node -e "console.log('parent-ok', process.version)"
+          if ($LASTEXITCODE -ne 0) { throw 'Parent Node process failed' }
+
+          $userKeys = @(
+            'SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATH', 'PATHEXT', 'OS',
+            'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+            'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'ProgramFiles',
+            'ProgramFiles(x86)', 'ProgramData', 'PROCESSOR_ARCHITECTURE',
+            'NUMBER_OF_PROCESSORS'
+          )
+          $coreKeys = @('SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATH')
+          $savedPath = $env:PATH
+          $savedRoot = $env:SystemRoot
+
+          function Invoke-Probe([string]$launcher, [string]$mode) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            if ($launcher -eq 'node') {
+              $psi.FileName = $node
+              $psi.Arguments = '-e "console.log(''child-ok'', process.version)"'
+            } else {
+              $psi.FileName = $cmd
+              $psi.Arguments = '/D /S /C ""' + $node + '" -e "console.log(''child-ok'', process.version)""'
+            }
+            if ($mode -ne 'inherited') {
+              $psi.Environment.Clear()
+              $keys = if ($mode -eq 'core') { $coreKeys } else { $userKeys }
+              foreach ($key in $keys) {
+                $value = [Environment]::GetEnvironmentVariable($key)
+                if ($null -ne $value) { $psi.Environment[$key] = $value }
+              }
+              if ($mode -eq 'core') {
+                $psi.Environment['PATH'] = (Split-Path $node) + ';' + $savedRoot + '\System32'
+              }
+            }
+            try {
+              $process = [System.Diagnostics.Process]::Start($psi)
+              $stdout = $process.StandardOutput.ReadToEnd()
+              $stderr = $process.StandardError.ReadToEnd()
+              $process.WaitForExit()
+              Write-Output "===== $launcher / $mode / exit=$($process.ExitCode) ====="
+              Write-Output $stdout
+              Write-Output $stderr
+            } catch {
+              Write-Output "===== $launcher / $mode / launch-error ====="
+              Write-Output $_.Exception.Message
+            }
+          }
+
+          foreach ($launcher in @('node', 'cmd')) {
+            foreach ($mode in @('inherited', 'empty', 'core', 'user')) {
+              Invoke-Probe $launcher $mode
+            }
+          }
