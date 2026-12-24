@@ -1,0 +1,7 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -479 +479,2 @@
+-        if (bindingPackageVersion !== '0.3.9' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {
++        const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, '')
++        if (bindingUpstreamVersion !== '0.3.9' && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== '0') {

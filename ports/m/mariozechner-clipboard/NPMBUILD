@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+pkgname="mariozechner-clipboard"
+upstream="@mariozechner/clipboard"
+version="0.3.9"
+revision=1
+source="https://registry.npmjs.org/@mariozechner/clipboard/-/clipboard-${version}.tgz"
+sha256="25986ebeecaffadf3d1dd5f9199869057e4b64c37d7069c7f31c231dd86b5639"
+upstream_commit="3a0f58eb7250a9a46ad77863bc4618eee099a248"
+bump=false
+resource "upstream_source" \
+  "https://codeload.github.com/badlogic/clipboard/tar.gz/${upstream_commit}" \
+  "55eaf95319b8a3e99ddc795c1539f0e72f0988d89359f7d4e5a91764dc3fd268"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/source"
+target_dir="$main_build_dir/cargo-target"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="clipboard.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-pasteboard.patch"
+  cp "$NPMBUILD_DIR/ohos.rs" src/ohos.rs
+  grep -q '#\[cfg(target_env = "ohos")\]' src/lib.rs
+  grep -q 'mod ohos;' src/lib.rs
+  grep -q 'pub use ohos::\*;' src/lib.rs
+  grep -q 'OH_Pasteboard_SetData' src/ohos.rs
+  grep -q 'OH_UdmfData_Create' src/ohos.rs
+  grep -q 'OH_Pasteboard_Subscribe' src/ohos.rs
+  grep -q 'dlopen' src/ohos.rs
+
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libcrosscopy_clipboard.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0002-openharmony-slot-version.patch"
+  grep -Fq 'bindingUpstreamVersion = bindingPackageVersion.replace' index.js
+  manifest_set_dependency optionalDependencies package.json \
+    '@mariozechner/clipboard-openharmony-arm64' "npm:${slot_package}@${version}"
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  test ! -e "$native_binary"
+
+  node - "$slot_package" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@mariozechner/clipboard');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.optionalDependencies['@mariozechner/clipboard-openharmony-arm64'], `npm:${slotPackage}@${version}`);
+const upstreamPlatforms = [
+  '@mariozechner/clipboard-darwin-arm64',
+  '@mariozechner/clipboard-darwin-universal',
+  '@mariozechner/clipboard-darwin-x64',
+  '@mariozechner/clipboard-linux-arm64-gnu',
+  '@mariozechner/clipboard-linux-arm64-musl',
+  '@mariozechner/clipboard-linux-riscv64-gnu',
+  '@mariozechner/clipboard-linux-x64-gnu',
+  '@mariozechner/clipboard-linux-x64-musl',
+  '@mariozechner/clipboard-win32-arm64-msvc',
+  '@mariozechner/clipboard-win32-x64-msvc',
+];
+for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
+assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamPlatforms.length + 1);
+JS
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$target_dir/release/libcrosscopy_clipboard.so" "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  cp "$package_dir/README.md" "$slot_dir/README.md"
+
+  cat >"$slot_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "README.md"],
+  "os": ["openharmony"],
+  "cpu": ["arm64"]
+}
+JSON
+
+  node - "$slot_dir" "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes(binary));
+const file = path.join(root, binary);
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const bytes = fs.readFileSync(file);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(bytes[4], 2);
+assert.equal(bytes[5], 1);
+assert.equal(bytes.readUInt16LE(18), 183);
+for (const symbol of ['OH_Pasteboard_SetData', 'OH_UdmfData_Create', 'OH_Pasteboard_Subscribe']) {
+  assert.ok(bytes.includes(Buffer.from(symbol)), `missing ${symbol}`);
+}
+const api = require(root);
+for (const name of ['availableFormats', 'clear', 'getText', 'setText', 'watch']) {
+  assert.equal(typeof api[name], 'function', `missing export ${name}`);
+}
+JS
+}
