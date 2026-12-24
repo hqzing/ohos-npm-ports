@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+pkgname="oxfmt"
+upstream="oxfmt"
+version="0.28.0"
+revision=1
+source="https://registry.npmjs.org/oxfmt/-/oxfmt-${version}.tgz"
+sha256="556c1cc9ebb1233556681a0f98653f691ce1b1de04690a4b5b45ce85a052390c"
+resource "upstream_source" \
+  "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxfmt_v${version}" \
+  "d516d3a8ae10cce86345a23001bafbaaad7945f64ebad7b542e3b95bbdadc881"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/source"
+target_dir="$main_build_dir/cargo-target"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="oxfmt.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  grep -q '^name = "oxfmt"$' apps/oxfmt/Cargo.toml
+  grep -q "^version = \"${version}\"$" apps/oxfmt/Cargo.toml
+  grep -Fq 'oxfmt.openharmony-arm64.node' apps/oxfmt/src-js/bindings.js
+
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --locked --release -p oxfmt --lib -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$target_dir/release/liboxfmt.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-slot-version.patch"
+  grep -Fq 'bindingPackageVersion.replace(/-\d+$/, "")' dist/bindings-DSU8hw_s.js
+  manifest_set_dependency optionalDependencies package.json \
+    '@oxfmt/openharmony-arm64' "npm:${slot_package}@${version}"
+  node --check dist/bindings-DSU8hw_s.js
+  node --check dist/index.js
+  node --check dist/cli.js
+  node --check bin/oxfmt
+}
+
+package() {
+  cd "$package_dir"
+  test ! -e "$native_binary"
+
+  node - "$slot_package" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, 'oxfmt');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.bin.oxfmt, 'bin/oxfmt');
+assert.equal(pkg.optionalDependencies['@oxfmt/openharmony-arm64'], `npm:${slotPackage}@${version}`);
+const upstreamPlatforms = [
+  '@oxfmt/win32-x64',
+  '@oxfmt/win32-arm64',
+  '@oxfmt/linux-x64-gnu',
+  '@oxfmt/linux-arm64-gnu',
+  '@oxfmt/linux-x64-musl',
+  '@oxfmt/linux-arm64-musl',
+  '@oxfmt/darwin-x64',
+  '@oxfmt/darwin-arm64',
+];
+for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
+assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamPlatforms.length + 1);
+JS
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$target_dir/release/liboxfmt.so" "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  cp "$package_dir/LICENSE" "$slot_dir/LICENSE"
+
+  cat >"$slot_dir/README.md" <<'EOF'
+# oxfmt-openharmony-arm64
+
+Native N-API addon for `oxfmt` on OpenHarmony ARM64. It is installed
+automatically as an optional dependency of `@ohos-npm-ports/oxfmt`.
+EOF
+  cat >"$slot_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "README.md", "LICENSE"],
+  "os": ["openharmony"],
+  "cpu": ["arm64"]
+}
+JSON
+
+  node - "$slot_dir" "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.equal(pkg.libc, undefined);
+assert.ok(pkg.files.includes(binary));
+const file = path.join(root, binary);
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const bytes = fs.readFileSync(file);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(bytes[4], 2);
+assert.equal(bytes[5], 1);
+assert.equal(bytes.readUInt16LE(18), 183);
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')));
+const addon = require(root);
+assert.deepEqual(Object.keys(addon).sort(), ['Severity', 'format', 'runCli']);
+assert.equal(typeof addon.format, 'function');
+assert.equal(typeof addon.runCli, 'function');
+JS
+}
