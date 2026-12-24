@@ -1,0 +1,23 @@
+diff --git a/index.js b/index.js
+--- a/index.js
++++ b/index.js
+@@ -241,6 +241,19 @@
+         throw new Error(`Unsupported architecture on Linux: ${arch}`)
+     }
+     break
++  case 'openharmony':
++    localFileExisted = existsSync(join(__dirname, 'tokenizers.openharmony-arm64.node'))
++    try {
++      if (localFileExisted) {
++        nativeBinding = require('./tokenizers.openharmony-arm64.node')
++      } else {
++        nativeBinding = require('@anush008/tokenizers-openharmony-arm64')
++      }
++      break
++    } catch (e) {
++      loadError = e
++    }
++    break
+   default:
+     throw new Error(`Unsupported OS: ${platform}, architecture: ${arch}`)
+ }
