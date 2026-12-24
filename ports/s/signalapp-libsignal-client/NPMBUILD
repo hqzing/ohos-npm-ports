@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+pkgname="signalapp-libsignal-client"
+upstream="@signalapp/libsignal-client"
+version="0.110.0"
+revision=1
+source="https://registry.npmjs.org/@signalapp/libsignal-client/-/libsignal-client-${version}.tgz"
+sha256="93406568d6d04251c4c7d7cbb6b32100c8f8f5cc373778b1eea2a6cb5c357433"
+resource "upstream_source" \
+  "https://codeload.github.com/signalapp/libsignal/tar.gz/refs/tags/v${version}" \
+  "9a0567ba352eb590484258b6699e2e3cef79a7015811243003107c0088aa6279"
+dist_tag="latest"
+
+packages=("build/${pkgname}-${version}")
+build_dir="$NPMBUILD_WORK_DIR"
+package_dir="$build_dir/${pkgname}-${version}"
+source_dir="$build_dir/source"
+cargo_target_dir="$build_dir/cargo-target"
+native_binary="prebuilds/openharmony-arm64/@signalapp+libsignal-client.node"
+testing_binary="testing/prebuilds/openharmony-arm64/@signalapp+libsignal-client.node"
+
+prepare() {
+  local cmake_bin
+  if ! command -v cmake >/dev/null 2>&1; then
+    cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${cmake_bin}/cmake" ]; then
+      export PATH="${cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
+  if ! command -v protoc >/dev/null 2>&1; then
+    brew install -y protobuf
+  fi
+  command -v protoc >/dev/null
+  extract_source "$package_dir"
+  extract_resource "upstream_source" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$cargo_target_dir"
+  export BORING_BSSL_RUST_CPPLIB="c++"
+  export CMAKE_ARGS="-DCMAKE_SYSTEM_NAME="
+  export RUSTFLAGS="--cfg aes_armv8 --cfg tokio_unstable"
+  cargo build --locked --release \
+    -p libsignal-node -p libsignal-node-testing \
+    --features log/release_max_level_info \
+    -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$cargo_target_dir/release/libsignal_node.so"
+  test -s "$cargo_target_dir/release/libsignal_node_testing.so"
+
+  cd "$package_dir"
+  mkdir -p "$(dirname "$native_binary")" "$(dirname "$testing_binary")"
+  cp "$cargo_target_dir/release/libsignal_node.so" "$native_binary"
+  cp "$cargo_target_dir/release/libsignal_node_testing.so" "$testing_binary"
+  chmod 0644 "$native_binary" "$testing_binary"
+  llvm-strip --strip-all "$native_binary"
+  llvm-strip --strip-all "$testing_binary"
+  manifest_pin_dependencies optionalDependencies package.json "${version}"
+  node --check dist/index.js
+  node --check dist/NativeLoad.js
+
+  npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+  node - "$native_binary" "$testing_binary" <<'JS'
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const [nativeBinary, testingBinary] = process.argv.slice(2);
+for (const binary of [nativeBinary, testingBinary]) {
+  const stat = fs.lstatSync(binary);
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+  assert.equal(stat.mode & 0o111, 0);
+  const bytes = fs.readFileSync(binary);
+  assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+  assert.equal(bytes[4], 2);
+  assert.equal(bytes[5], 1);
+  assert.equal(bytes.readUInt16LE(16), 3);
+  assert.equal(bytes.readUInt16LE(18), 183);
+  assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')));
+  assert.ok(!bytes.includes(Buffer.from('GLIBC_')));
+  assert.ok(!bytes.includes(Buffer.from('libc.so.6')));
+}
+(async () => {
+  const moduleUrl = pathToFileURL(path.resolve('dist/NativeLoad.js')).href;
+  const { default: native } = await import(moduleUrl);
+  const wrap = (handle) => ({ _nativeHandle: handle });
+  const alice = wrap(native.PrivateKey_Generate());
+  const alicePublic = wrap(native.PrivateKey_GetPublicKey(alice));
+  const message = new TextEncoder().encode('OpenHarmony libsignal smoke test');
+  const signature = native.PrivateKey_Sign(alice, message);
+  assert.equal(native.PublicKey_Verify(alicePublic, message, signature), true);
+  const bob = wrap(native.PrivateKey_Generate());
+  const bobPublic = wrap(native.PrivateKey_GetPublicKey(bob));
+  assert.deepEqual(
+    Buffer.from(native.PrivateKey_Agree(alice, bobPublic)),
+    Buffer.from(native.PrivateKey_Agree(bob, alicePublic)),
+  );
+  const testingScript = `
+    import assert from 'node:assert/strict';
+    const { default: testing } = await import(process.env.LIBSIGNAL_PACKAGE_URL);
+    assert.equal(testing.test_only_fn_returns_123(), 123);
+    console.log(testing.test_only_fn_returns_123());
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', testingScript], {
+    encoding: 'utf8',
+    env: { ...process.env, LIBSIGNAL_TESTING: '1', LIBSIGNAL_PACKAGE_URL: moduleUrl },
+  });
+  assert.equal(output.trim(), '123');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+JS
+  rm -rf node_modules
+}
+
+package() {
+  cd "$package_dir"
+  test -s "$native_binary"
+  test -s "$testing_binary"
+  test ! -L "$native_binary"
+  test ! -L "$testing_binary"
+  test ! -e node_modules
+  test ! -e package-lock.json
+
+  node - "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@signalapp/libsignal-client');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'dist/index.js');
+assert.equal(pkg.types, 'dist/index.d.ts');
+assert.ok(pkg.files.includes('prebuilds/*/*.node'));
+assert.ok(pkg.files.includes('testing/prebuilds/*/*.node'));
+const optional = pkg.optionalDependencies ?? {};
+assert.deepEqual(Object.keys(optional).sort(), [
+  '@signalapp/libsignal-client-darwin',
+  '@signalapp/libsignal-client-linux',
+  '@signalapp/libsignal-client-win32',
+]);
+for (const [name, range] of Object.entries(optional)) assert.equal(range, version, `${name} must retain the upstream version`);
+JS
+}
