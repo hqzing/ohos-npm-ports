@@ -1,0 +1,7 @@
+diff --git a/dist/bindings.js b/dist/bindings.js
+--- a/dist/bindings.js
++++ b/dist/bindings.js
+@@ -349 +349,2 @@
+-			if (bindingPackageVersion !== "1.43.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.43.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++			const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++			if (bindingUpstreamVersion !== "1.43.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.43.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
