@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+pkgname="anush008-tokenizers"
+upstream="@anush008/tokenizers"
+version="0.6.0"
+revision=1
+source="https://registry.npmjs.org/@anush008/tokenizers/-/tokenizers-${version}.tgz"
+sha256="99adb724530009f5b9926ab2a8e4fbd8db0fa89ecc4504e1dd086b3e4c66afed"
+resource "source_archive" \
+  "https://codeload.github.com/Anush008/tokenizers/tar.gz/refs/tags/v${version}" \
+  "a9b7aeae2c0fabd7e2cc11e4eedf73dd60a34288ed2144853ce2908007b95c4a"
+dist_tag="latest"
+
+slot_name="${pkgname}-openharmony-arm64"
+slot_package="@ohos-npm-ports/${slot_name}"
+packages=(
+  "${slot_package}:slots/openharmony-arm64/build/${slot_name}-${version}"
+  "build/${pkgname}-${version}"
+)
+
+build_dir="$NPMBUILD_WORK_DIR"
+main_build_dir="$NPMBUILD_DIR/build"
+package_dir="$main_build_dir/${pkgname}-${version}"
+source_dir="$main_build_dir/source"
+target_dir="$main_build_dir/cargo-target"
+slot_dir="$build_dir/${slot_name}-${version}"
+native_binary="tokenizers.openharmony-arm64.node"
+
+prepare() {
+  extract_source "$package_dir"
+  extract_resource "source_archive" "$source_dir"
+}
+
+build() {
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
+
+  cd "$source_dir"
+  export CARGO_TARGET_DIR="$target_dir"
+  cargo build --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libanush008_tokenizers.so"
+
+  cd "$package_dir"
+  patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-loader.patch"
+  grep -q "case 'openharmony':" index.js
+  grep -q "@anush008/tokenizers-openharmony-arm64" index.js
+  manifest_set_dependency optionalDependencies package.json \
+    '@anush008/tokenizers-openharmony-arm64' "npm:${slot_package}@${version}"
+  node --check index.js
+}
+
+package() {
+  cd "$package_dir"
+  test ! -e "$native_binary"
+
+  node - "$slot_package" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [slotPackage, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+assert.equal(pkg.name, '@anush008/tokenizers');
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, 'index.js');
+assert.equal(pkg.optionalDependencies['@anush008/tokenizers-openharmony-arm64'], `npm:${slotPackage}@${version}`);
+const upstreamPlatforms = [
+  '@anush008/tokenizers-linux-x64-gnu',
+  '@anush008/tokenizers-linux-x64-musl',
+  '@anush008/tokenizers-win32-x64-msvc',
+  '@anush008/tokenizers-linux-arm64-gnu',
+  '@anush008/tokenizers-darwin-universal',
+  '@anush008/tokenizers-linux-arm64-musl',
+];
+for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
+assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamPlatforms.length + 1);
+JS
+}
+
+slot_openharmony_arm64_package() {
+  rm -rf "$slot_dir"
+  mkdir -p "$slot_dir"
+  cp "$target_dir/release/libanush008_tokenizers.so" "$slot_dir/$native_binary"
+  chmod 0644 "$slot_dir/$native_binary"
+  llvm-strip --strip-all "$slot_dir/$native_binary"
+  cp "$package_dir/LICENSE" "$slot_dir/LICENSE"
+
+  cat >"$slot_dir/README.md" <<'EOF'
+# anush008-tokenizers-openharmony-arm64
+
+Native N-API addon for `@anush008/tokenizers` on OpenHarmony ARM64. It is
+installed automatically as an optional dependency of
+`@ohos-npm-ports/anush008-tokenizers`.
+EOF
+  cat >"$slot_dir/package.json" <<JSON
+{
+  "version": "${version}",
+  "license": "MIT",
+  "main": "${native_binary}",
+  "files": ["${native_binary}", "README.md", "LICENSE"],
+  "os": ["openharmony"],
+  "cpu": ["arm64"]
+}
+JSON
+
+  node - "$slot_dir" "$native_binary" "$version" <<'JS'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, binary, version] = process.argv.slice(2);
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+assert.equal(pkg.version, version);
+assert.equal(pkg.main, binary);
+assert.deepEqual(pkg.os, ['openharmony']);
+assert.deepEqual(pkg.cpu, ['arm64']);
+assert.ok(pkg.files.includes(binary));
+const file = path.join(root, binary);
+const stat = fs.lstatSync(file);
+assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
+assert.equal(stat.mode & 0o111, 0);
+const bytes = fs.readFileSync(file);
+assert.deepEqual([...bytes.subarray(0, 4)], [0x7f, 0x45, 0x4c, 0x46]);
+assert.equal(bytes[4], 2);
+assert.equal(bytes[5], 1);
+assert.equal(bytes.readUInt16LE(18), 183);
+assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')));
+const addon = require(root);
+assert.equal(typeof addon.Tokenizer, 'function');
+assert.equal(typeof addon.WordLevel, 'function');
+assert.equal(typeof addon.whitespacePreTokenizer, 'function');
+JS
+}
