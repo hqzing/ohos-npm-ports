@@ -220,7 +220,6 @@ bool ReadName(napi_env env, size_t argc, napi_value* argv, std::string& name) {
 
 struct MutexData {
   int fd = -1;
-  std::string path;
   bool unnamed_active = false;
 
   ~MutexData() {
@@ -229,7 +228,6 @@ struct MutexData {
 
   void Release() {
     if (fd >= 0) {
-      if (!path.empty()) unlink(path.c_str());
       close(fd);
       fd = -1;
     }
@@ -280,7 +278,6 @@ napi_value MutexConstructor(napi_env env, napi_callback_info info) {
       return ThrowError(env, kCreateErrorMessage);
     }
     mutex->fd = fd;
-    mutex->path = path;
   }
   if (napi_wrap(env, js_this, mutex, FinalizeMutex, nullptr, nullptr) != napi_ok) {
     delete mutex;

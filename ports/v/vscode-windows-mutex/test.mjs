@@ -56,7 +56,6 @@ const finish = (line, code, action) => {
     assert.equal(await waitForCommand(), 'release');
     mutex.release();
     assert.equal(mutex.isActive(), false);
-    assert.equal(api.isActive(name), false);
     finish('RELEASED', 0);
   } else if (mode === 'crash') {
     const mutex = new api.Mutex(name);
@@ -68,6 +67,8 @@ const finish = (line, code, action) => {
     });
     setInterval(() => {}, 1000);
   } else if (mode === 'race') {
+    process.stdout.write('WAITING\\n');
+    assert.equal(await waitForCommand(), 'start');
     try {
       const mutex = new api.Mutex(name);
       assert.equal(mutex.isActive(), true);
@@ -309,7 +310,7 @@ export default async function test({
     mutex.release();
     assert.equal(mutex.isActive(), false);
     assert.equal(api.isActive(basicName), false);
-    assert.equal(existsSync(basicLock), false, 'release must remove the lock file');
+    assert.equal(lstatSync(basicLock).ino, lockStat.ino, 'release must preserve the lock file inode');
     mutex.release();
     assert.equal(mutex.isActive(), false, 'release must be idempotent');
     const recreated = new api.Mutex(basicName);
@@ -398,7 +399,7 @@ export default async function test({
     assert.deepEqual(holderExit, { code: 0, signal: null });
     children.delete(holder);
     assert.equal(api.isActive(crossName), false);
-    assert.equal(existsSync(lockFile(storeDir, crossName)), false);
+    assert.ok(lstatSync(lockFile(storeDir, crossName)).isFile(), 'release must preserve the lock file');
     const crossReacquired = new api.Mutex(crossName);
     assert.equal(crossReacquired.isActive(), true);
     crossReacquired.release();
@@ -417,40 +418,53 @@ export default async function test({
     assert.equal(crashedExit.signal, 'SIGKILL');
     children.delete(crashed);
     assert.equal(api.isActive(crashName), false, 'crashed process must release its lock');
-    assert.ok(existsSync(lockFile(storeDir, crashName)), 'crashed process leaves a stale lock file');
+    assert.ok(existsSync(lockFile(storeDir, crashName)), 'crashed process leaves an inactive lock file');
     const afterCrash = new api.Mutex(crashName);
     assert.equal(afterCrash.isActive(), true);
     afterCrash.release();
     assert.equal(api.isActive(crashName), false);
-    assert.equal(existsSync(lockFile(storeDir, crashName)), false);
+    assert.ok(lstatSync(lockFile(storeDir, crashName)).isFile(), 'reacquisition must keep the same lock file');
 
-    const raceName = 'org.ohos.port.race';
-    const racers = [];
-    for (let index = 0; index < 5; index += 1) {
-      const racer = spawnMutexChild(childScript, projectDir, raceName, 'race', {
+    for (let round = 0; round < 12; round += 1) {
+      const raceName = `org.ohos.port.race-${round}`;
+      const incumbent = spawnMutexChild(childScript, projectDir, raceName, 'hold', {
         [mutexDirEnv]: storeDir,
       });
-      racers.push(racer);
-      children.add(racer);
+      children.add(incumbent);
+      assert.equal(await incumbent.nextLine(), 'READY');
+      const racers = [];
+      for (let index = 0; index < 5; index += 1) {
+        const racer = spawnMutexChild(childScript, projectDir, raceName, 'race', {
+          [mutexDirEnv]: storeDir,
+        });
+        racers.push(racer);
+        children.add(racer);
+      }
+      for (const racer of racers) assert.equal(await racer.nextLine(), 'WAITING');
+      incumbent.send('release');
+      for (const racer of racers) racer.send('start');
+      assert.equal(await incumbent.nextLine(), 'RELEASED');
+      assert.deepEqual(await incumbent.exit, { code: 0, signal: null });
+      children.delete(incumbent);
+      const raceLines = await Promise.all(racers.map((racer) => racer.nextLine()));
+      assert.equal(raceLines.filter((line) => line === 'ACQUIRED').length, 1, raceLines.join(','));
+      assert.equal(raceLines.filter((line) => line === 'EXISTS').length, 4, raceLines.join(','));
+      const winner = racers[raceLines.indexOf('ACQUIRED')];
+      assert.equal(api.isActive(raceName), true);
+      assert.throws(
+        () => new api.Mutex(raceName),
+        (error) => error.message === 'Error mutex already exists',
+      );
+      winner.send('release');
+      assert.equal(await winner.nextLine(), 'RELEASED');
+      for (const racer of racers) {
+        const raceExit = await racer.exit;
+        assert.deepEqual(raceExit, { code: 0, signal: null });
+        children.delete(racer);
+      }
+      assert.equal(api.isActive(raceName), false);
+      assert.ok(lstatSync(lockFile(storeDir, raceName)).isFile(), 'release and reacquisition must preserve the lock file');
     }
-    const raceLines = await Promise.all(racers.map((racer) => racer.nextLine()));
-    assert.equal(raceLines.filter((line) => line === 'ACQUIRED').length, 1, raceLines.join(','));
-    assert.equal(raceLines.filter((line) => line === 'EXISTS').length, 4, raceLines.join(','));
-    const winner = racers[raceLines.indexOf('ACQUIRED')];
-    assert.equal(api.isActive(raceName), true);
-    assert.throws(
-      () => new api.Mutex(raceName),
-      (error) => error.message === 'Error mutex already exists',
-    );
-    winner.send('release');
-    assert.equal(await winner.nextLine(), 'RELEASED');
-    for (const racer of racers) {
-      const raceExit = await racer.exit;
-      assert.deepEqual(raceExit, { code: 0, signal: null });
-      children.delete(racer);
-    }
-    assert.equal(api.isActive(raceName), false);
-    assert.equal(existsSync(lockFile(storeDir, raceName)), false);
 
     const childCheck = run(
       process.execPath,
@@ -495,7 +509,8 @@ export default async function test({
         unnamedMutexes: true,
         crossProcessExclusion: true,
         crashRecovery: true,
-        concurrentCreation: 5,
+        releaseReacquireRaces: 12,
+        contendersPerRace: 5,
         storageSelection: true,
         esm: true,
       },

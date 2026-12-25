@@ -2,7 +2,7 @@
 pkgname="vscode-windows-mutex"
 upstream="@vscode/windows-mutex"
 version="0.5.3"
-revision=1
+revision=2
 source="https://registry.npmjs.org/@vscode/windows-mutex/-/windows-mutex-${version}.tgz"
 sha256="9ef3f4010e01e01f7f313ea3c154fc547c1cf418174c2d615693fbe0151e1a20"
 dist_tag="latest"
@@ -112,7 +112,7 @@ assert.throws(
 mutex.release();
 assert.equal(mutex.isActive(), false);
 assert.equal(api.isActive(name), false);
-assert.equal(fs.existsSync(lockFile), false, 'release must remove the lock file');
+assert.ok(fs.lstatSync(lockFile).isFile(), 'release must preserve the lock file inode');
 assert.ok(
   Object.keys(require.cache).some((file) => path.resolve(file) === nativePath),
   'loader must select the OpenHarmony addon',

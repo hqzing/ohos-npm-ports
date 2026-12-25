@@ -10,10 +10,11 @@ unchanged, and adds a source-built OpenHarmony arm64 N-API addon selected on
 OpenHarmony has no Windows kernel mutex namespace. The OpenHarmony addon maps
 each mutex name to a hashed lock file protected by an OS advisory `flock`
 lock. Creating a `Mutex` acquires an exclusive non-blocking lock on that file,
-`isActive(name)` probes the lock without retaining it, and `release()` or
-garbage collection unlinks the file and closes the descriptor. If a process
-exits or crashes without releasing, the kernel closes the descriptor and
-releases the lock, so the name becomes inactive and can be acquired again.
+and `isActive(name)` probes the lock without retaining it. Lock files remain
+in place so every process always locks the same inode. `release()` or garbage
+collection closes the descriptor. If a process exits or crashes without
+releasing, the kernel closes the descriptor and releases the lock, so the name
+becomes inactive and can be acquired again.
 
 Lock files are stored in the first available directory:
 
