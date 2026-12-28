@@ -62,7 +62,7 @@ An independent `publish` job, not the build job, performs the release:
 
 - It depends on `conclusion`, so no release happens if any build or consumer fails. Retry flaky failures with “Re-run failed jobs”. After a real fix is pushed, the publish list is recalculated from npm and missing versions are included automatically.
 - It downloads this run's `port-*` artifacts and publishes the exact verified tarballs without rebuilding. `--expect-sha` requires the manifest's `sourceSha` to match the current commit.
-- `NPM_TOKEN` exists only in this job and is written to a file first. Steps executing NPMBUILD never receive it.
+- The job uses the `production` environment and `id-token: write` on a GitHub-hosted runner. npm CLI authenticates with OIDC Trusted Publishing and generates provenance automatically, without an npm token or credential file. Each published package must have a trusted publisher bound to this repository, `ci.yml`, and `production`. A new npm package needs its first version published through an account with 2FA and a trusted publisher configured before subsequent CI releases.
 - Dependencies are published first, and any port failure stops the sequence. Within each port, slots are published before the main package. `--skip-existing` skips versions with identical content and fails on different content. If a dist-tag already points to a newer version, the older version is published with the `stale` tag instead of moving `latest` backward. See [Release incident handling](release-rollback.md).
 
 The manifest records `sourceSha`, `portDir`, and each package's name, version, file name, and SHA-512. Changing only `test.mjs` does not trigger a new release.

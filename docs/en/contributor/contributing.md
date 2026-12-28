@@ -63,7 +63,7 @@ Changes outside `ports/**` do not use these formats, but the one-commit rule sti
 
 ## 6. Create and update the PR
 
-Push the branch to your fork and open a PR against `main` in the community repository. Community pipelines perform builds, temporary Verdaccio validation, and cross-platform consumer tests. Your fork does not have the central repository's `NPM_TOKEN`, so it cannot run the official publish step. See [Pipelines](../maintainer/pipeline.md) for the complete checks.
+Push the branch to your fork and open a PR against `main` in the community repository. Community pipelines perform builds, temporary Verdaccio validation, and cross-platform consumer tests. Your fork does not share the community repository's Trusted Publisher relationship, so it can only dry-run the official publish step. See [Pipelines](../maintainer/pipeline.md) for the complete checks.
 
 To make further changes, use `git commit --amend` or squash commits into one, then run `git push --force-with-lease` on your source branch. Do not keep development history by adding new commits. The `PR commit count` check runs when a PR is created and whenever its source branch is updated, and fails if more than one commit is present.
 

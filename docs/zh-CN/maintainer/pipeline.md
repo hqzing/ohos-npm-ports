@@ -62,7 +62,7 @@ main push 上的发布列表按 npm 现状判定：构建矩阵里主包版本�
 
 - 它依赖 `conclusion`，所以任何一个构建或 consumer 失败，本轮都不发布。flaky 的失败用 “Re-run failed jobs” 重跑。真失败修复后再 push，发布列表按 npm 现状判定，漏发的版本会自动补上。
 - 它下载本轮上传的 `port-*` artifact，发布的是验证过的同一批 tarball，不重新构建。`--expect-sha` 要求 manifest 的 `sourceSha` 等于当前 commit。
-- `NPM_TOKEN` 只在这个 job 里，先写入文件。执行 NPMBUILD 的发布步骤环境里没有它。
+- 该 job 在 GitHub 托管 runner 上使用 `production` 环境和 `id-token: write` 权限。npm CLI 通过 OIDC Trusted Publishing 完成认证并自动生成 provenance，不需要 npm token 或凭据文件。每个发布包都必须配置与本仓库、`ci.yml` 和 `production` 绑定的 Trusted Publisher。新 npm 包需要先用具备 2FA 的账号发布首个版本并配置信任关系，后续版本才能由 CI 发布。
 - 依赖先发，任何一个 port 失败就停止。每个 port 内 slot 先发、主包最后发。发布命令带 `--skip-existing`：已存在且内容一致的版本跳过，内容不同则报错。dist-tag 已指向更新的版本时，旧版本以 `stale` tag 发布，不会把 `latest` 拨回去。详见 [发布故障处理](release-rollback.md)。
 
 

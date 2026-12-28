@@ -63,7 +63,7 @@ export PATH="$PWD/cli:$PATH"
 
 ## 6. 创建并更新 PR
 
-将分支推送到个人仓库，然后向社区仓库的 `main` 分支创建 PR。PR 的构建、临时 Verdaccio 和跨平台验证由社区仓库的流水线执行。个人仓库没有中心仓 `NPM_TOKEN`，不会进入正式发布步骤。完整门禁说明见 [流水线](../maintainer/pipeline.md)。
+将分支推送到个人仓库，然后向社区仓库的 `main` 分支创建 PR。PR 的构建、临时 Verdaccio 和跨平台验证由社区仓库的流水线执行。个人仓库不共享社区仓库的 Trusted Publisher 信任关系，只能试运行正式发布步骤。完整门禁说明见 [流水线](../maintainer/pipeline.md)。
 
 创建 PR 后如需继续修改，使用 `git commit --amend` 或将多个提交 squash 为一个，再对自己的源分支执行 `git push --force-with-lease`。不要通过追加新 commit 保留开发历史。`PR commit count` 会在创建 PR 和源分支后续推送时重新检查，超过一个 commit 就会失败。
 
