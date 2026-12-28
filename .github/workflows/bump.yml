@@ -18,7 +18,7 @@ jobs:
   discover:
     runs-on: ubuntu-latest
     outputs:
-      ports: ${{ steps.ports.outputs.ports }}
+      batches: ${{ steps.ports.outputs.batches }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -30,9 +30,9 @@ jobs:
         run: |
           if [ -n "$SELECTED" ]; then
             cli/npm-ports info "$SELECTED" >/dev/null
-            echo "ports=$(jq -cn --arg port "$SELECTED" '[$port]')" >> "$GITHUB_OUTPUT"
+            echo "batches=$(node .github/scripts/bump-matrix.mjs "$SELECTED")" >> "$GITHUB_OUTPUT"
           else
-            echo "ports=$(cli/npm-ports list | jq -R -s -c 'split("\n")[:-1]')" >> "$GITHUB_OUTPUT"
+            echo "batches=$(cli/npm-ports list | node .github/scripts/bump-matrix.mjs)" >> "$GITHUB_OUTPUT"
           fi
 
   bump:
@@ -42,7 +42,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        port: ${{ fromJson(needs.discover.outputs.ports) }}
+        batch: ${{ fromJson(needs.discover.outputs.batches) }}
     steps:
       - uses: actions/create-github-app-token@v3
         id: app-token
@@ -60,7 +60,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Bump one port and create a PR unless one is already open
+      - name: Bump each port in the batch and create PRs unless already open
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: cli/npm-ports bump-pr "${{ matrix.port }}"
+          PORTS: ${{ toJson(matrix.batch.ports) }}
+        run: |
+          failures=0
+          for port in $(jq -r '.[]' <<<"$PORTS"); do
+            cli/npm-ports bump-pr "$port" || failures=1
+          done
+          exit "$failures"

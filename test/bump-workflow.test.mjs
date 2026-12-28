@@ -16,7 +16,7 @@ test('resource metadata stays compatible with the macOS Bash 3.2 runtime', () =>
 
 test('bump uses the single-port command without a third-party PR action', () => {
   assert.doesNotMatch(bump, /peter-evans|create-pull-request/);
-  assert.match(bump, /cli\/npm-ports bump-pr "\$\{\{ matrix\.port \}\}"/);
+  assert.match(bump, /cli\/npm-ports bump-pr "\$port"/);
   assert.match(bump, /max-parallel: 4/);
   assert.match(bump, /fail-fast: false/);
 });
@@ -39,7 +39,7 @@ test('GitHub App creates bump PRs that trigger CI automatically', () => {
     assert.doesNotMatch(workflow, /AI_BUMP_PUSH_TOKEN/);
   }
   assert.match(bump, /token: \$\{\{ steps\.app-token\.outputs\.token \}\}/);
-  assert.match(bump, /run: cli\/npm-ports bump-pr "\$\{\{ matrix\.port \}\}"\s*$/m);
+  assert.match(bump, /cli\/npm-ports bump-pr "\$port" \|\| failures=1/);
 });
 
 test('first-time external contributors need approval before full builds', () => {
@@ -67,10 +67,14 @@ test('conclusion covers the build, approval and all five consumer platforms', ()
   assert.match(conclusion, /if: always\(\)/);
 });
 
-test('selected bump writes a keyed matrix array', () => {
-  assert.match(bump, /echo "ports=\$\(jq -cn --arg port "\$SELECTED" '\[\$port\]'/);
-  assert.doesNotMatch(bump, /\{ports:\[\$port\]\}/);
-  assert.doesNotMatch(bump, /^\s*jq .*GITHUB_OUTPUT/m);
+test('bump uses bounded batches with independent port failures', () => {
+  assert.match(bump, /batches: \$\{\{ steps\.ports\.outputs\.batches \}\}/);
+  assert.match(bump, /batch: \$\{\{ fromJson\(needs\.discover\.outputs\.batches\) \}\}/);
+  assert.match(bump, /echo "batches=\$\(node \.github\/scripts\/bump-matrix\.mjs "\$SELECTED"\)/);
+  assert.match(bump, /PORTS: \$\{\{ toJson\(matrix\.batch\.ports\) \}\}/);
+  assert.match(bump, /for port in \$\(jq -r '\.\[\]' <<<"\$PORTS"\)/);
+  assert.match(bump, /cli\/npm-ports bump-pr "\$port" \|\| failures=1/);
+  assert.doesNotMatch(bump, /matrix\.port|outputs\.ports\b/);
 });
 
 test('bump does not publish to the npm registry', () => {

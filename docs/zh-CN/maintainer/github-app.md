@@ -41,7 +41,9 @@ bump 和 AI 修复工作流使用 GitHub App 创建、更新 PR。GitHub 为防�
 `bump.yml` 的每个矩阵任务通过 `actions/create-github-app-token` 生成短期 App Token，用它 checkout、推送和创建 PR。命令为：
 
 ```sh
-cli/npm-ports bump-pr "${{ matrix.port }}"
+for port in $(jq -r '.[]' <<<"${{ toJson(matrix.batch.ports) }}"); do
+  cli/npm-ports bump-pr "$port" || failures=1
+done
 ```
 
 `ai-repair.yml` 只在维护者添加 `request-ai-repair` 标签后运行。准备阶段生成一个仅有 Contents 只读和 Pull requests 写权限的 App Token，专门用于移除标签，使标签操作与后续提交统一显示为 `ohos-npm-ports-automation[bot]`。默认 `GITHUB_TOKEN` 继续用于 PR 校验和 Actions 日志读取，不要求 App 增加 Actions 权限。
