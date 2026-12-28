@@ -41,7 +41,9 @@ An Installation ID is not needed. Never write the private key or API key to the 
 Each matrix job in `bump.yml` creates a short-lived App Token with `actions/create-github-app-token` and uses it for checkout, push, and PR creation:
 
 ```sh
-cli/npm-ports bump-pr "${{ matrix.port }}"
+for port in $(jq -r '.[]' <<<"${{ toJson(matrix.batch.ports) }}"); do
+  cli/npm-ports bump-pr "$port" || failures=1
+done
 ```
 
 `ai-repair.yml` runs only after a maintainer adds `request-ai-repair`. During preparation, it creates an App Token with Contents read and Pull requests write permissions solely for removing the label. This makes label removal and subsequent commits appear as `ohos-npm-ports-automation[bot]`. The default `GITHUB_TOKEN` continues to validate PRs and read Actions logs, so the App does not need Actions permission.
