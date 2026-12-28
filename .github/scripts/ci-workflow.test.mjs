@@ -128,13 +128,14 @@ test('publish uploads the tarballs verified in this run, in dependency order', (
   assert.match(command, /No versions are missing from npm/);
 });
 
-test('the npm token is written only for the community repository and absent from NPMBUILD', () => {
+test('publish uses Trusted Publishing without npm credentials', () => {
   const publish = job('publish');
-  const credentials = step('Write npm credentials', publish);
-  assert.match(credentials, /if: github\.repository == 'ohos-node\/ohos-npm-ports'/);
-  assert.match(credentials, /NPM_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
-  assert.doesNotMatch(step('Publish verified tarballs', publish), /NPM_TOKEN|NODE_AUTH_TOKEN/);
-  assert.equal([...workflow.matchAll(/secrets\.NPM_TOKEN/g)].length, 1);
+  assert.match(publish, /environment: production/);
+  assert.match(publish, /contents: read/);
+  assert.match(publish, /actions: read/);
+  assert.match(publish, /id-token: write/);
+  assert.doesNotMatch(publish, /Write npm credentials|NPM_TOKEN|NODE_AUTH_TOKEN|NPM_CONFIG_USERCONFIG|_authToken/);
+  assert.doesNotMatch(workflow, /secrets\.NPM_TOKEN/);
 });
 
 test('conclusion does not wait for publish, so pull requests can require it', () => {

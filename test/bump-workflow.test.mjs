@@ -52,10 +52,11 @@ test('first-time external contributors need approval before full builds', () => 
   assert.match(ci, /needs: \[detect-changes, external-build-approval\]/);
 });
 
-test('PRs build before review and only main can publish', () => {
+test('PRs build before review and only the community repository publishes', () => {
   assert.doesNotMatch(ci, /environment: full-ci/);
   assert.match(ci, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(ci, /github\.repository == 'ohos-node\/ohos-npm-ports'/);
+  assert.match(ci, /GITHUB_REPOSITORY" != "ohos-node\/ohos-npm-ports"/);
+  assert.match(ci, /args\+=\(--dry-run\)/);
 });
 
 test('conclusion covers the build, approval and all five consumer platforms', () => {

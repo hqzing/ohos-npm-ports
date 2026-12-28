@@ -504,7 +504,7 @@ jobs:
             console.log("All required build and consumer checks passed");
           '
 
-  # The only job with npm credentials: after a green conclusion, publish the exact tarballs verified in this run
+  # Publish verified artifacts through npm Trusted Publishing after a green conclusion
   publish:
     needs: [detect-changes, conclusion]
     if: >
@@ -514,6 +514,11 @@ jobs:
       needs.detect-changes.outputs.publish != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     steps:
       - uses: actions/setup-node@v7
         with:
@@ -525,18 +530,9 @@ jobs:
           pattern: port-*
           path: .port-artifacts
           github-token: ${{ github.token }}
-      # Store credentials only in a file; steps executing NPMBUILD do not receive them in their environment
-      - name: Write npm credentials
-        if: github.repository == 'ohos-node/ohos-npm-ports'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          umask 077
-          printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/publish.npmrc"
       # Publish dependencies first and stop on any port failure. Already published versions are skipped on reruns
       - name: Publish verified tarballs
         env:
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/publish.npmrc
           PUBLISH_ORDER: ${{ needs.detect-changes.outputs.publish-order }}
         run: |
           args=(--skip-existing --expect-sha "$GITHUB_SHA")
