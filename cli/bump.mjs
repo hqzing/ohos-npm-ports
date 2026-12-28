@@ -35,7 +35,11 @@ function latestVersion(port, data) {
 
 export async function downloadSha256(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
-  if (!response.ok) throw new Error(`Source download failed (${response.status}): ${url}`);
+  if (!response.ok) {
+    const error = new Error(`Source download failed (${response.status}): ${url}`);
+    error.status = response.status;
+    throw error;
+  }
   const data = Buffer.from(await response.arrayBuffer());
   return createHash('sha256').update(data).digest('hex');
 }
@@ -67,8 +71,8 @@ function baseVersion(version) {
   return `${major}.${minor}.${patch}`;
 }
 
-function replaceVersionReference(source, version) {
-  return source.replaceAll('${version%%-*}', baseVersion(version))
+function replaceVersionReference(source, version, preservePrerelease = false) {
+  return source.replaceAll('${version%%-*}', preservePrerelease ? version : baseVersion(version))
     .replace(/\$\{version\}|\$version(?![A-Za-z0-9_])/g, version);
 }
 
@@ -144,8 +148,15 @@ async function changeFor(port, registry, metadataFor, download, manifestFor) {
     fields[field] = compareSemver(candidate, current) < 0 ? current : candidate;
   }
   const hashes = new Map();
-  const shaFor = (url) => {
-    if (!hashes.has(url)) hashes.set(url, Promise.resolve(download(url)));
+  const shaFor = (url, fallbackUrl = '') => {
+    if (!hashes.has(url)) hashes.set(url, (async () => {
+      try {
+        return await download(url);
+      } catch (error) {
+        if (error.status !== 404 || !fallbackUrl) throw error;
+        return download(fallbackUrl);
+      }
+    })());
     return hashes.get(url);
   };
   let source;
@@ -163,9 +174,16 @@ async function changeFor(port, registry, metadataFor, download, manifestFor) {
     if (!hasResourceReference(declaration.url, fields)) continue;
     const current = port.resources.find(({ name }) => name === declaration.name);
     if (!current) throw new Error(`resource metadata is missing ${declaration.name}`);
-    let url = replaceVersionReference(declaration.url, version);
-    for (const [field, value] of Object.entries(fields)) url = replaceFieldReference(url, field, value);
-    resources.push({ name: declaration.name, url, sha256: await shaFor(url) });
+    let url = declaration.url.replaceAll('${pkgname}', port.pkgname);
+    let fallbackUrl = declaration.url.includes('${version%%-*}') && parseSemver(version).prerelease.length > 0
+      ? replaceVersionReference(url, version, true)
+      : '';
+    url = replaceVersionReference(url, version);
+    for (const [field, value] of Object.entries(fields)) {
+      url = replaceFieldReference(url, field, value);
+      if (fallbackUrl) fallbackUrl = replaceFieldReference(fallbackUrl, field, value);
+    }
+    resources.push({ name: declaration.name, url, sha256: await shaFor(url, fallbackUrl) });
   }
   return { version, revision: '1', source, sha256, resources, fields };
 }
