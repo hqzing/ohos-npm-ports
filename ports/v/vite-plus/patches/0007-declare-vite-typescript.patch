@@ -1,18 +1,30 @@
 --- a/vite/packages/vite/package.json
 +++ b/vite/packages/vite/package.json
-@@ -78,2 +78,3 @@
+@@ -76,6 +76,7 @@
+     "tinyglobby": "^0.2.17"
+   },
    "devDependencies": {
 +    "typescript": "catalog:",
-     "@babel/parser": "^7.29.9",
+     "@babel/parser": "^7.29.21",
+     "@jridgewell/remapping": "^2.3.5",
+     "@jridgewell/sourcemap-codec": "^1.6.0",
 --- a/packages/prompts/package.json
 +++ b/packages/prompts/package.json
-@@ -34,2 +34,3 @@
+@@ -32,6 +32,7 @@
+     "sisteransi": "^2.0.0"
+   },
    "devDependencies": {
 +    "typescript": "catalog:",
      "fast-string-width": "^3.0.0",
+     "fast-wrap-ansi": "^0.2.0",
+     "is-unicode-supported": "^2.0.0",
 --- a/packages/cli/package.json
 +++ b/packages/cli/package.json
-@@ -365,2 +365,3 @@
+@@ -373,6 +373,7 @@
+     "vitest": "catalog:"
+   },
    "devDependencies": {
 +    "typescript": "catalog:",
+     "@cloudflare/oxlint-config": "catalog:",
      "@emnapi/core": "catalog:",
+     "@emnapi/runtime": "catalog:",

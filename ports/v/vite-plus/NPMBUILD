@@ -1,27 +1,26 @@
 #!/usr/bin/env bash
 pkgname="vite-plus"
 upstream="vite-plus"
-version="1.6.0"
+version="1.12.0"
 revision=1
 source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
-sha256="10c1a4fe42b04678b37ceddf651a59395de390ebdeda897fc9e6eb065baa7ec6"
+sha256="424a19b571a65dbf61b541fdc7035d6f4c08991ebcc58f88e5e6c102a6bb0d03"
 resource "upstream" \
   "https://github.com/voidzero-dev/${pkgname}/archive/refs/tags/v${version}.tar.gz" \
-  "8bb73c2ff33523675c66e9d87d8694754e4def7d7bbaff2ee95f274fb48de946"
+  "1917e31c00add4918a56d9c502c29f36d9af2aa67edfeafce91fbfee7cf8dbc8"
 dist_tag="latest"
 
 packages=(
   "build/vite-plus-${version}"
 )
-vite_task_rev="40cb9cac46bddbf8aa5ce5373df1a6a1980acc38"
 binding="binding/${pkgname}.openharmony-arm64.node"
-rust_channel="nightly-2026-08-02"
+vite_task_commit="dcb0254a24fc47990605f331be952e5bfc3e1162"
+rust_channel="1.100.1"
 rust_toolchain="${rust_channel}-aarch64-unknown-linux-ohos"
 pnpm_version="10"
 work_dir="$NPMBUILD_DIR"
 stage_dir="$NPMBUILD_WORK_DIR/stage"
 output_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
-vite_task_dir="${stage_dir}/vite-task"
 
 prepare() {
   echo "=== deps: brew rustup/cmake/openssl@3/zlib, npm pnpm ==="
@@ -29,23 +28,17 @@ prepare() {
   brew install -y rustup cmake openssl@3 zlib
   npm install -g "pnpm@${pnpm_version}"
 
-  echo "=== fetch: 官方 tgz + v${version} 源树 + vite-task ==="
+  echo "=== fetch: 官方 tgz + v${version} 源树 ==="
   rm -rf "${stage_dir}"
   mkdir -p "${stage_dir}"
   cd "${stage_dir}"
 
   extract_source "${stage_dir}/tgz"
   extract_resource "upstream" "${stage_dir}/src"
-
-  if [ ! -d "${vite_task_dir}/.git" ]; then
-    git clone -q https://github.com/voidzero-dev/vite-task.git "${vite_task_dir}"
-    git -C "${vite_task_dir}" fetch -q --depth 1 origin "${vite_task_rev}"
-    git -C "${vite_task_dir}" checkout -q "${vite_task_rev}"
-  fi
 }
 
 build() {
-  echo "=== build: 源树打 patch + vite-task 闸门 + 交叉编译 binding ==="
+  echo "=== build: 源树打 patch + 交叉编译 binding ==="
 
   cd "${stage_dir}/src"
   patch -p1 <"${work_dir}/patches/0002-remove-package-manager-pin.patch"
@@ -53,16 +46,6 @@ build() {
     echo "ERROR: 0002 did not remove packageManager" >&2
     exit 1
   fi
-  patch -p1 <"${work_dir}/patches/0003-enable-local-vite-task-patch-section.patch"
-  if ! grep -q '^\[patch\."https://github.com/voidzero-dev/vite-task.git"\]$' Cargo.toml; then
-    echo "ERROR: 0003 did not enable the vite-task [patch] section" >&2
-    exit 1
-  fi
-  if grep -q '^vt = { path = ' Cargo.toml; then
-    echo "ERROR: 0003 must not patch vt onto a path" >&2
-    exit 1
-  fi
-
   export NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false
   export npm_config_manage_package_manager_versions=false
 
@@ -87,14 +70,6 @@ build() {
     export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
   fi
 
-  cd "${vite_task_dir}"
-  patch -p1 <"${work_dir}/patches/0004-fspy-ohos-exemption.patch"
-  if [ "$(grep -c 'not(target_env = "ohos")' crates/fspy_preload_unix/src/lib.rs)" -ne 4 ]; then
-    echo "ERROR: 0004 did not add the ohos exemption" >&2
-    exit 1
-  fi
-  cd "${stage_dir}/src"
-
   patch -p1 <"${work_dir}/patches/0005-add-ohos-port-overrides.patch"
   if ! grep -q -- "- '@ohos-npm-ports/\*'" pnpm-workspace.yaml; then
     echo "ERROR: 0005 did not add the port scope to minimumReleaseAgeExclude" >&2
@@ -105,6 +80,29 @@ build() {
   patch -p1 <"${work_dir}/patches/0007-declare-vite-typescript.patch"
 
   pnpm install --no-frozen-lockfile
+
+  echo "=== prebuild: vt_client_napi for OpenHarmony ==="
+  cargo metadata --format-version 1 --filter-platform aarch64-unknown-linux-ohos >/dev/null
+  vt_prebuilt_file=$(ls -d "${CARGO_HOME}"/git/checkouts/vite-task-*/"${vite_task_commit:0:7}"/crates/vt/prebuilt.txt | head -1)
+  if [ ! -f "${vt_prebuilt_file}" ]; then
+    echo "ERROR: vite-task vt prebuilt manifest not found" >&2
+    exit 1
+  fi
+  vt_checkout="${vt_prebuilt_file%/crates/vt/prebuilt.txt}"
+  vt_prebuilt_dir="${stage_dir}/vt-prebuilt"
+  mkdir -p "${vt_prebuilt_dir}"
+  (
+    cd "${vt_checkout}"
+    CARGO_TARGET_DIR="${stage_dir}/vt-target" \
+      cargo build --locked -p vt_client_napi --target aarch64-unknown-linux-ohos --release
+  )
+  cp "${stage_dir}/vt-target/aarch64-unknown-linux-ohos/release/libvt_client_napi.so" \
+    "${vt_prebuilt_dir}/vt-client-napi-aarch64-linux-ohos.node"
+  vt_client_sha256=$(sha256sum "${vt_prebuilt_dir}/vt-client-napi-aarch64-linux-ohos.node" | awk '{print $1}')
+  printf 'aarch64-unknown-linux-ohos %s https://github.com/voidzero-dev/vite-task/releases/download/prebuilt-e551e4071492ff8558eed5aa3e86c9b61c64a0dc/vt-client-napi-aarch64-linux-ohos.node\n' \
+    "${vt_client_sha256}" >>"${vt_prebuilt_file}"
+  export VITE_TASK_PREBUILT_DIR="${vt_prebuilt_dir}"
+
   pnpm build
 
   test -f "packages/cli/${binding}" || {
@@ -112,13 +110,9 @@ build() {
     exit 1
   }
   cargo metadata --format-version 1 --filter-platform aarch64-unknown-linux-ohos >"${stage_dir}/cargo-metadata.json"
-  node - "${stage_dir}/cargo-metadata.json" "${vite_task_dir}" <<'NODE'
+  node - "${stage_dir}/cargo-metadata.json" <<'NODE'
 const assert = require("node:assert/strict");
-const { resolve } = require("node:path");
 const metadata = require(process.argv[2]);
-const preload = metadata.packages.filter(p => p.name === "fspy_preload_unix");
-assert.equal(preload.length, 1);
-assert.equal(preload[0].manifest_path, resolve(process.argv[3], "crates/fspy_preload_unix/Cargo.toml"));
 for (const name of ["fspy", "vt", "vt_path", "vt_str", "vt_workspace"]) {
   const packages = metadata.packages.filter(p => p.name === name);
   assert.ok(packages.length, name);
@@ -134,7 +128,7 @@ for (const node of metadata.resolve.nodes) {
     assert.ok(pkg.source?.startsWith("git+https://github.com/voidzero-dev/vite-task.git"), pkg.name);
   }
 }
-console.log("OK: only preload is patched; consuming vite-task crates remain on git");
+console.log("OK: consuming vite-task crates resolve from git");
 NODE
 }
 
@@ -144,9 +138,10 @@ package() {
   rm -rf "${output_dir}"
   cp -a "${stage_dir}/tgz" "${output_dir}"
   cd "${output_dir}"
-  patch -p1 <"${work_dir}/patches/0006-fix-core-version.patch"
 
   cp "${stage_dir}/src/packages/cli/${binding}" "${binding}"
+  manifest_set_dependency optionalDependencies package.json '@rolldown/binding-openharmony-arm64' 1.5.1
+  grep -q '"@rolldown/binding-openharmony-arm64": "1.5.1"' package.json
 
   grep -q "process.platform === 'openharmony'" binding/index.cjs
   grep -q "require('./${pkgname}.openharmony-arm64.node')" binding/index.cjs

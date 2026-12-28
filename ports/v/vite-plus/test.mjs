@@ -6,28 +6,55 @@ import { runInNewContext } from 'node:vm';
 
 function verifyCoreResolution(root, mode, version, revision) {
   const source = readFileSync(resolve(root, 'dist/bin.js'), 'utf8');
-  const start = source.indexOf('function resolveCore(');
-  assert.notEqual(start, -1);
-  const implementation = source.slice(start, source.indexOf('\n}', start) + 2);
+  const resolveStart = source.indexOf('function resolveCore(');
+  assert.notEqual(resolveStart, -1);
+  const implementation = source.slice(resolveStart, source.indexOf('\n}', resolveStart) + 2);
+  const aliasStart = source.indexOf('function readAliasCoreVersion(');
+  assert.notEqual(aliasStart, -1);
+  const aliasImplementation = source.slice(aliasStart, source.indexOf('\n}', aliasStart) + 2);
+  const cliManifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+  const aliasSpec = cliManifest.dependencies?.vite;
+  assert.match(aliasSpec ?? '', /^npm:@voidzero-dev\/vite-plus-core@/);
+  const coreVersion = aliasSpec.slice('npm:@voidzero-dev/vite-plus-core@'.length);
+  assert.ok(coreVersion);
   const prerelease = `${version}-beta.1`;
   for (const platform of ['openharmony', 'linux', 'darwin', 'win32']) {
-    for (const [name, packageVersion, expected] of [
-      ['@ohos-npm-ports/vite-plus', `${version}-${revision}`, version],
-      ['@ohos-npm-ports/vite-plus', `${prerelease}-${revision}`, prerelease],
-      ['vite-plus', version, version],
-      ['vite-plus', prerelease, prerelease],
+    for (const [name, packageVersion] of [
+      ['@ohos-npm-ports/vite-plus', `${version}-${revision}`],
+      ['@ohos-npm-ports/vite-plus', `${prerelease}-${revision}`],
+      ['vite-plus', version],
+      ['vite-plus', prerelease],
     ]) {
       if (mode === 'baseline' && name.startsWith('@ohos-npm-ports/')) continue;
       const checks = [];
-      const fn = runInNewContext(`(${implementation.replace('import.meta.url', '"cli"')})`, {
+      const manifests = {
+        'vite-plus/package.json': {
+          name,
+          version: packageVersion,
+          dependencies: { vite: `npm:@voidzero-dev/vite-plus-core@${coreVersion}` },
+        },
+      };
+      const context = {
         process: { platform, cwd: () => '/project' },
         createRequire: () => ({ resolve: value => value }),
-        readFileSync: () => JSON.stringify({ name, version: packageVersion }),
-        checkCoreVersion: (_, value) => checks.push(value),
+        readJsonFile: value => {
+          assert.ok(Object.hasOwn(manifests, value), `Unexpected manifest read: ${value}`);
+          return manifests[value];
+        },
+        coreAliasVersion: spec => spec?.startsWith('npm:@voidzero-dev/vite-plus-core@')
+          ? spec.slice('npm:@voidzero-dev/vite-plus-core@'.length)
+          : undefined,
+        isObjectValue: value => typeof value === 'object' && value !== null && !Array.isArray(value),
+        checkCoreVersion: (_, value) => {
+          checks.push(value);
+          return coreVersion;
+        },
         checkProjectCoreVersion: (_, __, value) => checks.push(value),
-      });
+      };
+      context.readAliasCoreVersion = runInNewContext(`(${aliasImplementation})`, context);
+      const fn = runInNewContext(`(${implementation.replace('import.meta.url', '"cli"')})`, context);
       assert.equal(fn('/pack'), 'vite/pack');
-      assert.deepEqual(checks, [expected, expected], platform);
+      assert.deepEqual(checks, [coreVersion, coreVersion], platform);
     }
   }
 }
