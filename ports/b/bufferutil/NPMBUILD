@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 pkgname="bufferutil"
 upstream="bufferutil"
-version="4.2.0"
+version="4.3.0"
 revision=1
 dist_tag="latest"
 
@@ -9,10 +9,10 @@ packages=(
   "build/bufferutil-${version}"
 )
 source="https://github.com/websockets/bufferutil/archive/refs/tags/v${version}.tar.gz"
-sha256="0e6c349def04bfea40fc09aec833ca55da616d8bc29f71f107c00955323e5a50"
+sha256="2d4da7a42f7e4862f4d5ca752bb31066ebd59ab62a1ea73b431964f67080be70"
 resource "npm" \
   "https://registry.npmjs.org/bufferutil/-/bufferutil-${version}.tgz" \
-  "5188503861441cf6431dc8343e63c677605c19cd3b1cf8b19c4fb381ce4a9094"
+  "eec8c1d0abc560d086577a04498737e37fb0b37f2a51a61f7ff8b6ae7c995109"
 
 build() {
   # 准备源码
