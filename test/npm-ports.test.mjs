@@ -499,7 +499,7 @@ test('bump updates only source and resource declarations', async (t) => {
     'source="https://registry.npmjs.org/demo/-/demo-${version}.tgz"',
     `sha256="${'a'.repeat(64)}"`,
     'resource "source_archive" \\',
-    '  "https://github.com/example/demo/archive/v${version}.tar.gz" \\',
+    '  "https://github.com/example/${pkgname}/archive/v${version}.tar.gz" \\',
     `  "${'b'.repeat(64)}"`,
     'resource "pinned_tool" \\',
     '  "https://example.com/tool-0.1.0.tar.gz" \\',
@@ -587,6 +587,50 @@ test('bump maps npm prerelease versions to source tag versions', async (t) => {
     'https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v0.25.0',
     'https://registry.npmjs.org/tsrs/-/tsrs-0.25.0-ts7.1.0-beta.tgz',
   ]);
+});
+
+test('bump falls back to the full prerelease source tag when the stable tag is missing', async (t) => {
+  const { root, dir } = fixture(t);
+  const portFile = join(dir, 'NPMBUILD');
+  const declarations = [
+    'source="https://registry.npmjs.org/tsrs/-/tsrs-${version}.tgz"',
+    `sha256="${'a'.repeat(64)}"`,
+    'resource "source_tag" \\',
+    '  "https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v${version%%-*}" \\',
+    `  "${'b'.repeat(64)}"`,
+    '',
+  ].join('\n');
+  writeFileSync(portFile, readFileSync(portFile, 'utf8')
+    .replace('version="1.2.3"', 'version="7.0.0"')
+    .replace('build() { :; }', `${declarations}\nbuild() { :; }`));
+  const port = loadPort(root, dir);
+  const downloads = [];
+  const changed = await bumpPorts(root, [port], {
+    write: true,
+    metadata: async () => ({ 'dist-tags': { latest: '7.1.0-beta.tsrs1' } }),
+    download: async (url) => {
+      downloads.push(url);
+      if (url === 'https://registry.npmjs.org/tsrs/-/tsrs-7.1.0-beta.tsrs1.tgz') return 'd'.repeat(64);
+      if (url === 'https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v7.1.0-beta.tsrs1') return 'e'.repeat(64);
+      if (url === 'https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v7.1.0') {
+        const error = new Error(`Source download failed (404): ${url}`);
+        error.status = 404;
+        throw error;
+      }
+      throw new Error(`Unexpected download: ${url}`);
+    },
+  });
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].resources[0].sha256, 'e'.repeat(64));
+  assert.deepEqual(downloads, [
+    'https://registry.npmjs.org/tsrs/-/tsrs-7.1.0-beta.tsrs1.tgz',
+    'https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v7.1.0',
+    'https://codeload.github.com/oxc-project/tsrs/tar.gz/refs/tags/v7.1.0-beta.tsrs1',
+  ]);
+  const text = readFileSync(portFile, 'utf8');
+  assert.match(text, /version="7.1.0-beta.tsrs1"/);
+  assert.match(text, /refs\/tags\/v\$\{version%%-\*\}/);
+  assert.doesNotMatch(text, /source_version/);
 });
 
 test('bump derives dependent versions from the upstream manifest', async (t) => {
