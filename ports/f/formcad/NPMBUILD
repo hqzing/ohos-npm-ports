@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="formcad"
 upstream="formcad"
-version="0.36.1"
+version="0.43.0"
 revision=1
 source="https://registry.npmjs.org/formcad/-/formcad-${version}.tgz"
-sha256="479264f7e17538f9d3b4c1d8347da0aa2909984a7643b256686db1afe3bac769"
+sha256="c0e5dbe5b0ca4a45cb0f001bfde5d335e28fd2765e70aae526b88876866bd4df"
 resource "upstream_source" \
   "https://codeload.github.com/phil65/formcad/tar.gz/refs/tags/v${version}" \
-  "cfb7980bbff18befcc474b3d9185d8c36cc7c2157caf285aae7085c09257cfff"
+  "11c18c1f6a2355d7d2f5b2b857c4f9ec79e68ca33e986f9a2219b751e5f541bd"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
