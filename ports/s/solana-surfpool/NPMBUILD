@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="solana-surfpool"
 upstream="@solana/surfpool"
-version="1.11.0"
+version="1.12.0"
 revision=1
 source="https://registry.npmjs.org/@solana/surfpool/-/surfpool-${version}.tgz"
-sha256="751c0d7c4656ff5c225aa7d08426f1944a3b0f1f59bfd99547d600b5b84eefbf"
+sha256="f19c71e8c548f0e15feed2fd6d63959dfa6f051907b41904262de9d366e835ec"
 resource "upstream_source" \
   "https://codeload.github.com/solana-foundation/surfpool/tar.gz/refs/tags/v${version}" \
-  "0a3a8a8ec43b62135ebea03f3f0f72cc44259a9a6f4a7b8122eecf112ede1547"
+  "a74e467d02353ede9c8d43eda0afc121ccb221565b6f8a1e9d10b74d04dea9d7"
 resource "agave_fs" \
   "https://static.crates.io/crates/agave-fs/agave-fs-4.3.2.crate" \
   "0f928ec576905aec2d5c3f8a7e1435a729078d5a6c6708c43cd8e904d757c523"
