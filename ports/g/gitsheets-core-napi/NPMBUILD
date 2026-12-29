@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="gitsheets-core-napi"
 upstream="@gitsheets/core-napi"
-version="0.15.0"
+version="0.17.0"
 revision=1
 source="https://registry.npmjs.org/@gitsheets/core-napi/-/core-napi-${version}.tgz"
-sha256="978f4f9d70e383b8c052d02bac52c5174d65862b1d729a52a1ed31935e4edbda"
+sha256="df2f4a51d83f76ba8edd40eb533e2e1dcf3fe2f30fef932b3fe56ba4aecf5aa2"
 resource "upstream_source" \
   "https://codeload.github.com/JarvusInnovations/gitsheets/tar.gz/refs/tags/core-napi-v${version}" \
-  "ccae7d0c68f12e10ac3b59a2770bbd84153688d3dcd1fbadc623481b15104ee6"
+  "5d854b00935ce5d1f447613bc280064fe4487116006f4c546813759f7e52315d"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
