@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="gjsify-node-gi"
 upstream="@gjsify/node-gi"
-version="0.64.73"
+version="0.66.5"
 revision=1
 source="https://registry.npmjs.org/@gjsify/node-gi/-/node-gi-${version}.tgz"
-sha256="d41f2552ef924d31435e62bb456773d5d3aa403ad18bdbe79adbe3ec4793f8d3"
+sha256="ce3428918f77ed21ec4f47584f258f0a4dbf322ebf5befb9839947e26a94a306"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -89,7 +89,7 @@ package() {
   test ! -d node_modules
   test ! -e package-lock.json
 
-  for platform in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+  for platform in darwin-arm64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
     test -s "prebuilds/${platform}/node_gi.node"
   done
   if find prebuilds -type l | grep -q .; then
@@ -122,7 +122,6 @@ assert.deepEqual(pkg.gjsify?.platforms, [
   'linux-x64',
   'linux-arm64',
   'darwin-arm64',
-  'darwin-x64',
   'win32-x64',
   'win32-arm64',
   'openharmony-arm64',

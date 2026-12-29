@@ -1,6 +1,6 @@
 --- a/gtk-runtime.js
 +++ b/gtk-runtime.js
-@@ -165,6 +165,7 @@
+@@ -166,6 +166,7 @@
      linux: 'system',
      win32: 'bundle',
      darwin: 'bundle',
@@ -8,7 +8,7 @@
  });
 
  /**
-@@ -774,14 +775,17 @@
+@@ -793,14 +794,17 @@
   *     the addon loaded; re-asserted here for child processes + the runtime
   *     g_module_open of typelib backers. Windows re-reads PATH per LoadLibrary, so no
   *     launch-time capture applies (see the package README).
@@ -28,7 +28,7 @@
      if (gtkSource() !== 'bundle') return null; // the policy chose the host's GTK
 
      const bundle = resolveGtkRuntimeBundle();
-@@ -798,7 +802,7 @@
+@@ -817,7 +821,7 @@
          if (!existing.split(';').filter(Boolean).includes(bundle.libDir)) {
              process.env.PATH = existing ? `${bundle.libDir};${existing}` : bundle.libDir;
          }
