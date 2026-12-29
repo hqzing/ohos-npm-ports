@@ -1,7 +1,27 @@
+diff --git a/dist/native-target.js b/dist/native-target.js
+--- a/dist/native-target.js
++++ b/dist/native-target.js
+@@ -121,11 +121,14 @@
+     return false;
+ }
+ export function isNativePlatform() {
+-    return ["darwin", "linux", "win32", "freebsd"].includes(process.platform)
+-        && ["x64", "arm64"].includes(process.arch);
++    return (["darwin", "linux", "win32", "freebsd"].includes(process.platform)
++        && ["x64", "arm64"].includes(process.arch))
++        || (process.platform === "openharmony" && process.arch === "arm64");
+ }
+ export function nativeTargetLabel() {
+     const { platform, arch } = process;
++    if (platform === "openharmony" && arch === "arm64")
++        return "openharmony-arm64";
+     const suffix = platform === "linux" ? (isMusl() ? "-musl" : "-gnu") : platform === "win32" ? "-msvc" : "";
+     return `${platform}-${arch}${suffix}`;
+ }
 diff --git a/dist/native.js b/dist/native.js
 --- a/dist/native.js
 +++ b/dist/native.js
-@@ -39,10 +39,15 @@
+@@ -39,6 +39,11 @@
          return { reason: "load-failed", code: "UNKNOWN" };
      }
  }
@@ -11,43 +31,14 @@ diff --git a/dist/native.js b/dist/native.js
 +    return `@openclaw/proc-safe-${target}`;
 +}
  /** Read cached diagnostics without loading native code. */
- export function getNativeDiagnostic() {
-     const selected = target();
--    const packageName = selected === undefined ? undefined : `@openclaw/proc-safe-${selected}`;
-+    const packageName = selected === undefined ? undefined : nativePackageForTarget(selected);
-     const manifest = require("../package.json");
-     return {
-         ...loadOutcome,
-@@ -171,10 +176,13 @@
-         return selectedTarget;
-     const { platform, arch } = process;
-     const suffix = platform === "linux" ? `-${isMusl() ? "musl" : "gnu"}` : platform === "win32" ? "-msvc" : "";
--    targetDescription = `${platform}-${arch}${suffix}`;
-+    targetDescription = platform === "openharmony" && arch === "arm64" ? "openharmony-arm64" : `${platform}-${arch}${suffix}`;
-     if ((arch === "x64" || arch === "arm64") && ["darwin", "freebsd", "win32", "linux"].includes(platform)) {
-         selectedTarget = targetDescription;
+ export function getNativeDiagnostic(mode = getNativeModeSetting().mode) {
+     const { label, packageName } = target();
+@@ -54,7 +59,7 @@
+ function target() {
+     if (!selectedTarget) {
+         const label = nativeTargetLabel();
+-        selectedTarget = isNativePlatform() ? { label, packageName: `@openclaw/proc-safe-${label}` } : { label };
++        selectedTarget = isNativePlatform() ? { label, packageName: nativePackageForTarget(label) } : { label };
      }
-+    else if (platform === "openharmony" && arch === "arm64") {
-+        selectedTarget = targetDescription;
-+    }
      return selectedTarget;
  }
- export function getNativeBinding() {
-@@ -186,7 +194,7 @@
-         try {
-             const selected = target();
-             if (selected) {
--                binding = initialize(() => require(`@openclaw/proc-safe-${selected}`));
-+                binding = initialize(() => require(nativePackageForTarget(selected)));
-                 loadOutcome = { reason: typeof binding?.readProcessIdentity === "function" ? "loaded" : "capability-missing" };
-             }
-             else
-@@ -194,7 +202,7 @@
-         }
-         catch (error) {
-             loadError = error;
--            loadOutcome = classifyLoadFailure(error, `@openclaw/proc-safe-${selectedTarget}`);
-+            loadOutcome = classifyLoadFailure(error, nativePackageForTarget(selectedTarget));
-         }
-     }
-     if (!binding && mode === "require") {

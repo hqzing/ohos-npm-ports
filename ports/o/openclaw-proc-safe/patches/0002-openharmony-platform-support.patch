@@ -1,51 +1,39 @@
-diff --git a/dist/identity.js b/dist/identity.js
---- a/dist/identity.js
-+++ b/dist/identity.js
-@@ -3,7 +3,7 @@
- import { getNativeBinding, validatePid } from "./native.js";
- import { walkProcessAncestry } from "./identity-ancestry.js";
- function platformSupported() {
--    return ["darwin", "linux", "win32", "freebsd"].includes(process.platform)
-+    return ["darwin", "linux", "openharmony", "win32", "freebsd"].includes(process.platform)
-         && ["x64", "arm64"].includes(process.arch);
- }
- /** null means no kernel object exists; retained exited objects still have an identity. */
 diff --git a/dist/inspect.js b/dist/inspect.js
 --- a/dist/inspect.js
 +++ b/dist/inspect.js
-@@ -14,7 +14,7 @@
+@@ -17,7 +17,7 @@
      return ["darwin", "win32"].includes(process.platform) && ["x64", "arm64"].includes(process.arch);
  }
  function commandSupported() {
 -    return censusSupported() || process.platform === "linux" && ["x64", "arm64"].includes(process.arch);
 +    return censusSupported() || (process.platform === "linux" || process.platform === "openharmony") && ["x64", "arm64"].includes(process.arch);
  }
- /** Exact command observation; only explicitly named environment keys leave native code. */
- export function readProcessCommand(pid, options) {
-@@ -24,7 +24,7 @@
-         throw new ProcSafeError("invalid-argument", "environmentKeys must contain nonempty names without NUL or equals");
-     }
-     if (!commandSupported())
--        throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux or Windows");
-+        throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux, OpenHarmony or Windows");
-     const query = getNativeBinding()?.readProcessCommand;
-     if (!query)
-         throw new ProcSafeError("helper-unavailable", "native process command inspection is unavailable");
+ function selectedValues(values, label, valid, invalidValue) {
+     let validationError;
+@@ -61,7 +61,7 @@
+         const requestedKeys = readOption(options, "environmentKeys") ?? [];
+         const keys = selectedValues(requestedKeys, "environmentKeys", key => isNulFreeUnicode(key) && key.length > 0 && !key.includes("="), "environmentKeys must contain well-formed nonempty names without NUL or equals");
+         if (!commandSupported())
+-            throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux or Windows");
++            throw new ProcSafeError("unsupported-platform", "process command inspection requires Darwin, Linux, OpenHarmony or Windows");
+         const query = requireNativeMethod(getNativeBinding(), "readProcessCommand", "native process command inspection is unavailable");
+         const result = query(pid, keys);
+         return result === null ? null : commandResult(result);
 diff --git a/dist/diagnostics.js b/dist/diagnostics.js
 --- a/dist/diagnostics.js
 +++ b/dist/diagnostics.js
-@@ -9,8 +9,8 @@
-     if (!Number.isSafeInteger(options?.maxPages) || options.maxPages < 1) {
+@@ -12,8 +12,8 @@
+     if (maxPages === undefined || !Number.isSafeInteger(maxPages) || maxPages < 1) {
          throw new ProcSafeError("invalid-argument", "maxPages must be a positive safe integer");
      }
 -    if (process.platform !== "linux")
 -        throw new ProcSafeError("unsupported-platform", "page-cache sampling requires Linux");
 +    if (process.platform !== "linux" && process.platform !== "openharmony")
 +        throw new ProcSafeError("unsupported-platform", "page-cache sampling requires Linux or OpenHarmony");
-     const sample = getNativeBinding()?.samplePageCacheResidency;
-     if (!sample)
-         throw new ProcSafeError("helper-unavailable", "native page-cache sampling is unavailable");
-@@ -23,7 +23,7 @@
+     const sample = requireNativeMethod(getNativeBinding(), "samplePageCacheResidency", "native page-cache sampling is unavailable");
+     try {
+         return Object.freeze(sample(fd, maxPages));
+@@ -24,7 +24,7 @@
  }
  export function isSupported() {
      try {
@@ -57,7 +45,7 @@ diff --git a/dist/diagnostics.js b/dist/diagnostics.js
 diff --git a/dist/reaper.js b/dist/reaper.js
 --- a/dist/reaper.js
 +++ b/dist/reaper.js
-@@ -2,8 +2,8 @@
+@@ -3,8 +3,8 @@
  import { fromNativeError } from "./native-error.js";
  import { getNativeBinding, validatePid } from "./native.js";
  function binding() {
@@ -65,10 +53,10 @@ diff --git a/dist/reaper.js b/dist/reaper.js
 -        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux");
 +    if (process.platform !== "linux" && process.platform !== "openharmony")
 +        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux or OpenHarmony");
-     const native = getNativeBinding();
-     if (!native?.becomeChildSubreaper || !native.isChildSubreaper || !native.inspectChildWaitState || !native.reapChild) {
-         throw new ProcSafeError("helper-unavailable", "native child reaping is unavailable");
-@@ -58,8 +58,8 @@
+     return requireNativeMethods(getNativeBinding(), ["becomeChildSubreaper", "isChildSubreaper", "inspectChildWaitState", "reapChild"], "native child reaping is unavailable");
+ }
+ /** Process-wide adoption setting. Coordinate all child owners before enabling it. */
+@@ -55,8 +55,8 @@
  export function collectOwnedChildExit(target) {
      if (target !== "all-owned")
          validatePid(target);
@@ -77,9 +65,9 @@ diff --git a/dist/reaper.js b/dist/reaper.js
 +    if (process.platform !== "linux" && process.platform !== "openharmony")
 +        throw new ProcSafeError("unsupported-platform", "child reaping requires Linux or OpenHarmony");
      try {
-         const native = getNativeBinding();
-         if (!native?.collectOwnedChildExit)
-@@ -74,7 +74,7 @@
+         const collect = requireNativeMethod(getNativeBinding(), "collectOwnedChildExit", "native child exit collection is unavailable");
+         const result = collect(target === "all-owned" ? undefined : target);
+@@ -69,7 +69,7 @@
  }
  /** True when the kernel supports the waitid mask the reaper contract requires. */
  export function childObservationSupported() {
@@ -91,18 +79,18 @@ diff --git a/dist/reaper.js b/dist/reaper.js
 diff --git a/dist/systemd.js b/dist/systemd.js
 --- a/dist/systemd.js
 +++ b/dist/systemd.js
-@@ -37,8 +37,8 @@
+@@ -56,8 +56,8 @@
      static async #connect(mode, address, options) {
-         validateOptions(options);
+         const timeoutMs = validateTimeout(options);
          text(address, mode === "machine" ? "machine" : "address");
 -        if (process.platform !== "linux")
 -            throw new ProcSafeError("unsupported-platform", "systemd is supported only on Linux");
 +        if (process.platform !== "linux" && process.platform !== "openharmony")
 +            throw new ProcSafeError("unsupported-platform", "systemd is supported only on Linux and OpenHarmony");
-         const connect = getNativeBinding()?.connectSystemd;
-         if (!connect)
-             throw new ProcSafeError("helper-unavailable", "native systemd support is unavailable");
-@@ -141,7 +141,7 @@
+         const connect = requireNativeMethod(getNativeBinding(), "connectSystemd", "native systemd support is unavailable");
+         try {
+             const native = await connect(mode, address, timeoutMs);
+@@ -181,7 +181,7 @@
  }
  export function isSupported() {
      try {
@@ -114,7 +102,7 @@ diff --git a/dist/systemd.js b/dist/systemd.js
 diff --git a/dist/filesystem-launch.js b/dist/filesystem-launch.js
 --- a/dist/filesystem-launch.js
 +++ b/dist/filesystem-launch.js
-@@ -9,8 +9,8 @@
+@@ -11,8 +11,8 @@
   * Inherited descriptors remain capabilities; callers must select them explicitly.
   */
  export function prepareFilesystemRestrictedLaunch(options) {
@@ -128,17 +116,17 @@ diff --git a/dist/filesystem-launch.js b/dist/filesystem-launch.js
 diff --git a/dist/test-support.js b/dist/test-support.js
 --- a/dist/test-support.js
 +++ b/dist/test-support.js
-@@ -7,7 +7,8 @@
+@@ -10,7 +10,8 @@
  }
  /** Irreversible calling-thread filter. Only use inside a disposable fixture process. */
  export function installKillGroupSeccompFilter() {
 -    requirePlatform("linux");
 +    if (process.platform !== "linux" && process.platform !== "openharmony")
 +        throw new ProcSafeError("unsupported-platform", "test fixture requires Linux or OpenHarmony");
-     const install = getNativeBinding()?.installKillGroupSeccompFilter;
-     if (!install)
-         throw new ProcSafeError("helper-unavailable", "native seccomp fixture is unavailable");
-@@ -51,8 +52,8 @@
+     const install = requireNativeMethod(getNativeBinding(), "installKillGroupSeccompFilter", "native seccomp fixture is unavailable");
+     try {
+         install();
+@@ -64,8 +65,8 @@
  }
  export function isSupported() {
      try {

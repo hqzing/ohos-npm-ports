@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="openclaw-proc-safe"
 upstream="@openclaw/proc-safe"
-version="0.9.0"
+version="0.10.1"
 revision=1
 source="https://registry.npmjs.org/@openclaw/proc-safe/-/proc-safe-${version}.tgz"
-sha256="23656b4823edb81a4cc79246c07b8a3f0be0bb6ade139c1cc32a3f447f0617e1"
+sha256="69efbd4379c2ed98fa57e89d30bf5678364d65b0b5b3f14c06d2449cbc0f80bd"
 resource "upstream" \
   "https://codeload.github.com/openclaw/proc-safe/tar.gz/refs/tags/v${version}" \
-  "1dc992c0d8ae5a38cbbcd3040a5920f1b0c2b02825a44db4ac840d30461ad66a"
+  "91c6e45bca532e92b8cac78adde3cd5649fea938acca522b0475cc652c0a45ac"
 dist_tag="latest"
 
 slot_name="openclaw-proc-safe-openharmony-arm64"
@@ -48,7 +48,8 @@ build() {
   grep -q 'nativePackageForTarget' dist/native.js
   grep -q '"@ohos-npm-ports/openclaw-proc-safe-openharmony-arm64"' dist/native.js
   grep -q '"openharmony-arm64"' dist/native.js
-  grep -q '"openharmony"' dist/identity.js
+  grep -q '"openharmony"' dist/native-target.js
+  grep -q '"openharmony-arm64"' dist/native-target.js
   grep -q '"openharmony"' dist/inspect.js
   grep -q '"openharmony"' dist/diagnostics.js
   grep -q '"openharmony"' dist/reaper.js
