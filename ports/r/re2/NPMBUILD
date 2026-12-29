@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="re2"
 upstream="re2"
-version="1.27.2"
+version="1.28.0"
 revision=1
 source="https://registry.npmjs.org/${pkgname}/-/${pkgname}-${version}.tgz"
-sha256="30a3aab73eb4a09e10551adfdcbd8d7c386a31638087544e9950d58d1ee34ecd"
+sha256="b667fe877699178cd8de3dce1664e4d184ba0b11f1f61b2f6283dcf4d4d4e2b3"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -14,58 +14,58 @@ prebuild_abis=(127 137 147)
 
 resource "darwin_arm64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-127.br" \
-  "bedcddfa27371bbeb2cbd276f10faac75f1259ca6ccddef2c7ac5e1d03b6abad"
+  "35c1de58803eef0b97b48720fa2d2179c7ad233e63d3220f529b6b46eb3a999c"
 resource "darwin_x64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-127.br" \
-  "5f1afd88f106ee2a3fda6243ddc074e469f66af981bb6226afeda708b0c13a59"
+  "60aeb6afcc5f48890483da1acdef819e3f75fc8c7d467e2d55a2e05cf271ed9a"
 resource "linux_arm64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-127.br" \
-  "459fdb410aab248fcc5c91f3658a4a1e51a43968a1848a5e5aaa42b2c2e32798"
+  "4ffac2788bd5240ecda885b32a519f047653514280454578199676cce0dd7dff"
 resource "linux_x64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-127.br" \
-  "004f8d508dc6faed3f74e08aa811ca50d34ae9a1ee1d8700ec095c9b7ba20eb7"
+  "b4fa9f9fccf68a3f65e061d1a921e6a32b028676791d1a233e6a51276520b2ae"
 resource "win32_arm64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-127.br" \
-  "a9e130ef027959618ec48b64e2aac050ee6f54405ab78693769f4cbd224ff839"
+  "7a5572b9bd0c85fc186ca5168d007ab8cbaee0f041c01d7b71f1c3b4f93dfa0e"
 resource "win32_x64_127" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-127.br" \
-  "f723d698a5d7dbabc0c235ad8095cc4caa18495ab7da94216199af234172e4cb"
+  "14a8373f1f402437e204e1b9e4a29670ba0cb2a17094c7ce6465b6bb0ef13723"
 resource "darwin_arm64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-137.br" \
-  "91fe05e538e406b07e9a82c81d202c4c49106abb02c328a32eeca41ee72631dd"
+  "80d1f91fcafc5303cc6c9bbb27264723dd808adc9e599b3f4f5acdeafee658ef"
 resource "darwin_x64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-137.br" \
-  "392cd4feee72e30980f65773b52d96e2636bd187443fea4617cfac927cea67ad"
+  "6ecbd254373d3118a57809e2bff51563adc25d4029c1bbbb9080fa06cc7f6d96"
 resource "linux_arm64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-137.br" \
-  "6cbc4452e7eaa10e515989a3968719b886de9c5fc0202beb1b3926061dc7ba02"
+  "6c5de4828b42a426e05169b94d619d14deb89388aa9984c040537426477a61ae"
 resource "linux_x64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-137.br" \
-  "49149e03796494ab91942b8aa3ce2e6898dc8c007cb13a734ef0cb49888af089"
+  "5b585a252b7b1b2100294892429c04f41baebf1a3ac26ae96fcb95edd4aae7cb"
 resource "win32_arm64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-137.br" \
-  "a4bef7ba349a7e3fb17ac1906d971a4421aa3ec6334631ee2bd88f8a58e18098"
+  "c54030f7f96e20b279b2924fe907717eb462d3cf963979584ea26cc2087e2a2b"
 resource "win32_x64_137" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-137.br" \
-  "0c2c398bbf851dd904b99567f9c68bb3fa8a27f1bad628e28ea5ad3be62fc96c"
+  "1acc26c46ff8d499c377dc4aa7b2b1fe4dea244f0c9f1c6fa830a0b239a349cd"
 resource "darwin_arm64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-arm64-147.br" \
-  "43a284655c45144fc71df1e7c14d99b28e2f9f9e7515c91c0558cbcf3ebd32b5"
+  "71c7780af209bf0fcb47f1c850895fb555c5734fab14c1dadfa08b84e8220ac0"
 resource "darwin_x64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/darwin-x64-147.br" \
-  "b4285a8e699bc7b12e1005de108d3a4d75eff3e0d4ff897c2ed52d4534406158"
+  "8ca4f84d2592397f87151569a6a35d7c969c5cb35f04abcf7548b5dc8956045a"
 resource "linux_arm64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-arm64-147.br" \
-  "2977bd8200414b59628a5fbbb47c43c1b9bae9314fd0245d5343a59530b13a9e"
+  "fbb5e5a9cbdbfbc86a24d5a24e45cef97f74194bb910172392333e96b1a9671f"
 resource "linux_x64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/linux-x64-147.br" \
-  "c7b26cfbf0c00a061d37e3a2ae8b8940a5b938a994ffd57fc3ea3f080883bc79"
+  "e6dd7c597a0abe80d1eb3adffb38a415f7b9626024cee39c5b1a3c9f7d1f0d81"
 resource "win32_arm64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-arm64-147.br" \
-  "39431cce0fc836f3f2583b6da160ac72afd53b815744a30c100e74813b3428da"
+  "99d5d99fa7edc7d1b14fc14daad6dafdecb7889fc4a1e4d72a6c9adbbb152446"
 resource "win32_x64_147" \
   "https://github.com/uhop/node-re2/releases/download/${version}/win32-x64-147.br" \
-  "31542d186be1375ac5f892411ee88f5075d6045a3b534bd6e394e274719bcc42"
+  "1097f5e598deebd210766f3a39c0a282e725483b127197378515b4d83746b1b1"
 
 prepare() {
   extract_source "$NPMBUILD_WORK_DIR/${pkgname}-${version}"
