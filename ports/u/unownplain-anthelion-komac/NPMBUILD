@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="unownplain-anthelion-komac"
 upstream="@unownplain/anthelion-komac"
-version="0.0.93"
+version="0.0.95"
 revision=1
 source="https://registry.npmjs.org/@unownplain/anthelion-komac/-/anthelion-komac-${version}.tgz"
-sha256="48b15886c9782c736fdbf0acd069527af886536325db82072276fd43a21865a3"
+sha256="b14f8c892454e7a9af66dfb69a6417365ec889857b33b8b7f89fef483f7072cd"
 resource "upstream_source" \
   "https://codeload.github.com/Infralateral/Komac/tar.gz/refs/tags/v${version}" \
-  "81c57977c9b05310a71f5a64a654af23b435c500d12170d1856938af513000ec"
+  "53d35e58837a106530d08531a782b171cda7967b98bbdcc166a69584cf8d8d3b"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
