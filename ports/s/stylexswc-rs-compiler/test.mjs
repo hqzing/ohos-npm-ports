@@ -40,7 +40,7 @@ export default async function test({
     assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
     assert.ok(pkg.dependencies?.picomatch, 'picomatch runtime dependency must be preserved');
     const optional = pkg.optionalDependencies ?? {};
-    assert.equal(Object.keys(optional).length, 7, 'upstream desktop optional dependencies must be preserved');
+    assert.equal(Object.keys(optional).length, 8, 'upstream desktop optional dependencies must be preserved');
     for (const [name, range] of Object.entries(optional)) {
       assert.ok(name.startsWith('@stylexswc/rs-compiler-'), `unexpected optionalDependency ${name}`);
       assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);

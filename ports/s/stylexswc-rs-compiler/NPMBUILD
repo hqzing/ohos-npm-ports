@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="stylexswc-rs-compiler"
 upstream="@stylexswc/rs-compiler"
-version="0.20.2"
+version="0.20.3"
 revision=1
 source="https://registry.npmjs.org/@stylexswc/rs-compiler/-/rs-compiler-${version}.tgz"
-sha256="bdb01dad5068bc0bca48e5d8e36b4b7eb9e56c0c3d60fae5fe2905123b505b0d"
+sha256="a163af92cd309b7009ec2d16a5c3f250a94e7e9295ff6751cf816165cfe667fb"
 resource "source_archive" \
   "https://codeload.github.com/Dwlad90/stylex-swc-plugin/tar.gz/refs/tags/${version}" \
-  "aa3c4e241d4242c097b6d1737c45f224d527ff1c9c48dfc347228748879ae2d5"
+  "a8a8016f0a192d6b1eb88b239cd157e563e70eb143c70eb48cb3f90dfe1ef02b"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -130,7 +130,7 @@ assert.equal(pkg.publishConfig, undefined, 'upstream publishConfig must be remov
 assert.equal(pkg.packageManager, undefined, 'unsupported packageManager pin must be removed');
 assert.equal(pkg.dependencies?.picomatch, '^4.0.7');
 const optional = pkg.optionalDependencies ?? {};
-assert.equal(Object.keys(optional).length, 7, 'upstream desktop optional dependencies must be preserved');
+assert.equal(Object.keys(optional).length, 8, 'upstream desktop optional dependencies must be preserved');
 for (const [name, range] of Object.entries(optional)) {
   assert.ok(name.startsWith('@stylexswc/rs-compiler-'), `unexpected optionalDependency ${name}`);
   assert.equal(range, version, `optionalDependencies["${name}"] must equal ${version}`);
