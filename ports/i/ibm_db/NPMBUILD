@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="ibm_db"
 upstream="ibm_db"
-version="4.1.1"
+version="4.1.2"
 revision=1
 source="https://registry.npmjs.org/ibm_db/-/ibm_db-${version}.tgz"
-sha256="35c3d25ab1a2576bc544a83144cc065e21fc765e026fc1ea7ada6234e308fcba"
+sha256="4b9f682d8449c980bddf71f42541673f08b34108be7ec93e424a029ee2ed0195"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -66,23 +66,30 @@ build() {
   # Preserve the verified upstream desktop prebuilds in a platform layout that
   # the patched loader can select without install-time downloads.
   node - <<'NODE'
-const AdmZip = require('adm-zip');
 const fs = require('node:fs');
 const path = require('node:path');
+const extract = require('./installer/extract');
 const mappings = [
   ['build/Release/odbc_bindings_linux.node', 'linux-x64'],
   ['build/Release/odbc_bindings_mac.node', 'darwin-x64'],
   ['build/Release/odbc_bindings_macarm.node', 'darwin-arm64'],
   ['build/Release/odbc_bindings_win.node', 'win32-x64'],
 ];
-const zip = new AdmZip('build.zip');
-for (const [entry, platform] of mappings) {
-  const data = zip.readFile(entry);
-  if (!data) throw new Error('missing build.zip entry: ' + entry);
-  const directory = path.join('prebuilds', platform);
-  fs.mkdirSync(directory, { recursive: true });
-  fs.writeFileSync(path.join(directory, 'odbc_bindings.node'), data);
-}
+(async () => {
+  for (const [entry, platform] of mappings) {
+    const directory = path.join('prebuilds', platform);
+    fs.mkdirSync(directory, { recursive: true });
+    await new Promise((resolve, reject) => {
+      extract.zip('build.zip', directory, entry, 'odbc_bindings.node', (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
 NODE
 
   # Remove local build outputs so loader checks exercise the packaged prebuild.
@@ -91,7 +98,8 @@ NODE
   # The package is prebuilt for its supported platforms; no install-time
   # download or node-gyp rebuild is needed.
   manifest_remove_script package.json install prepare
-  manifest_remove_dependency dependencies package.json adm-zip axios targz
+  manifest_remove_dependency dependencies package.json \
+    adm-zip axios targz buffer-crc32 pump tar-fs yauzl
   manifest_set_files package.json \
     'lib/' 'src/' 'prebuilds/' 'typescript/dist/' 'test/' \
     'APIDocumentation.md' 'LICENSE' 'README.md'
@@ -150,7 +158,7 @@ for (const entry of ['binding.gyp', 'build.zip', 'installer/']) {
 for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) {
   assert.equal(pkg.scripts?.[name], undefined, 'unexpected lifecycle script: ' + name);
 }
-for (const name of ['adm-zip', 'axios', 'targz']) {
+for (const name of ['adm-zip', 'axios', 'targz', 'buffer-crc32', 'pump', 'tar-fs', 'yauzl']) {
   assert.equal(pkg.dependencies?.[name], undefined, 'unexpected dependency: ' + name);
 }
 assert.ok(pkg.dependencies?.['fs-extra'], 'fs-extra runtime dependency is required');
