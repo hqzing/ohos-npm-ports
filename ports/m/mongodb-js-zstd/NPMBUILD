@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="mongodb-js-zstd"
 upstream="@mongodb-js/zstd"
-version="7.0.1"
+version="8.0.0"
 revision=1
 source="https://registry.npmjs.org/@mongodb-js/zstd/-/zstd-${version}.tgz"
-sha256="9959b3608f8721e07aa467d655250239c88626d12b197a9882514b3082718c74"
+sha256="95627651dae940555a5ef29d965bf0270a9a315ca0cc2a2c3d0d854b97ceea79"
 zstd_version="1.5.6"
 dist_tag="latest"
 
@@ -13,19 +13,19 @@ resource "zstd" \
   "8c29e06cf42aacc1eafc4077ae2ec6c6fcb96a626157e0593d5e82a34fd403c1"
 resource "darwin_arm64" \
   "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-darwin-arm64.tar.gz" \
-  "b8aa544fdcf46e6a1facf888a130d8beea29b7a5484ced2364144d7f47ddac8c"
+  "98df7818cdf7ab9b2a050f4a5d92f69c19420022acb4aba89e75f637e06c2137"
 resource "darwin_x64" \
   "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-darwin-x64.tar.gz" \
-  "e72dcf737f60dc6c1ff95538e1db3d8d518bac8f78514f5db2c0f4f35acec454"
+  "2ba2b1b06be7b54e8bb29e666f283360a8ccdbdc6ba6da456e94605db9fb8be0"
 resource "linux_arm64" \
   "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-linux-arm64.tar.gz" \
-  "8dd2a579cd53a717eb0577e7584bee14c26acfd0d59e147b7b52682eaa2ac0c3"
+  "bb720aab9af5467b25bdca953561e55ffd27a5ff35cf160caecd3326d590c806"
 resource "linux_x64" \
   "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-linux-x64.tar.gz" \
-  "cea2e6320dbc9c708c5e0598468441f848fb40d55e0a7fbf5ce8203e0f03031c"
+  "7be5aa048b66442ef8229716acc8b289e26ee290790f61f682fbf1699ee5a721"
 resource "win32_x64" \
   "https://github.com/mongodb-js/zstd/releases/download/v${version}/zstd-v${version}-napi-v9-win32-x64.tar.gz" \
-  "0ddb151ea4d0f5af6da5cea1e5bd5defea1d4a44704f23e70dd82529541f1f11"
+  "8a1a13eebe83518e74fa7c42a669bf27adb4b6e2afde71edd5d2d0beb0e0e04f"
 
 packages=("build/${pkgname}-${version}")
 
