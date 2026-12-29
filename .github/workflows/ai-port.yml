@@ -40,7 +40,7 @@ jobs:
           HAS_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
           HAS_DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY != '' }}
         run: node .github/scripts/ai-port.mjs prepare
-      - name: Port the package with DeepSeek
+      - name: Port the package with Pi Coding Agent
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: node .github/scripts/ai-port.mjs port

@@ -263,9 +263,21 @@ test('AI containers configure PATH and use the documented npm-ports command', ()
   assert.match(prompt, /npm-ports pack \$\{state\.portDirectory\} --no-build/);
   assert.match(prompt, /npm-ports test \$\{state\.portDirectory\} --no-build/);
   assert.doesNotMatch(prompt, /cli\/npm-ports/);
-  assert.match(repair, /export PATH="\/workspace\/cli:\$PATH"/);
+  assert.match(repair, /export PATH="\/workspace\/cli:\/opt\/pi-coding-agent\/bin:\$PATH"/);
   assert.match(verify, /export PATH="\/workspace\/cli:\$PATH"/);
   assert.match(verify, /npm-ports lint "\$1" && npm-ports package "\$1" && npm-ports pack "\$1" --no-build && npm-ports test "\$1" --no-build/);
+});
+
+test('AI repair uses the independent Pi Coding Agent CLI', () => {
+  assert.match(script, /\/opt\/pi-coding-agent\/bin\/pi/);
+  assert.match(script, /--provider deepseek/);
+  assert.match(script, /--model deepseek-flash/);
+  assert.match(script, /--thinking high/);
+  for (const flag of ['--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files', '--no-approve']) {
+    assert.ok(script.includes(flag));
+  }
+  assert.match(script, /PI_OFFLINE=1/);
+  assert.doesNotMatch(script, /deepseek-harness|\.dsh|dsh --profile/);
 });
 
 test('AI restores report ownership before the host reads it', () => {

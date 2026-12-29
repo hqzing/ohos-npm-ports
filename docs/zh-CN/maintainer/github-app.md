@@ -48,7 +48,7 @@ done
 
 `ai-repair.yml` 只在维护者添加 `request-ai-repair` 标签后运行。准备阶段生成一个仅有 Contents 只读和 Pull requests 写权限的 App Token，专门用于移除标签，使标签操作与后续提交统一显示为 `ohos-npm-ports-automation[bot]`。默认 `GITHUB_TOKEN` 继续用于 PR 校验和 Actions 日志读取，不要求 App 增加 Actions 权限。
 
-工作流读取失败 CI 日志，为 AI 提供错误上下文。AI 容器只获得 `DEEPSEEK_API_KEY`，不会获得 App 私钥、App Token 或仓库凭据。独立构建和功能测试通过后，宿主环境才生成发布用 App Token，在全新克隆中应用修复补丁、amend 原提交并使用 force-with-lease 推送。
+工作流读取失败 CI 日志，为 AI 提供错误上下文。镜像独立于 Homebrew 提供 Node.js 和 Pi Coding Agent，AI 使用 DeepSeek provider 和 `deepseek-flash` 执行一次性任务，禁用 session、extensions、MCP、skills、context files 和项目授权。AI 容器只获得 `DEEPSEEK_API_KEY`，不会获得 App 私钥、App Token 或仓库凭据。独立构建和功能测试通过后，宿主环境才生成发布用 App Token，在全新克隆中应用修复补丁、amend 原提交并使用 force-with-lease 推送。
 
 修复失败时另生成一个仅有 Pull requests 写权限的 `report-token`，用于发布失败评论，避免使用可能已过期的准备阶段 Token。标签移除、成功评论和失败评论都显示为 `ohos-npm-ports-automation[bot]`，工作流运行记录和 Checks 仍保留 GitHub Actions 的真实身份。
 

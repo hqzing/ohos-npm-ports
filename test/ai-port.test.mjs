@@ -246,6 +246,18 @@ test('AI prompt and independent verification require real port checks', () => {
   assert.doesNotMatch(script, /'pr', 'comment'/);
 });
 
+test('AI port uses the independent Pi Coding Agent CLI', () => {
+  assert.match(script, /\/opt\/pi-coding-agent\/bin\/pi/);
+  assert.match(script, /--provider deepseek/);
+  assert.match(script, /--model deepseek-flash/);
+  assert.match(script, /--thinking high/);
+  for (const flag of ['--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--no-context-files', '--no-approve']) {
+    assert.ok(script.includes(flag));
+  }
+  assert.match(script, /PI_OFFLINE=1/);
+  assert.doesNotMatch(script, /deepseek-harness|\.dsh|dsh --profile/);
+});
+
 test('AI-generated PR content uses the English template', () => {
   const publish = script.slice(script.indexOf('function publish'), script.indexOf('function finalize'));
   assert.match(publish, /## Summary/);

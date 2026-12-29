@@ -87,7 +87,7 @@ bump 只根据 `upstream` 查询 npm registry。主 port 跟随指定 dist-tag�
 
 构建失败后，维护者可以向自动升级、自动移植或同仓库人类贡献者发起的 PR 添加 `request-ai-repair`，统一请求 AI 修复。PR 必须以 main 为目标，只包含一个 commit，修改一个 port 且包含 NPMBUILD，标签操作者必须具有写权限。开始后触发标签会被移除，执行状态直接查看 PR Checks，不维护额外状态标签。fork PR 不进入这个带凭据的修复流程。
 
-AI 可以修改该 port 内已有 Git 跟踪的骨架文件，包括 `test.mjs`、补丁和辅助代码，且必须保持目标版本。新增源文件由 AI 按仓库相对路径显式写入报告目录，宿主校验后加入验证，其他未跟踪文件作为构建产物清理。工作流读取当前提交最近完成的失败 CI 及具体失败任务日志，为修复提供平台和错误上下文。宿主独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`，再从全新克隆应用修复补丁、amend 原提交并使用 force-with-lease 推送。功能测试复用构建产物，打包和功能测试都不重复编译。AI 容器不接触 App 或仓库凭据，AI 自己声明成功不能代替真实验证。其他桌面平台的失败仍以推送后的完整 CI 为准。
+AI 可以修改该 port 内已有 Git 跟踪的骨架文件，包括 `test.mjs`、补丁和辅助代码，且必须保持目标版本。新增源文件由 AI 按仓库相对路径显式写入报告目录，宿主校验后加入验证，其他未跟踪文件作为构建产物清理。工作流读取当前提交最近完成的失败 CI 及具体失败任务日志，为修复提供平台和错误上下文。宿主独立执行 `npm-ports lint`、`npm-ports package`、`npm-ports pack --no-build` 和 `npm-ports test --no-build`，再从全新克隆应用修复补丁、amend 原提交并使用 force-with-lease 推送。功能测试复用构建产物，打包和功能测试都不重复编译。AI 通过镜像预置的 `/opt/pi-coding-agent/bin/pi` 执行任务，该工具独立于 Homebrew 安装。AI 容器不接触 App 或仓库凭据，AI 自己声明成功不能代替真实验证。其他桌面平台的失败仍以推送后的完整 CI 为准。
 
 ## 8. AI 移植新包
 
