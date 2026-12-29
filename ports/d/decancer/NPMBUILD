@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="decancer"
 upstream="decancer"
-version="4.0.0"
+version="4.1.0"
 revision=1
 source="https://registry.npmjs.org/decancer/-/decancer-${version}.tgz"
-sha256="111afd16ca3602e47243447bf469a6adbd29ca6d1e0984b43b5e0e3788cf34de"
+sha256="467d088206e03b23def3509961638787d8a815d54b7eb6dbc3b076c94621e85c"
 resource "source_tag" \
   "https://codeload.github.com/null8626/decancer/tar.gz/refs/tags/v${version}" \
-  "e24b31c9acc3c4105ac7faaf9b57eab84dafbe1a635ff000a3aa84cfcedea1ca"
+  "19c098f92ed620df97498cdfee3a3fa6f3f3f3ff5b38e8f84db4c8246421af4f"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
