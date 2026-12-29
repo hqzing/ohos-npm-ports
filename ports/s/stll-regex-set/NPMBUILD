@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 pkgname="stll-regex-set"
 upstream="@stll/regex-set"
-version="1.1.3"
+version="1.1.5"
 revision=1
 dist_tag="latest"
 source="https://registry.npmjs.org/@stll/regex-set/-/regex-set-${version}.tgz"
-sha256="18df87eef56388cdc6933bdf1ad9bb3c64fbd74240d3bf45ea8e9b165263c715"
+sha256="9d521e0a51d9a6fe9b1feffe82e311c39f578820773a10769c4c7b5837fa385f"
 resource "upstream" \
   "https://codeload.github.com/stella/regex-set/tar.gz/refs/tags/v${version}" \
-  "236c6abee877b9d0d5aa64f113328ca3b03ab2980cbdbdedddfe3ac1585f09a8"
+  "f78bf42e08a6fc4351748663849ae9162daba9e7472c2a76b11c3a890588cc53"
 
 packages=(
   "build/${pkgname}-${version}"
