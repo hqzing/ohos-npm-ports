@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="xberg-io-liter-llm"
 upstream="@xberg-io/liter-llm"
-version="3.0.7"
+version="3.3.0"
 revision=1
 source="https://registry.npmjs.org/@xberg-io/liter-llm/-/liter-llm-${version}.tgz"
-sha256="ffe9ae3e484bf1df0f0f32b4ff7e0d9bcb8bf3813e46730026912705131f526f"
+sha256="1847db2f432cfb2931db1366212c775388ff3862bbc20f69a52a2243fe0250c6"
 resource "upstream_source" \
   "https://codeload.github.com/xberg-io/liter-llm/tar.gz/refs/tags/v${version}" \
-  "6f664640d397f88055bc20e7362494d321ff83f95ad591e0f58af3c48b254bcc"
+  "0f3730de2635e3f432cb0c6121109b6c3757d89c940726c76130bb803891be24"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
