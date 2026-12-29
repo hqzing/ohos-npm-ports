@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="xberg-io-crawlberg"
 upstream="@xberg-io/crawlberg"
-version="2.1.1"
+version="2.2.0"
 revision=1
 source="https://registry.npmjs.org/@xberg-io/crawlberg/-/crawlberg-${version}.tgz"
-sha256="27df9ef54ae806f7e89b43dc390153f61f583fe5df67dfbc1a74ecbab3546c90"
+sha256="5dc2421ebf10a61cc8b34d98e19188f7b98b0b8d07127d6a551295d6999c573d"
 resource "upstream_source" \
   "https://codeload.github.com/xberg-io/crawlberg/tar.gz/refs/tags/v${version}" \
-  "f6195de8dbf199b1fb6550ec53b2e1f76ca40e2adda35edd2eccd255c8bae06a"
+  "92dbb03b30675f9e310e0c6906fb6e92d0a7c585799651943a45108c967000f5"
 dist_tag="latest"
 
 slot_name="xberg-io-crawlberg-openharmony-arm64"
