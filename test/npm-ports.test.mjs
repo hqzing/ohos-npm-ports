@@ -704,6 +704,7 @@ test('bump-pr creates a PR without force-pushing', async () => {
   assert.match(create, /- demo: 1\.2\.3 → 1\.3\.0\n/);
   assert.match(create, /This PR was created by ohos-npm-ports-automation\[bot\]\./);
   assert.doesNotMatch(create, /GitHub App|CI runs automatically|CI starts|Automated NPMBUILD upstream bump|maintainer review/i);
+  assert.ok(commands.includes('git switch main'));
   assert.equal(commands.some((command) => /force|pr edit|ls-remote/.test(command)), false);
 });
 
@@ -747,4 +748,102 @@ test('bump-pr does not create branches when the port is current', async () => {
   const result = await bumpPr('/repo', port, { execute, bump: async () => [] });
   assert.equal(result, null);
   assert.equal(commands.some((command) => command.includes('switch -c')), false);
+});
+
+
+function bumpPrMock(root, port, { head = 'a'.repeat(40), origin = head } = {}) {
+  const commands = [];
+  const execute = (command, args) => {
+    const key = `${command} ${args.join(' ')}`;
+    commands.push(key);
+    if (key === 'git rev-parse --show-toplevel') return root;
+    if (key === 'git status --porcelain' || key.startsWith('git branch --list ')) return '';
+    if (key === 'git rev-parse HEAD') return head;
+    if (key === 'git rev-parse origin/main') return origin;
+    if (key === 'git diff --cached --name-only') return port.relative;
+    if (key === 'git config user.name' || key === 'git config user.email') return '';
+    if (key === 'gh --version' || key === 'gh auth status') return 'ok';
+    if (key.startsWith('gh repo view')) return 'hqzing/ohos-npm-ports';
+    if (key.includes('pr list') && key.includes('--base main')) return '[]';
+    if (key.includes('pr list') && key.includes('.[0].number')) return '1';
+    if (key.startsWith('gh pr view')) return 'https://github.com/hqzing/ohos-npm-ports/pull/1';
+    return '';
+  };
+  return { commands, execute };
+}
+
+test('bump-pr restores main between consecutive updates', async () => {
+  const root = '/repo';
+  const port = { name: 'demo', version: '1.2.3', relative: 'ports/d/demo' };
+  const commands = [];
+  const branches = [];
+  let head = 'a'.repeat(40);
+  let current = 'main';
+  const execute = (command, args) => {
+    const key = `${command} ${args.join(' ')}`;
+    commands.push(key);
+    if (key === 'git rev-parse --show-toplevel') return root;
+    if (key === 'git status --porcelain') return '';
+    if (key === 'git rev-parse HEAD') return head;
+    if (key === 'git rev-parse origin/main') return 'a'.repeat(40);
+    if (key.startsWith('git branch --list ')) return '';
+    if (key === 'git diff --cached --name-only') return port.relative;
+    if (key === 'git config user.name' || key === 'git config user.email') return '';
+    if (key === 'gh --version' || key === 'gh auth status') return 'ok';
+    if (key.startsWith('gh repo view')) return 'hqzing/ohos-npm-ports';
+    if (key.includes('pr list') && key.includes('--base main')) return '[]';
+    if (key.includes('pr list') && key.includes('.[0].number')) return String(branches.length);
+    if (key.startsWith('gh pr view')) return `https://example.test/pull/${branches.length}`;
+    if (key.startsWith('git switch -c ')) {
+      current = key.slice('git switch -c '.length);
+      head = current;
+      branches.push(current);
+      return '';
+    }
+    if (key === 'git switch main') {
+      current = 'main';
+      head = 'a'.repeat(40);
+      return '';
+    }
+    return '';
+  };
+  const versions = ['1.3.0', '1.4.0'];
+  const bump = async () => [{ version: versions.shift() }];
+  await bumpPr(root, port, { execute, bump });
+  await bumpPr(root, port, { execute, bump });
+  assert.deepEqual(branches, ['automation/bump-demo-1.3.0', 'automation/bump-demo-1.4.0']);
+  assert.equal(current, 'main');
+  assert.equal(head, 'a'.repeat(40));
+  assert.equal(commands.filter((command) => command === 'git switch main').length, 2);
+});
+
+test('bump-pr fast-forwards an outdated main', async () => {
+  const port = { name: 'demo', version: '1.2.3', relative: 'ports/d/demo' };
+  const { commands, execute } = bumpPrMock('/repo', port, { head: 'a'.repeat(40), origin: 'b'.repeat(40) });
+  const result = await bumpPr('/repo', port, { execute, bump: async () => [] });
+  assert.equal(result, null);
+  assert.ok(commands.includes('git merge --ff-only origin/main'));
+});
+
+test('bump-pr rejects unrelated commits instead of merging them', async () => {
+  const port = { name: 'demo', version: '1.2.3', relative: 'ports/d/demo' };
+  const { commands, execute } = bumpPrMock('/repo', port, { head: 'a'.repeat(40), origin: 'b'.repeat(40) });
+  const diverged = (command, args) => {
+    const key = `${command} ${args.join(' ')}`;
+    if (key === 'git merge-base --is-ancestor HEAD origin/main') throw new Error('diverged');
+    return execute(command, args);
+  };
+  await assert.rejects(bumpPr('/repo', port, { execute: diverged, bump: async () => [] }), /cannot be fast-forwarded to origin\/main/);
+  assert.equal(commands.includes('git merge --ff-only origin/main'), false);
+});
+
+test('bump-pr restores main after PR creation fails', async () => {
+  const port = { name: 'demo', version: '1.2.3', relative: 'ports/d/demo' };
+  const { commands, execute } = bumpPrMock('/repo', port);
+  const failing = (command, args) => {
+    if (command === 'gh' && args[0] === 'pr' && args[1] === 'create') throw new Error('create failed');
+    return execute(command, args);
+  };
+  await assert.rejects(bumpPr('/repo', port, { execute: failing, bump: async () => [{ version: '1.3.0' }] }), /create failed/);
+  assert.ok(commands.includes('git switch main'));
 });
