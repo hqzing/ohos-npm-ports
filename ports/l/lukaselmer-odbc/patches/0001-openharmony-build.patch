@@ -1,20 +1,20 @@
---- a/binding.gyp
-+++ b/binding.gyp
-@@ -13,11 +13,15 @@
-         '<!@(node -p "require(\'node-addon-api\').include")'
-       ],
-       'defines' : [
--        'NAPI_VERSION=<(napi_build_version)'
-+        'NAPI_VERSION=8'
-       ],
-       'conditions' : [
--        [ 'OS == "linux"', {
-+        [ 'OS == "linux" or OS == "openharmony"', {
-+          'include_dirs' : [
-+            '<!(pkg-config --variable=includedir odbc)'
-+          ],
-           'libraries' : [
-+            '-L<!(pkg-config --variable=libdir odbc)',
-             '-lodbc'
-           ],
-           'cflags' : [
+--- a/dist/native.js
++++ b/dist/native.js
+@@ -4,7 +4,7 @@
+ /** The addon is a CommonJS binary, so it is reached through `createRequire` rather than an import. */
+ const require = createRequire(import.meta.url);
+ const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+-const platform = `${process.platform}-${process.arch}`;
++const platform = process.platform === 'openharmony' ? `openharmony-${process.arch}` : `${process.platform}-${process.arch}`;
+ export const native = loadAddon();
+ function loadAddon() {
+     const addon = join(packageRoot, 'prebuilds', platform, 'odbc.node');
+@@ -13,7 +13,7 @@
+     }
+     catch (cause) {
+         throw new Error(`Could not load the ODBC addon for ${platform} from ${addon}. ` +
+-            `Prebuilt binaries are published for linux-x64, darwin-arm64 and win32-x64; ` +
++            `Prebuilt binaries are published for openharmony-arm64, linux-x64, darwin-arm64 and win32-x64; ` +
+             `on any other platform, build from source with 'npm run build'.`, { cause });
+     }
+ }

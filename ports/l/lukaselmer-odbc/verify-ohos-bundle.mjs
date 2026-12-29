@@ -5,7 +5,7 @@ import { join } from 'node:path';
 const [directory] = process.argv.slice(2);
 if (!directory) throw new Error('usage: verify-ohos-bundle.mjs <prebuild-directory>');
 
-const required = ['@lukaselmer+odbc.node', 'libodbc.so.2', 'libltdl.so.7'];
+const required = ['odbc.node', 'libodbc.so.2', 'libltdl.so.7'];
 const systemLibraries = new Set([
   'libc.so',
   'libm.so',

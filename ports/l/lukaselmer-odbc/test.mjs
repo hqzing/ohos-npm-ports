@@ -22,7 +22,7 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
 
   const packageDir = dirname(manifestPath);
   const bundleDir = join(packageDir, 'prebuilds', 'openharmony-arm64');
-  for (const name of ['@lukaselmer+odbc.node', 'libodbc.so.2', 'libltdl.so.7']) {
+  for (const name of ['odbc.node', 'libodbc.so.2', 'libltdl.so.7']) {
     const stat = lstatSync(join(bundleDir, name));
     assert.equal(stat.isFile(), true, `${name} must be a regular file`);
     assert.equal(stat.isSymbolicLink(), false, `${name} must not be a symbolic link`);
@@ -78,14 +78,6 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
     assert.equal(missingError.odbcErrors[0].state, 'IM002');
     assert.match(missingError.message, /Error connecting to the database/);
 
-    const callbackError = await new Promise((resolve) => {
-      odbc.connect('DSN=lukaselmer_odbc_port_missing', (error, callbackConnection) => {
-        assert.equal(callbackConnection, null);
-        resolve(error);
-      });
-    });
-    assert.equal(callbackError.odbcErrors[0].state, 'IM002');
-
     connection = await odbc.connect('DSN=lukaselmer_odbc_port_test;');
     assert.equal(connection.connected, true);
 
@@ -128,17 +120,18 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
       selected.columns.map((column) => column.name),
       ['id', 'name', 'value']
     );
-    assert.equal(selected.columns[1].dataType, odbc.SQL_VARCHAR);
-    assert.deepEqual(selected.parameters, ['alpha']);
+    assert.equal(selected.columns[1].dataType, odbc.SQL_CHAR);
+    assert.equal(selected.columns[1].dataTypeName, 'SQL_CHAR');
+    assert.equal(selected.columns[1].columnSize, 32);
+    assert.equal(selected.parameters, undefined);
+    assert.equal(selected.statement, 'SELECT id, name, value FROM ports WHERE name = ?');
 
-    const callbackRows = await new Promise((resolve, reject) => {
-      connection.query(
-        'SELECT value FROM ports WHERE name = ?',
-        ['alpha'],
-        (error, rows) => (error ? reject(error) : resolve(rows))
-      );
-    });
-    assert.equal(callbackRows[0].value, 42);
+    const rows = await connection.query('SELECT id, name FROM ports ORDER BY id');
+    assert.equal(rows.length, 2);
+    assert.deepEqual(
+      rows.map((row) => row.name),
+      ['alpha', 'beta']
+    );
 
     const statement = await connection.createStatement();
     try {
@@ -146,30 +139,13 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
       await statement.bind([19, 23]);
       const computed = await statement.execute();
       assert.equal(computed[0].total, 42);
-      assert.deepEqual(computed.parameters, [19, 23]);
+      assert.equal(computed.parameters, undefined);
+      assert.deepEqual(
+        computed.columns.map((column) => column.name),
+        ['total']
+      );
     } finally {
       await statement.close();
-    }
-
-    const cursor = await connection.query(
-      'SELECT id, name FROM ports ORDER BY id',
-      [],
-      { fetchSize: 1 }
-    );
-    let cursorNoData = false;
-    try {
-      const first = await cursor.fetch();
-      assert.equal(first.length, 1);
-      assert.equal(first[0].name, 'alpha');
-      const second = await cursor.fetch();
-      assert.equal(second.length, 1);
-      assert.equal(second[0].name, 'beta');
-      const end = await cursor.fetch();
-      assert.equal(end.length, 0);
-      cursorNoData = cursor.noData;
-      assert.equal(cursorNoData, true);
-    } finally {
-      await cursor.close();
     }
 
     await connection.beginTransaction();
@@ -186,6 +162,8 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
 
     const tables = await connection.tables(null, null, null, null);
     assert.ok(tables.some((row) => row.TABLE_NAME === 'ports'));
+    const tableColumns = await connection.columns(null, null, 'ports', null);
+    assert.ok(tableColumns.some((row) => row.COLUMN_NAME === 'name'));
 
     await connection.close();
     connection = null;
@@ -203,6 +181,11 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
     } finally {
       await pooled.close();
     }
+    const directRows = await pool.query('SELECT name FROM ports ORDER BY id');
+    assert.deepEqual(
+      directRows.map((row) => row.name),
+      ['alpha', 'beta']
+    );
     await pool.close();
     pool = null;
 
@@ -216,7 +199,6 @@ export default async function test({ requirePackage, resolvePackage, run, mode, 
         diagnosticCount: syntaxError.odbcErrors.length,
         queriedRow: selected[0].name,
         statementTotal: 42,
-        cursorNoData,
         rollbackRemovedRow: true,
         poolQuery: true,
       },

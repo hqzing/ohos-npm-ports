@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 pkgname="lukaselmer-odbc"
 upstream="@lukaselmer/odbc"
-version="2.7.1"
+version="3.1.1"
 revision=1
 source="https://registry.npmjs.org/@lukaselmer/odbc/-/odbc-${version}.tgz"
-sha256="12907a1fcfdf80f08a9d55d885904f17ccf68270c7dfbc8e0844a42d74c1c839"
+sha256="9c8f9a14e2456387943bf1bace046b7c6be144645e260e8f58865a367ff8b9ff"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
 package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
+bundle_dir="prebuilds/openharmony-arm64"
+native_binary="${bundle_dir}/odbc.node"
 
 prepare() {
-  # Harmonybrew supplies unixODBC, patchelf, and a C++20-capable LLVM toolchain
-  # because Node 26 headers require <source_location>.
+  # Harmonybrew supplies unixODBC and the OpenHarmony Rust toolchain; the
+  # unixODBC runtime libraries are bundled with the prebuilt addon.
   brew unlink ohos-sdk || true
   brew install -y unixodbc patchelf llvm@22 lld@22
   extract_source "$package_dir"
@@ -21,109 +23,82 @@ prepare() {
 build() {
   local brew_prefix
   local llvm_bin
-  local resolved_path
+
+  command -v cargo >/dev/null
+  command -v llvm-strip >/dev/null
+  command -v patchelf >/dev/null
+  test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
 
   brew_prefix="$(brew --prefix)"
   llvm_bin="$brew_prefix/opt/llvm@22/bin"
-  export CC="$llvm_bin/clang"
-  export CXX="$llvm_bin/clang++"
   export PATH="$llvm_bin:$brew_prefix/opt/lld@22/bin:$PATH"
 
   cd "$package_dir"
   patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-build.patch"
-  grep -q 'OS == "linux" or OS == "openharmony"' binding.gyp
-  grep -q 'pkg-config --variable=includedir odbc' binding.gyp
-  grep -q 'pkg-config --variable=libdir odbc' binding.gyp
-  grep -q 'NAPI_VERSION=8' binding.gyp
-  grep -q "require('node-gyp-build')" lib/odbc.js
-  grep -q "require('node-gyp-build')" lib/Pool.js
+  grep -q "process.platform === 'openharmony'" dist/native.js
+  grep -q 'openharmony-arm64' dist/native.js
 
-  export PKG_CONFIG_PATH="$brew_prefix/opt/unixodbc/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-  npm install --ignore-scripts --include=dev --no-audit --no-fund --no-package-lock
-  npm install --ignore-scripts --prefix "$NPMBUILD_WORK_DIR/tools" \
-    --no-audit --no-fund --no-package-lock node-gyp
-  export PATH="$NPMBUILD_WORK_DIR/tools/node_modules/.bin:$package_dir/node_modules/.bin:$PATH"
-
-  node-gyp rebuild --nodedir="$brew_prefix" --jobs=max
-  test -s build/Release/odbc.node
+  if ! curl -fsIL --max-time 8 -o /dev/null "https://index.crates.io/config.json" 2>/dev/null; then
+    export CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://rsproxy.cn/index/"
+  fi
+  export CARGO_TARGET_DIR="$NPMBUILD_WORK_DIR/cargo-target"
+  export UNIXODBC_LIB_DIR="$brew_prefix/opt/unixodbc/lib"
+  cargo build --locked --release -j "${CARGO_BUILD_JOBS:-2}"
+  test -s "$CARGO_TARGET_DIR/release/libodbc_napi.so"
 
   # Ship the OpenHarmony N-API addon with the unixODBC driver manager and its
   # libltdl dependency co-located so consumers only need to add an ODBC driver.
-  mkdir -p prebuilds/openharmony-arm64
-  cp build/Release/odbc.node "prebuilds/openharmony-arm64/@lukaselmer+odbc.node"
+  mkdir -p "$bundle_dir"
+  cp "$CARGO_TARGET_DIR/release/libodbc_napi.so" "$native_binary"
   node "$NPMBUILD_DIR/bundle-ohos-libs.mjs" \
-    "prebuilds/openharmony-arm64/@lukaselmer+odbc.node" \
-    prebuilds/openharmony-arm64 \
+    "$native_binary" \
+    "$bundle_dir" \
     "$brew_prefix/opt/unixodbc/lib" \
     "$brew_prefix/opt/libtool/lib"
-  for file in prebuilds/openharmony-arm64/*; do
+  for file in "$bundle_dir"/*; do
     patchelf --set-rpath '$ORIGIN' "$file"
     llvm-strip --strip-all "$file"
     chmod 0644 "$file"
   done
-  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$bundle_dir"
 
   # Remove local build outputs so loader checks exercise the packaged prebuild.
-  rm -rf build package-lock.json lib/bindings "$NPMBUILD_WORK_DIR/tools"
-
-  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
-  case "$resolved_path" in
-    */prebuilds/openharmony-arm64/@lukaselmer+odbc.node) ;;
-    *)
-      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
-      exit 1
-      ;;
-  esac
+  rm -rf build package-lock.json node_modules
 
   # Publish prebuilt addons only: no install-time compilation or prebuildify.
-  manifest_remove_script package.json install build
-  manifest_set_files package.json 'src/' 'lib/' 'prebuilds/' 'CHANGELOG.md'
-  node - <<'NODE'
-const fs = require('node:fs');
-const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-pkg.gypfile = false;
-fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-NODE
-  node --check lib/odbc.js
-  node --check lib/Pool.js
-  node --check lib/Connection.js
-  node --check lib/Cursor.js
-  node --check lib/Statement.js
+  manifest_clear_scripts package.json
+  manifest_set_files package.json 'dist/' 'prebuilds/' 'CHANGELOG.md'
+  node --check dist/index.js
+  node --check dist/native.js
+  node --check dist/Connection.js
+  node --check dist/Pool.js
+  node --check dist/Statement.js
 }
 
 package() {
   local platform
-  local resolved_path
 
   cd "$package_dir"
 
   test ! -e build
-  test ! -d lib/bindings
+  test ! -d node_modules
   for platform in darwin-arm64 linux-x64 win32-x64; do
-    test -s "prebuilds/${platform}/@lukaselmer+odbc.node"
-    test ! -L "prebuilds/${platform}/@lukaselmer+odbc.node"
+    test -s "prebuilds/${platform}/odbc.node"
+    test ! -L "prebuilds/${platform}/odbc.node"
   done
-  test -s "prebuilds/openharmony-arm64/@lukaselmer+odbc.node"
+  test -s "$native_binary"
+  test ! -L "$native_binary"
   if find prebuilds -type l | grep -q .; then
     echo 'prebuilds must contain regular files, not symbolic links' >&2
     exit 1
   fi
-  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" prebuilds/openharmony-arm64
+  node "$NPMBUILD_DIR/verify-ohos-bundle.mjs" "$bundle_dir"
 
-  node --check lib/odbc.js
-  node --check lib/Pool.js
-  node --check lib/Connection.js
-  node --check lib/Cursor.js
-  node --check lib/Statement.js
-
-  resolved_path=$(node -p "require('node-gyp-build').resolve('.')")
-  case "$resolved_path" in
-    */prebuilds/openharmony-arm64/@lukaselmer+odbc.node) ;;
-    *)
-      echo "node-gyp-build resolved unexpected path: $resolved_path" >&2
-      exit 1
-      ;;
-  esac
+  node --check dist/index.js
+  node --check dist/native.js
+  node --check dist/Connection.js
+  node --check dist/Pool.js
+  node --check dist/Statement.js
 
   node - "${version}" <<'NODE'
 const assert = require('node:assert/strict');
@@ -135,14 +110,11 @@ const version = process.argv[2];
 const pkg = require('./package.json');
 assert.equal(pkg.name, '@lukaselmer/odbc');
 assert.equal(pkg.version, version);
-assert.ok(Array.isArray(pkg.files) && pkg.files.includes('lib/') && pkg.files.includes('prebuilds/'));
+assert.equal(pkg.type, 'module');
+assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist/') && pkg.files.includes('prebuilds/'));
 assert.ok(!pkg.files.includes('binding.gyp'), 'binding.gyp must not be published');
-assert.equal(pkg.gypfile, false);
-assert.ok(pkg.dependencies?.['node-gyp-build'], 'node-gyp-build runtime dependency is required');
-assert.ok(pkg.dependencies?.async, 'async runtime dependency is required by Pool');
-for (const name of ['install', 'build', 'preinstall', 'postinstall', 'prepare']) {
-  assert.equal(pkg.scripts?.[name], undefined, 'unexpected lifecycle script: ' + name);
-}
+assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
+assert.ok(!pkg.dependencies || Object.keys(pkg.dependencies).length === 0, 'runtime dependencies must be absent');
 
 const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lukaselmer-odbc-port-package-'));
 process.on('exit', () => fs.rmSync(configDir, { recursive: true, force: true }));
@@ -151,9 +123,8 @@ fs.writeFileSync(path.join(configDir, 'odbc.ini'), '');
 process.env.ODBCSYSINI = configDir;
 process.env.ODBCINI = path.join(configDir, 'odbc.ini');
 
-const expectedBinding = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', '@lukaselmer+odbc.node');
-const odbc = require('./lib/odbc.js');
-require('./lib/Pool.js');
+const expectedBinding = path.join(process.cwd(), 'prebuilds', 'openharmony-arm64', 'odbc.node');
+const odbc = require('./dist/index.js');
 assert.ok(require.cache[expectedBinding], 'loader did not load the packaged OpenHarmony binding');
 assert.equal(odbc.ODBCVER, 896);
 assert.equal(odbc.SQL_CHAR, 1);
