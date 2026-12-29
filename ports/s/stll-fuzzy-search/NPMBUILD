@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 pkgname="stll-fuzzy-search"
 upstream="@stll/fuzzy-search"
-version="1.4.4"
+version="1.4.5"
 revision=1
 dist_tag="latest"
 source="https://registry.npmjs.org/@stll/fuzzy-search/-/fuzzy-search-${version}.tgz"
-sha256="77fb71ccb12a5be96aa28c777b575af52bfb56759a9a27451385947a019ce123"
+sha256="f7ff9824b8aad896b466f4dc212179af4277b984f9c15d9d6fd13f45d51e8e35"
 resource "upstream" \
   "https://codeload.github.com/stella/fuzzy-search/tar.gz/refs/tags/v${version}" \
-  "b6fba51278af2b6ae92a7476dcdf122467257cb8bcd233d67306cbd67d6c87c4"
+  "bbf576f29c72b26c3c48e16e1cf0cf342e28019114f5de2a27363e17a59eab16"
 
 packages=(
   "build/${pkgname}-${version}"
