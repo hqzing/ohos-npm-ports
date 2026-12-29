@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="no-mistakes"
 upstream="no-mistakes"
-version="0.114.0"
+version="0.119.1"
 revision=1
 source="https://registry.npmjs.org/no-mistakes/-/no-mistakes-${version}.tgz"
-sha256="a178dd76098a63d7f3caef782c93dc152b4795a0cfe37720de9e73614675febe"
+sha256="67a2102aa6bda7a0271637fffe456a6a8048a76fd6ca6ad6d5f0bd42f34a6876"
 resource "source_archive" \
   "https://codeload.github.com/jongleberry/no-mistakes/tar.gz/refs/tags/v${version}" \
-  "03903bf337a45c4aee16fe88f0dee3931b19147b73eb3c65c592076cbdb17cbc"
+  "c1e767107b3317b9092fb53cd6417088aaa44c8baa492bafa61a2dee38aedea3"
 resource "libz_sys" \
   "https://static.crates.io/crates/libz-sys/libz-sys-1.1.29.crate" \
   "85bc9657773828b90eeb625adff10eeac83cc21bbfd8e23a03eaa8a33c9e28d9"
