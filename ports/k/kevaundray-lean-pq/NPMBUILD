@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="kevaundray-lean-pq"
 upstream="@kevaundray/lean-pq"
-version="0.26.0"
+version="0.27.1"
 revision=1
 source="https://registry.npmjs.org/@kevaundray/lean-pq/-/lean-pq-${version}.tgz"
-sha256="64410b6181b0d357f035f28c617279a24aa69481ec38914c827214cf78ef5f03"
+sha256="f37033ec04d7281b70238c68cb4841213bcd5efe47bc988da768fc5f78abaadc"
 resource "source_archive" \
   "https://codeload.github.com/leanEthereum/leanVM/tar.gz/refs/tags/bindings-v${version}" \
-  "b5a60158a1bbd881f43117ffd62b0902be2a51e17eb3000edcae220c322ffb80"
+  "294007ae9aa6b87f2ab06a5d8e66d0c98c562d73d96ccba2894515d535204a64"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
