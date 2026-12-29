@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="celox-sim-celox-napi"
 upstream="@celox-sim/celox-napi"
-version="0.16.1"
+version="0.19.0"
 revision=1
-source="https://registry.npmjs.org/@celox-sim/celox-napi/-/celox-napi-0.16.1.tgz"
-sha256="5505cf86d0d49c34eeb87d0330e1449c5d03296aa5c7e21d26e479d5fc72309e"
+source="https://registry.npmjs.org/@celox-sim/celox-napi/-/celox-napi-0.19.0.tgz"
+sha256="5a8e491ae6028b7e520f97302f56d151fce22e9226483a43389e750d503a356b"
 resource "upstream_source" \
   "https://codeload.github.com/celox-sim/celox/tar.gz/refs/tags/v${version}" \
-  "6b20f5fe3850aa40e4ac1e9dae1b1fdbcb87bed51e6967ed832e73ff22dba8cc"
+  "2746a3a927d6028f63f4d6380489dece563cc56081e0ab96a6301377dbdeebf3"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
