@@ -28,7 +28,6 @@ export default function test({ requirePackage, resolvePackage, run, version }) {
       capture: true,
       env: { TURBO_TELEMETRY_DISABLED: '1' },
     });
-    execute();
     const realBuild = execute();
     assert.match(`${realBuild.stdout}${realBuild.stderr}`, /cache miss, executing/);
     assert.equal(readFileSync(join(smoke, 'packages', 'pkg-a', 'dist', 'out.txt'), 'utf8'), 'built-by-pkg-a\n');
