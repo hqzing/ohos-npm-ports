@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="ledgerhq-zcash-utils"
 upstream="@ledgerhq/zcash-utils"
-version="2.14.0"
+version="2.15.0"
 revision=1
 source="https://registry.npmjs.org/@ledgerhq/zcash-utils/-/zcash-utils-${version}.tgz"
-sha256="2378b4292e8e885ad5bdca4c3e50012a019bde9e43d372c4cdb17288b46b3cc8"
+sha256="f9c4fe65d9845d82adbfc0dced53ee091a03ad66be0caf0ed52ee3fd6a2665e9"
 resource "upstream_source" \
   "https://codeload.github.com/LedgerHQ/ledger-zcash-utils/tar.gz/refs/tags/v${version}" \
-  "417f799c8042cb6931cacfe8e11f4d20bfbc267177c673a7c733bcc1e87dbc38"
+  "d2622f3fcf60efdee00041fb4534285e863bbf6f8f4a88926948703a5d5b00a9"
 dist_tag="latest"
 
 slot_name="ledgerhq-zcash-utils-openharmony-arm64"
