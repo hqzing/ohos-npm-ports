@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="utf-8-validate"
 upstream="utf-8-validate"
-version="6.1.0"
+version="6.2.0"
 revision=1
-source="https://registry.npmjs.org/utf-8-validate/-/utf-8-validate-6.1.0.tgz"
-sha256="e1789c0348467209d361358d49b555788c11bf6f4bb448285f9b4731f16c56dc"
+source="https://registry.npmjs.org/utf-8-validate/-/utf-8-validate-6.2.0.tgz"
+sha256="dbcefd835349f13e7d2fb47100360fb5af26fb2a39cf3afe6c14bf8aaeaa175b"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
