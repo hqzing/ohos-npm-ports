@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="xberg-io-html-to-markdown"
 upstream="@xberg-io/html-to-markdown"
-version="4.1.0"
+version="4.2.1"
 revision=1
 source="https://registry.npmjs.org/@xberg-io/html-to-markdown/-/html-to-markdown-${version}.tgz"
-sha256="0967e644f8ea1826735bf48fd748a64db6e24011b536ef47daa0c3eefa6d6fbf"
+sha256="d808134e1c8ce286f1f4302cd6690c7cc35461ae45c7b9780621ba7f5180f99a"
 resource "upstream_source" \
   "https://codeload.github.com/xberg-io/html-to-markdown/tar.gz/refs/tags/v${version}" \
-  "03f709987607bc5e9695f3151deca62d183e82fec89ecb489924fddd95c86632"
+  "e0e1911222b7db8c9df05f568d31b9d655e1e675fe2bba716d78f81f50b880d8"
 dist_tag="latest"
 
 slot_name="xberg-io-html-to-markdown-openharmony-arm64"
