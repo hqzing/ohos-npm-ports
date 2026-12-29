@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="oxfmt"
 upstream="oxfmt"
-version="0.28.0"
+version="0.85.0"
 revision=1
 source="https://registry.npmjs.org/oxfmt/-/oxfmt-${version}.tgz"
-sha256="556c1cc9ebb1233556681a0f98653f691ce1b1de04690a4b5b45ce85a052390c"
+sha256="156d66e841a849524ad74e00570944ad4cdc1ecd99d3df3f85acf3b503bbfbbd"
 resource "upstream_source" \
   "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxfmt_v${version}" \
-  "d516d3a8ae10cce86345a23001bafbaaad7945f64ebad7b542e3b95bbdadc881"
+  "59afbde450ac45f7472ae7e1113b686b00e1ba022da6fe83e014ac2577e5364d"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
@@ -46,10 +46,10 @@ build() {
 
   cd "$package_dir"
   patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-slot-version.patch"
-  grep -Fq 'bindingPackageVersion.replace(/-\d+$/, "")' dist/bindings-DSU8hw_s.js
+  grep -Fq 'bindingPackageVersion.replace(/-\d+$/, "")' dist/bindings-HZgP8ffQ.js
   manifest_set_dependency optionalDependencies package.json \
-    '@oxfmt/openharmony-arm64' "npm:${slot_package}@${version}"
-  node --check dist/bindings-DSU8hw_s.js
+    '@oxfmt/binding-openharmony-arm64' "npm:${slot_package}@${version}"
+  node --check dist/bindings-HZgP8ffQ.js
   node --check dist/index.js
   node --check dist/cli.js
   node --check bin/oxfmt
@@ -68,16 +68,26 @@ assert.equal(pkg.name, 'oxfmt');
 assert.equal(pkg.version, version);
 assert.equal(pkg.main, 'dist/index.js');
 assert.equal(pkg.bin.oxfmt, 'bin/oxfmt');
-assert.equal(pkg.optionalDependencies['@oxfmt/openharmony-arm64'], `npm:${slotPackage}@${version}`);
+assert.equal(pkg.optionalDependencies['@oxfmt/binding-openharmony-arm64'], `npm:${slotPackage}@${version}`);
 const upstreamPlatforms = [
-  '@oxfmt/win32-x64',
-  '@oxfmt/win32-arm64',
-  '@oxfmt/linux-x64-gnu',
-  '@oxfmt/linux-arm64-gnu',
-  '@oxfmt/linux-x64-musl',
-  '@oxfmt/linux-arm64-musl',
-  '@oxfmt/darwin-x64',
-  '@oxfmt/darwin-arm64',
+  '@oxfmt/binding-darwin-arm64',
+  '@oxfmt/binding-android-arm64',
+  '@oxfmt/binding-win32-arm64-msvc',
+  '@oxfmt/binding-linux-arm64-gnu',
+  '@oxfmt/binding-linux-arm64-musl',
+  '@oxfmt/binding-android-arm-eabi',
+  '@oxfmt/binding-linux-arm-gnueabihf',
+  '@oxfmt/binding-linux-arm-musleabihf',
+  '@oxfmt/binding-win32-ia32-msvc',
+  '@oxfmt/binding-linux-ppc64-gnu',
+  '@oxfmt/binding-linux-riscv64-gnu',
+  '@oxfmt/binding-linux-riscv64-musl',
+  '@oxfmt/binding-linux-s390x-gnu',
+  '@oxfmt/binding-darwin-x64',
+  '@oxfmt/binding-win32-x64-msvc',
+  '@oxfmt/binding-freebsd-x64',
+  '@oxfmt/binding-linux-x64-gnu',
+  '@oxfmt/binding-linux-x64-musl',
 ];
 for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
 assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamPlatforms.length + 1);

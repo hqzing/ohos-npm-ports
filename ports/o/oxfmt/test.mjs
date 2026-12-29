@@ -4,18 +4,28 @@ import { dirname, join } from 'node:path';
 
 const upstream = 'oxfmt';
 const portPackage = '@ohos-npm-ports/oxfmt';
-const slotUpstream = '@oxfmt/openharmony-arm64';
+const slotUpstream = '@oxfmt/binding-openharmony-arm64';
 const slotPackage = '@ohos-npm-ports/oxfmt-openharmony-arm64';
 const nativeBinary = 'oxfmt.openharmony-arm64.node';
-const desktopPlatforms = [
-  '@oxfmt/win32-x64',
-  '@oxfmt/win32-arm64',
-  '@oxfmt/linux-x64-gnu',
-  '@oxfmt/linux-arm64-gnu',
-  '@oxfmt/linux-x64-musl',
-  '@oxfmt/linux-arm64-musl',
-  '@oxfmt/darwin-x64',
-  '@oxfmt/darwin-arm64',
+const upstreamPlatforms = [
+  '@oxfmt/binding-darwin-arm64',
+  '@oxfmt/binding-android-arm64',
+  '@oxfmt/binding-win32-arm64-msvc',
+  '@oxfmt/binding-linux-arm64-gnu',
+  '@oxfmt/binding-linux-arm64-musl',
+  '@oxfmt/binding-android-arm-eabi',
+  '@oxfmt/binding-linux-arm-gnueabihf',
+  '@oxfmt/binding-linux-arm-musleabihf',
+  '@oxfmt/binding-win32-ia32-msvc',
+  '@oxfmt/binding-linux-ppc64-gnu',
+  '@oxfmt/binding-linux-riscv64-gnu',
+  '@oxfmt/binding-linux-riscv64-musl',
+  '@oxfmt/binding-linux-s390x-gnu',
+  '@oxfmt/binding-darwin-x64',
+  '@oxfmt/binding-win32-x64-msvc',
+  '@oxfmt/binding-freebsd-x64',
+  '@oxfmt/binding-linux-x64-gnu',
+  '@oxfmt/binding-linux-x64-musl',
 ];
 
 export default async function test({ projectDir, importPackage, resolvePackage, mode, version, revision, helper }) {
@@ -28,7 +38,7 @@ export default async function test({ projectDir, importPackage, resolvePackage, 
 
   if (mode === 'overrides') {
     assert.equal(pkg.optionalDependencies[slotUpstream], `npm:${slotPackage}@${version}-${revision}`);
-    for (const name of desktopPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
+    for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
   }
 
   const enforceVersionCheck = mode === 'overrides' && process.platform === 'openharmony';
