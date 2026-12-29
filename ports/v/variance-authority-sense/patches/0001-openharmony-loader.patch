@@ -1,6 +1,6 @@
---- a/dist/addon.js
-+++ b/dist/addon.js
-@@ -46,6 +46,7 @@
+--- a/dist/addon.cjs
++++ b/dist/addon.cjs
+@@ -37,6 +37,7 @@
      'darwin-arm64': '@variance-authority/sense-darwin-arm64',
      'linux-arm64': '@variance-authority/sense-linux-arm64-gnu',
      'linux-x64': '@variance-authority/sense-linux-x64-gnu',

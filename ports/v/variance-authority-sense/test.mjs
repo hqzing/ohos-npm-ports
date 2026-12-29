@@ -25,8 +25,10 @@ export default async function test({ projectDir, requirePackage, resolvePackage,
   const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   assert.equal(pkg.name, mode === 'overrides' ? portPackage : upstream);
   assert.equal(pkg.version, mode === 'overrides' ? `${version}-${revision}` : version);
-  assert.equal(pkg.exports['.'].default, './dist/index.js');
-  assert.equal(pkg.exports['./read'].default, './dist/read.js');
+  assert.equal(pkg.exports['.'], undefined);
+  assert.equal(pkg.exports['./read'], './dist/read.js');
+  assert.equal(pkg.exports['./names'], './dist/entries/names.js');
+  assert.equal(pkg.exports['./checkout'], './dist/entries/checkout.js');
 
   if (mode === 'overrides') {
     assert.equal(
@@ -68,14 +70,15 @@ export default async function test({ projectDir, requirePackage, resolvePackage,
   assert.equal(read.unknown ?? null, null);
   assert.equal(dialectOf('src/cart.ts').lang, 'ts');
 
-  const api = await importPackage(upstream);
-  const definitions = api.conditionDefinitions('src/cart.ts', moduleSource, 3, 8);
+  const namesApi = await importPackage(`${upstream}/names`);
+  const definitions = namesApi.conditionDefinitions('src/cart.ts', moduleSource, 3, 8);
   assert.ok(definitions.definitions.some((entry) => entry.name === 'enabled' && entry.line === 9));
   assert.equal(definitions.unread ?? null, null);
 
+  const checkoutApi = await importPackage(`${upstream}/checkout`);
   writeFileSync(join(projectDir, 'port-fixture.txt'), 'sense fixture\n');
-  assert.deepEqual(api.readTexts(['port-fixture.txt'], projectDir), [{ text: 'sense fixture\n' }]);
-  assert.deepEqual(api.readTexts(['port-missing.txt'], projectDir), [undefined]);
+  assert.deepEqual(checkoutApi.readTexts(['port-fixture.txt'], projectDir), [{ text: 'sense fixture\n' }]);
+  assert.deepEqual(checkoutApi.readTexts(['port-missing.txt'], projectDir), [undefined]);
 
   const instrumentApi = await importPackage(`${upstream}/instrument`);
   const recipe = instrumentApi.probeRecipe('presence');

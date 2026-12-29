@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 pkgname="variance-authority-sense"
 upstream="@variance-authority/sense"
-version="0.40.2"
+version="0.42.0"
 revision=1
-source="https://registry.npmjs.org/@variance-authority/sense/-/sense-0.40.2.tgz"
-sha256="757c662bac4ac2aecbe07c980cc71455aa3089c370b9e61cbc7f471f4c41a6fe"
+source="https://registry.npmjs.org/@variance-authority/sense/-/sense-0.42.0.tgz"
+sha256="e8c26865b71d9818ff20d87d50d3f98958465350d1ea02b9ff935e266f103e79"
 oxc_resolver_version="11.25.0"
 resource "upstream_source" \
   "https://codeload.github.com/Variance-Authority/variance-authority/tar.gz/refs/tags/%40variance-authority%2Fsense%40${version}" \
-  "4001eb544c2293b2286d167ea810c113b3680304f6964ae9d81805061034b3b6"
+  "ff2b61070b81a0c4204414e17c34a8d6c1c9fc4b835ba05af9e6a33198891389"
 resource "oxc_resolver_source" \
   "https://codeload.github.com/oxc-project/oxc-resolver/tar.gz/refs/tags/v${oxc_resolver_version}" \
   "74b9fbfd0233b9e6d609c6c3858183dad086bd7bc55ff7561c5273799740a8d0"
@@ -37,9 +37,10 @@ build() {
   # platform package that carries the prebuilt scanner. Add the OpenHarmony
   # platform package built in the slot below.
   patch -p1 <"$port_dir/patches/0001-openharmony-loader.patch"
-  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.js
-  grep -q "'win32-x64': '@variance-authority/sense-win32-x64-msvc'" dist/addon.js
+  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.cjs
+  grep -q "'win32-x64': '@variance-authority/sense-win32-x64-msvc'" dist/addon.cjs
   node --check dist/addon.js
+  node --check dist/addon.cjs
 
   # The upstream OpenHarmony oxc-resolver binding needs __emutls_get_address,
   # which OpenHarmony libc does not provide. Load the binding built in the slot
@@ -62,13 +63,14 @@ build() {
 
 package() {
   cd "$package_dir"
-  for required in package.json dist/index.js dist/index.d.ts dist/addon.js dist/resolve.js dist/oxc-resolver.js LICENSE README.md; do
+  for required in package.json dist/read.js dist/addon.js dist/addon.cjs dist/resolve.js dist/oxc-resolver.js dist/entries/names.js dist/entries/checkout.js dist/rarity.js dist/instrument/index.js LICENSE README.md; do
     test -s "$required"
   done
-  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.js
+  grep -q "'openharmony-arm64': '@variance-authority/sense-openharmony-arm64'" dist/addon.cjs
   grep -q "from './oxc-resolver.js'" dist/resolve.js
   grep -q 'NAPI_RS_NATIVE_LIBRARY_PATH' dist/oxc-resolver.js
   node --check dist/addon.js
+  node --check dist/addon.cjs
   node --check dist/resolve.js
   node --check dist/oxc-resolver.js
   if find . -type f -name '*.node' -print -quit | grep -q .; then
@@ -83,10 +85,13 @@ const version = process.argv[2];
 const oxcResolverVersion = process.argv[3];
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 assert.equal(pkg.version, version);
-assert.equal(pkg.main, './dist/index.js');
 assert.equal(pkg.type, 'module');
-assert.equal(pkg.exports['.'].default, './dist/index.js');
-assert.equal(pkg.exports['./read'].default, './dist/read.js');
+assert.equal(pkg.exports['.'], undefined);
+assert.equal(pkg.exports['./read'], './dist/read.js');
+assert.equal(pkg.exports['./names'], './dist/entries/names.js');
+assert.equal(pkg.exports['./checkout'], './dist/entries/checkout.js');
+assert.equal(pkg.exports['./rarity'], './dist/rarity.js');
+assert.equal(pkg.exports['./instrument'], './dist/instrument/index.js');
 assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist'));
 assert.equal(pkg.dependencies['oxc-resolver'], oxcResolverVersion);
 const optional = pkg.optionalDependencies ?? {};
