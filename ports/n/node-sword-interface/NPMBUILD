@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="node-sword-interface"
 upstream="node-sword-interface"
-version="1.0.136"
+version="1.0.140"
 revision=1
 source="https://registry.npmjs.org/node-sword-interface/-/node-sword-interface-${version}.tgz"
-sha256="7a210a78fe2dd9be9c3eb26c1d1fed9bcc950ea95b04181451cbc4206d519292"
+sha256="eae367dd2437d0465eb6af3de3509566c862b496af358f522bc44f53f22cf015"
 resource "sword_source" \
-  "https://codeload.github.com/ezra-bible-app/crosswire-sword/tar.gz/refs/tags/sword-1-9-0-bugfix-5" \
-  "eaedb9582324612c9feae45a35ba37b5606e6f33096ddd440918d5e3fad48b4f"
+  "https://codeload.github.com/ezra-bible-app/crosswire-sword/tar.gz/cc09a6185e17c3cb10de804a65e46e7c15e75473" \
+  "8ec5742e77fffd28a9e3a7505f601e360d6319dd5402c6e7408b319f2593bd65"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -58,7 +58,7 @@ build() {
   grep -q '^#ADD_DEFINITIONS(-DGLOBCONFPATH' "$sword_dir/CMakeLists.txt"
   rm -rf "$sword_build_dir"
   cmake -S "$sword_dir" -B "$sword_build_dir" \
-    -DSWORD_REV=3894 \
+    -DSWORD_REV=3981 \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DLIBSWORD_LIBRARY_TYPE=Static \
     -DCMAKE_BUILD_TYPE=Release \
