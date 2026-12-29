@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="sentencex"
 upstream="sentencex"
-version="1.0.41"
+version="1.0.42"
 revision=1
 source="https://registry.npmjs.org/sentencex/-/sentencex-${version}.tgz"
-sha256="a3b7391d418edc6101ac9260df27f6e1d3fa69752a50ca5c8dee104a06b25bc4"
+sha256="16c328919e5c9407a1b686bd671885efac5e209ade9d690c0205ea89bd745813"
 resource "upstream_source" \
   "https://codeload.github.com/wikimedia/sentencex/tar.gz/refs/tags/v${version}" \
-  "1ab51c0447b73fb8dc8fd50353cdc71e62ea8c8d1ed50c2e1f41d7a4390d80a1"
+  "e638c04175049d32215cf29d3086c59dd68529ce529c9638c897f2d110bb40d1"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
