@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="pandacss-compiler"
 upstream="@pandacss/compiler"
-version="2.7.0"
+version="2.8.0"
 revision=1
-source="https://registry.npmjs.org/@pandacss/compiler/-/compiler-2.7.0.tgz"
-sha256="8638021079f765745761686b0622cb89f6127f0e5d4fec5e0967ed39a2888219"
+source="https://registry.npmjs.org/@pandacss/compiler/-/compiler-2.8.0.tgz"
+sha256="740abf61dab393c58122f6631146f6b732088c952426a062e010ff3b0c97699b"
 resource "source_repo" \
   "https://codeload.github.com/chakra-ui/panda/tar.gz/refs/tags/@pandacss/compiler@${version}" \
-  "90b98f8e5182e36d1b76510e13f976568c049be04eea6c53984204f56304980a"
+  "6b7ef9a57bfea9722b3a61c259f6deb859040677f58fe9b87e0a2339ef79f525"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
