@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 pkgname="noxcturnal"
 upstream="noxcturnal"
-version="0.2.3"
+version="0.2.5"
 revision=1
 dist_tag="latest"
 hermes_commit="17b37301da5da4a2cd55d78f9697c46c0fd96123"
 
 source="https://github.com/expo/noxcturnal/archive/refs/tags/noxcturnal@${version}.tar.gz"
-sha256="2cc43891e7c14ddd1495eb901ff4a48cc0b4b05de9329bf579866cb9cb4c704c"
+sha256="e3afe375e415db84dc9dd1e278fa78913e583729186680e123404ae87683c6c8"
 resource "npm" \
   "https://registry.npmjs.org/noxcturnal/-/noxcturnal-${version}.tgz" \
-  "14bfa00c50ea11942b207f552254045345198bebe6a68fe8e4587318cd361d30"
+  "4facf3c70a95f5bd2fa74bb05afa1abeb703f22f8597943756f8824898222a6d"
 resource "hermes" \
   "https://codeload.github.com/facebook/hermes/tar.gz/${hermes_commit}" \
   "ada0451ceb5199eb6a90afc2125d73eb2712a5eec6dfa6df7c2365bb3c380f28"
