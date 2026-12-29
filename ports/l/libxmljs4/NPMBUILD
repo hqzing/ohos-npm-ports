@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="libxmljs4"
 upstream="libxmljs4"
-version="2.1.0"
+version="2.2.0"
 revision=1
 source="https://registry.npmjs.org/libxmljs4/-/libxmljs4-${version}.tgz"
-sha256="050d31b1f3c2eaa600db7a83407e318cb1a2e75f312b7a6fb7bd5b7c5e311ddf"
+sha256="6aa980a5e7a19cd4b81b342228a59e70fe175ae74dcba5bc937a070ad8b6533b"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
