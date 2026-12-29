@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="open-wallet-standard-core"
 upstream="@open-wallet-standard/core"
-version="1.4.5"
+version="1.4.6"
 revision=1
-source="https://registry.npmjs.org/@open-wallet-standard/core/-/core-1.4.5.tgz"
-sha256="3572a2c357d2e011031c21d503201d10bde3df36a43941ccb918d9a74b4a3125"
+source="https://registry.npmjs.org/@open-wallet-standard/core/-/core-1.4.6.tgz"
+sha256="47b9d048c59e60dc65d8868679c78515e0d40b58a1515c88c005773589bbb5ce"
 resource "upstream_source" \
   "https://codeload.github.com/open-wallet-standard/core/tar.gz/refs/tags/v${version}" \
-  "b88d84d74994b1a7c9005310c621d76b780e185fa4dc06e4bb812d2b3b031259"
+  "64b35e24dd7ce957500627e32d645382df9058a4c8c7df0d8053988956c73f3e"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
@@ -28,6 +28,17 @@ cli_binary="ows"
 prepare() {
   command -v cargo >/dev/null
   command -v llvm-strip >/dev/null
+  # aws-lc-sys builds its bundled AWS-LC library through CMake.
+  if ! command -v cmake >/dev/null 2>&1; then
+    local ohos_cmake_bin
+    ohos_cmake_bin="$(brew --prefix ohos-sdk-native 2>/dev/null || true)/build-tools/cmake/bin"
+    if [ -x "${ohos_cmake_bin}/cmake" ]; then
+      export PATH="${ohos_cmake_bin}:${PATH}"
+    else
+      brew install -y cmake
+    fi
+  fi
+  command -v cmake >/dev/null
   test "$(rustc -vV | sed -n 's/^host: //p')" = "aarch64-unknown-linux-ohos"
   extract_source "$package_dir"
   extract_resource "upstream_source" "$source_dir"
