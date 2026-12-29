@@ -1,8 +1,8 @@
 --- a/dist/rust-formatter.js
 +++ b/dist/rust-formatter.js
-@@ -33,6 +33,15 @@
-     catch {
-         // Local build not present, fall back to platform-specific npm package.
+@@ -31,6 +31,15 @@
+     catch (error) {
+         localError = error;
      }
 +    if (platform() === 'openharmony' && arch() === 'arm64') {
 +        try {
@@ -13,6 +13,6 @@
 +            // Packaged OpenHarmony binding not available, surface a build hint below.
 +        }
 +    }
-     const packageName = getPackageName();
-     if (packageName) {
-         try {
+     const supported = `Supported platforms: ${Object.keys(PLATFORM_PACKAGES).join(', ')} (Linux: glibc only).`;
+     const unsupported = (name, cause) => new Error(`mdx-formatter has no native module for ${name}. ${supported}`, { cause });
+     const packageName = Object.hasOwn(PLATFORM_PACKAGES, target)

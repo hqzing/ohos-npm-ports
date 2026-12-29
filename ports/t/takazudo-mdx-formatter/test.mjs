@@ -1,5 +1,5 @@
 // @test-platforms: win32,darwin,openharmony
-// @test-platform-reason: Upstream 1.3.2 publishes native bindings only for darwin-arm64, darwin-x64, linux-x64-gnu, and win32-x64-msvc; this port adds the source-built openharmony-arm64 binding, but the generic Linux consumer job also runs on linux-arm64 where neither the upstream baseline nor this OpenHarmony-only override can load a binding, so functional verification targets the platforms with matching prebuilds.
+// @test-platform-reason: Upstream 2.0.1 publishes native bindings only for darwin-arm64, darwin-x64, linux-x64-gnu, and win32-x64-msvc; this port adds the source-built openharmony-arm64 binding, but the generic Linux consumer job also runs on linux-arm64 where neither the upstream baseline nor this OpenHarmony-only override can load a binding, so functional verification targets the platforms with matching prebuilds.
 import assert from 'node:assert/strict';
 import {
   closeSync,
@@ -74,6 +74,10 @@ export default async function test({
     assert.equal(typeof mdx[name], 'function', `missing public export ${name}`);
   }
 
+  const basic = await mdx.format('# Hello\nWorld');
+  assert.equal(basic, '# Hello\n\nWorld');
+  assert.equal(mdx.formatSync('# Hello\nWorld'), basic);
+
   if (mode === 'overrides' && process.platform === 'openharmony') {
     const projectRequire = createRequire(join(projectDir, 'package.json'));
     const loaded = Object.keys(projectRequire.cache).map((file) => realpathSync(file));
@@ -85,10 +89,6 @@ export default async function test({
     assert.equal(typeof native.format, 'function');
     assert.equal(typeof native.dryRunReport, 'function');
   }
-
-  const basic = await mdx.format('# Hello\nWorld');
-  assert.equal(basic, '# Hello\n\nWorld');
-  assert.equal(mdx.formatSync('# Hello\nWorld'), basic);
 
   const japaneseInput = '# 日本語の見出し\n本文です。\n\n- 項目1\n- 項目2';
   const japanese = await mdx.format(japaneseInput);

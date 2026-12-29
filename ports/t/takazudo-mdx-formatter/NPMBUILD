@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="takazudo-mdx-formatter"
 upstream="@takazudo/mdx-formatter"
-version="1.3.2"
+version="2.0.1"
 revision=1
 source="https://registry.npmjs.org/@takazudo/mdx-formatter/-/mdx-formatter-${version}.tgz"
-sha256="9f323f46373ece2f0a14895640cb838faf1b5e6c8c8d7985d7d8b81e69f22ad7"
+sha256="7cff210f5b946db06235c05a2cb863f6117afb4ebcfb4e4b6fbcdf1ecdbb2e9f"
 resource "upstream_source" \
   "https://codeload.github.com/Takazudo/mdx-formatter/tar.gz/refs/tags/v${version}" \
-  "ce694b5a778f64af2dad8952250228b6140d7d34678184dbe4fa521137c5f605"
+  "db3c570264fdeb5d4878cb09f07898fe8fb7014e491ea18c1248889a12a5fedb"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -81,7 +81,7 @@ assert.equal(pkg.bin?.['mdx-formatter'], './dist/cli.js');
 assert.ok(Array.isArray(pkg.files) && pkg.files.includes('dist/'));
 assert.ok(pkg.files.includes(bindingRel), 'published files must include the OpenHarmony binding');
 assert.equal(pkg.scripts, undefined, 'development scripts must be removed');
-for (const dependency of ['chalk', 'commander', 'glob', 'ignore', 'js-yaml']) {
+for (const dependency of ['chalk', 'commander', 'glob', 'ignore']) {
   assert.ok(pkg.dependencies?.[dependency], `missing runtime dependency ${dependency}`);
 }
 for (const file of ['dist/index.js', 'dist/cli.js', 'format-stdin.js', bindingRel]) {
