@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 pkgname="weapp-vite-ast-native"
 upstream="@weapp-vite/ast-native"
-version="0.3.2"
+version="0.3.5"
 revision=1
 dist_tag="latest"
 source="https://registry.npmjs.org/@weapp-vite/ast-native/-/ast-native-${version}.tgz"
-sha256="5cb36c23ea303ae3cafe1aed7bb6ab80a59f9d163f29199391d6e117977c3bdf"
+sha256="6fcc8857d34f6e15d0325282079f0a9b0f8e1aed9e67ab13df2c20e21c456d25"
 resource "upstream_source" \
   "https://codeload.github.com/weapp-vite/weapp-vite/tar.gz/refs/tags/@weapp-vite/ast-native@${version}" \
-  "4de63def84e8199481c46e3fdfcf22e5af79462ae29cd5fc005fbd5968611b0e"
+  "8c428da389f39a851c2d92d4285de005c7952fbbcec112c5845ace07e8fdee5f"
 
 packages=("build/${pkgname}-${version}")
 
