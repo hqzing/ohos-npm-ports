@@ -9,7 +9,7 @@ const nativeBinary = 'iroh.openharmony-arm64.node';
 const FAKE_API_SECRET =
   'servicesaaqaobyha4dqobyha4dqobyha4dqobyha4dqobyha4dqobyha4dqob' +
   '75c4sdqwvay5nwj63yzvqc7iozsh66x53lcpcy5vyc5ledl2pwdaaa';
-const ALPN = Array.from(Buffer.from('number0-iroh/port-test/0', 'utf8'));
+const ALPN = new Uint8Array(Buffer.from('number0-iroh/port-test/0', 'utf8'));
 
 async function bindLoopback({ Endpoint, presetMinimal }) {
   const builder = Endpoint.builder();
@@ -68,14 +68,14 @@ export default async function test({
   assert.equal(endpointId.toString(), keyString);
   assert.equal(endpointId.fmtShort(), '523c7996ba');
   assert.ok(endpointId.equals(EndpointId.fromString(keyString)));
-  assert.throws(() => EndpointId.fromBytes([1, 2, 3]));
+  assert.throws(() => EndpointId.fromBytes(new Uint8Array([1, 2, 3])));
 
   const secret = SecretKey.generate();
   const rawSecret = secret.toBytes();
   assert.equal(rawSecret.length, 32);
   const restored = SecretKey.fromBytes(rawSecret);
   assert.deepEqual(restored.toBytes(), rawSecret);
-  const message = Array.from(Buffer.from('number0 iroh port test', 'utf8'));
+  const message = Buffer.from('number0 iroh port test', 'utf8');
   const signature = secret.sign(message);
   const rawSignature = signature.toBytes();
   assert.equal(rawSignature.length, 64);
@@ -84,7 +84,7 @@ export default async function test({
   assert.deepEqual(parsedSignature.toBytes(), rawSignature);
   secret.public().verify(message, parsedSignature);
   assert.throws(() =>
-    secret.public().verify(Array.from(Buffer.from('tampered', 'utf8')), signature),
+    secret.public().verify(Buffer.from('tampered', 'utf8'), signature),
   );
 
   const relayMap = RelayMap.empty();
@@ -125,10 +125,9 @@ export default async function test({
 
   const addrWatch = endpoint.watchAddr(() => {});
   const relayWatch = endpoint.watchHomeRelay(() => {});
-  const networkWatch = endpoint.watchNetworkChange(() => {});
   await addrWatch.stop();
   await relayWatch.stop();
-  await networkWatch.stop();
+  await endpoint.networkChange();
   await endpoint.close();
   assert.ok(endpoint.isClosed());
 
@@ -162,15 +161,15 @@ export default async function test({
   await pathsWatch.stop();
   await pathEventsWatch.stop();
   const bi = await conn.openBi();
-  await bi.send.writeAll(Array.from(Buffer.from('hello iroh', 'utf8')));
+  await bi.send.writeAll(Buffer.from('hello iroh', 'utf8'));
   await bi.send.finish();
   const echoed = await bi.recv.readToEnd(64);
   assert.equal(Buffer.from(echoed).toString('utf8'), 'hello iroh');
-  conn.sendDatagram(Array.from(Buffer.from('ping', 'utf8')));
+  conn.sendDatagram(Buffer.from('ping', 'utf8'));
   const pong = await conn.readDatagram();
   assert.equal(Buffer.from(pong).toString('utf8'), 'ping');
   assert.ok(conn.stats().udpTxDatagrams > 0);
-  conn.close(0n, Array.from(Buffer.from('bye', 'utf8')));
+  conn.close(0n, Buffer.from('bye', 'utf8'));
   await serverTask;
   await client.close();
   await server.close();

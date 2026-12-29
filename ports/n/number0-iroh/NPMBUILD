@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="number0-iroh"
 upstream="@number0/iroh"
-version="1.2.0"
+version="2.0.0"
 revision=1
 source="https://registry.npmjs.org/@number0/iroh/-/iroh-${version}.tgz"
-sha256="1d6400347098d29e2f7848d8a5179159169f4ac64a567dd6fff6d12ecd58cb64"
+sha256="affc702f5f54edadb95004454d508a9311291a70b1302601f0f3e45530187136"
 resource "upstream_source" \
   "https://codeload.github.com/n0-computer/iroh-ffi/tar.gz/refs/tags/v${version}" \
-  "04fbe807f0cd4a729a8a424e807f252eec34a9d64da25415de38a98c2e656cbf"
+  "bdefab5d588f40a620dada2734a280d2d3742f5470c320fe0bd02c6a4a595e3a"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -27,7 +27,7 @@ build() {
   [ "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos ]
 
   # Upstream publishes napi-rs platform packages for desktop and mobile targets
-  # but no OpenHarmony binding. Build the cdylib from the matching v1.2.0 source
+  # but no OpenHarmony binding. Build the cdylib from the matching v2.0.0 source
   # tree with its locked workspace dependencies on the OpenHarmony host.
   cd "$source_dir"
   export CARGO_TARGET_DIR="$build_dir/target"
