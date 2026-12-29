@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="tree-sitter-bynk"
 upstream="tree-sitter-bynk"
-version="0.940.0"
+version="1.2.0"
 revision=1
 source="https://registry.npmjs.org/tree-sitter-bynk/-/tree-sitter-bynk-${version}.tgz"
-sha256="c6da7614814abec3162df4b9e111c6d78f675f4adfd3d37af1a20ce78bf331a0"
+sha256="6859595d6a658997cd9773dd949e9efed018b3aab66a0c5a11adbaec3afb3256"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
