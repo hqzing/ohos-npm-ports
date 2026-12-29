@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="code-gauge"
 upstream="code-gauge"
-version="14.0.1"
+version="14.2.0"
 revision=1
 source="https://registry.npmjs.org/code-gauge/-/code-gauge-${version}.tgz"
-sha256="cbb3b3e9ea4fedff2a4639faf84f2f926f0cc468a11653c677c638834ea304f7"
+sha256="2f228fd72b40977f15ac1b1f9bb318d702d0170f32261986c3f8826abd37f1e4"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
