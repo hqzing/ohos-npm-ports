@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="replit-ruspty"
 upstream="@replit/ruspty"
-version="3.9.1"
+version="3.9.2"
 revision=1
 source="https://registry.npmjs.org/@replit/ruspty/-/ruspty-${version}.tgz"
-sha256="e2974f9531f3bd0926c6088fd9d9b646b0bcd46c8daa0a5fa4a56cf15f944030"
+sha256="9498bcb45dbdae0c11ed6ef237725255d19c5c70f98d1267d787e2d2209aaed3"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
