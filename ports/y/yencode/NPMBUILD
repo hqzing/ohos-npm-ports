@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="yencode"
 upstream="yencode"
-version="1.2.4"
+version="1.2.5"
 revision=1
-source="https://registry.npmjs.org/yencode/-/yencode-1.2.4.tgz"
-sha256="881c46f8432cd3125b23900caec81e9a1062d17d662550d68f2786a6084d298b"
+source="https://registry.npmjs.org/yencode/-/yencode-1.2.5.tgz"
+sha256="30b612b63f629adcb05cfe810b5e3ee2ad72add572e9b5f18ad7926e8ecf78bc"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
