@@ -16,15 +16,14 @@ const upstream = '@fallow-cli/fallow-node';
 const portPackage = '@ohos-npm-ports/fallow-cli-fallow-node';
 const nativeBinary = 'fallow-node.openharmony-arm64.node';
 const bindingFunctions = [
-  'computeComplexity',
-  'computeHealth',
-  'detectArchitecture',
-  'detectBoundaryViolations',
-  'detectCircularDependencies',
-  'detectDeadCode',
-  'detectDuplication',
-  'detectFeatureFlags',
-  'detectSimilarCode',
+  'analyze',
+  'audit',
+  'guard',
+  'impactClosure',
+  'inspect',
+  'project',
+  'security',
+  'similarCode',
 ];
 
 function writeFixture(root, relativePath, content) {
@@ -140,6 +139,10 @@ function normalizePath(file) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function findingsFor(report, rule) {
+  return report.findings.filter((item) => item.rule === rule);
+}
+
 export default async function test({ requirePackage, resolvePackage, run, projectDir, mode, version, revision }) {
   const packageRoot = realpathSync(dirname(resolvePackage(upstream)));
   const manifestPath = join(packageRoot, 'package.json');
@@ -156,6 +159,7 @@ export default async function test({ requirePackage, resolvePackage, run, projec
   if (mode === 'overrides') {
     assert.ok(pkg.files.includes(nativeBinary), 'published files must include the OpenHarmony binding');
     assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+    assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepack'), 'prepack must be removed');
   }
 
   if (process.platform === 'openharmony' && mode === 'overrides') {
@@ -176,26 +180,27 @@ export default async function test({ requirePackage, resolvePackage, run, projec
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import fallow, {
-  computeComplexity,
-  computeHealth,
-  detectArchitecture,
-  detectDeadCode,
-  detectDuplication,
-  detectFeatureFlags,
+  analyze,
+  audit,
+  guard,
+  impactClosure,
+  inspect,
+  project,
+  security,
+  similarCode,
 } from '${upstream}';
 const require = createRequire(process.cwd() + '/package.json');
 const required = require('${upstream}');
+const named = { analyze, audit, guard, impactClosure, inspect, project, security, similarCode };
 assert.equal(fallow, required);
 for (const [name, value] of Object.entries(required)) {
   if (typeof value !== 'function') continue;
   assert.equal(typeof value, 'function');
+  assert.equal(named[name], value, 'ESM export ' + name + ' must match CommonJS export');
 }
-assert.equal(typeof detectDeadCode, 'function');
-assert.equal(typeof computeComplexity, 'function');
-assert.equal(typeof computeHealth, 'function');
-assert.equal(typeof detectArchitecture, 'function');
-assert.equal(typeof detectDuplication, 'function');
-assert.equal(typeof detectFeatureFlags, 'function');
+for (const name of ${JSON.stringify(bindingFunctions)}) {
+  assert.equal(typeof named[name], 'function', 'missing ESM export: ' + name);
+}
 process.stdout.write(JSON.stringify({ esm: true }));
 `;
   const esmOutput = run(process.execPath, ['--input-type=module', '-e', esmScript], {
@@ -204,54 +209,57 @@ process.stdout.write(JSON.stringify({ esm: true }));
   });
   assert.deepEqual(JSON.parse(esmOutput.stdout), { esm: true });
 
-  const invalid = binding.detectDuplication({ root: projectDir, minOccurrences: 1 });
+  const invalid = binding.analyze({ kind: 'duplication', root: projectDir, minOccurrences: 1 });
   assert.ok(invalid instanceof Promise, 'invalid options must return a rejected promise');
-  await assert.rejects(invalid, /min_occurrences must be at least 2/);
+  await assert.rejects(invalid, /minOccurrences must be at least 2/);
 
   const root = createFixture();
   try {
-    const deadCode = await binding.detectDeadCode({ root, noCache: true, explain: true });
+    const deadCode = await binding.analyze({ kind: 'dead-code', root, noCache: true, explain: true });
     assert.equal(deadCode.kind, 'dead-code');
     assert.ok(deadCode._meta);
     assert.ok(
-      deadCode.unused_exports.some((item) => item.export_name === 'unusedThing'),
-      'detectDeadCode must report the unused export',
+      findingsFor(deadCode, 'unused-export').some((item) => item.details.export_name === 'unusedThing'),
+      'analyze dead-code must report the unused export',
     );
 
-    const duplication = await binding.detectDuplication({
+    const duplication = await binding.analyze({
+      kind: 'duplication',
       root,
-      mode: 'mild',
+      mode: 'exact',
       minTokens: 10,
       minLines: 3,
     });
-    assert.ok(duplication.clone_groups.length >= 1, 'detectDuplication must report the clone group');
-    const duplicateFiles = duplication.clone_groups
-      .flatMap((group) => group.instances.map((instance) => instance.file.replaceAll('\\', '/')))
+    const cloneFindings = findingsFor(duplication, 'code-duplication');
+    assert.ok(cloneFindings.length >= 1, 'analyze duplication must report the clone group');
+    const duplicateFiles = cloneFindings
+      .flatMap((group) => group.details.instances.map((instance) => instance.file.replaceAll('\\', '/')))
       .sort();
     assert.ok(duplicateFiles.includes('src/dup-one.ts'));
     assert.ok(duplicateFiles.includes('src/dup-two.ts'));
 
-    const flags = await binding.detectFeatureFlags({ root, top: 1 });
+    const flags = await binding.analyze({ kind: 'flags', root, top: 1 });
     assert.equal(flags.kind, 'feature-flags');
     assert.equal(flags.total_flags, 1);
     assert.equal(flags.feature_flags.length, 1);
     assert.equal(flags.feature_flags[0].flag_name, 'FEATURE_ALPHA');
 
-    const architecture = await binding.detectArchitecture({ root });
+    const architecture = await binding.analyze({ kind: 'architecture', root });
     assert.equal(architecture.kind, 'architecture');
-    assert.equal(architecture.circular_dependencies.length, 1);
-    assert.equal(architecture.boundary_violations.length, 1);
-    assert.equal(architecture.unused_exports.length, 0);
+    assert.equal(architecture.summary.circular_dependencies, 1);
+    assert.equal(architecture.summary.boundary_violations, 1);
+    assert.equal(findingsFor(architecture, 'unused-export').length, 0);
 
-    const cycles = await binding.detectCircularDependencies({ root });
+    const cycles = await binding.analyze({ kind: 'architecture', root, onlyRules: ['cycles'] });
     assert.equal(cycles.summary.circular_dependencies, 1);
-    assert.equal(cycles.summary.total_issues, 1);
+    assert.equal(cycles.summary.total_findings, 1);
 
-    const boundaries = await binding.detectBoundaryViolations({ root });
+    const boundaries = await binding.analyze({ kind: 'architecture', root, onlyRules: ['boundaries'] });
     assert.equal(boundaries.summary.boundary_violations, 1);
-    assert.equal(boundaries.summary.total_issues, 1);
+    assert.equal(boundaries.summary.total_findings, 1);
 
-    const complexity = await binding.computeComplexity({
+    const complexity = await binding.analyze({
+      kind: 'health',
       root,
       complexity: true,
       score: true,
@@ -261,7 +269,8 @@ process.stdout.write(JSON.stringify({ esm: true }));
     assert.ok(complexity.findings.length >= 1);
     assert.ok(complexity.health_score);
 
-    const health = await binding.computeHealth({
+    const health = await binding.analyze({
+      kind: 'health',
       root,
       score: true,
       targets: true,
@@ -273,12 +282,12 @@ process.stdout.write(JSON.stringify({ esm: true }));
 
     let structuredError;
     try {
-      await binding.detectDeadCode({ root: join(root, 'missing-root') });
+      await binding.analyze({ kind: 'dead-code', root: join(root, 'missing-root') });
     } catch (error) {
       structuredError = error;
     }
     assert.ok(structuredError, 'missing root must reject');
-    assert.equal(structuredError.name, 'FallowNodeError');
+    assert.equal(structuredError.name, 'FallowError');
     assert.equal(structuredError.exitCode, 2);
     assert.equal(structuredError.code, 'FALLOW_INVALID_ROOT');
     assert.equal(structuredError.context, 'analysis.root');
@@ -291,7 +300,7 @@ process.stdout.write(JSON.stringify({ esm: true }));
         esm: true,
         deadCode: deadCode.kind,
         unusedExport: true,
-        duplicateGroups: duplication.clone_groups.length >= 1,
+        duplicateGroups: cloneFindings.length >= 1,
         featureFlag: flags.feature_flags[0].flag_name,
         architecture: architecture.kind,
         cycles: cycles.summary.circular_dependencies,

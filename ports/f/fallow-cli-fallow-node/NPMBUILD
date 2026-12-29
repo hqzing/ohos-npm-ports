@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="fallow-cli-fallow-node"
 upstream="@fallow-cli/fallow-node"
-version="3.59.1"
+version="4.1.0"
 revision=1
 source="https://registry.npmjs.org/@fallow-cli/fallow-node/-/fallow-node-${version}.tgz"
-sha256="d7cf1565d77fff60fec1c44b76aca8bbfccfabaea8e7902211dbeeb8b47503af"
+sha256="bc130eb0efd2a69b1a20c403e004e0bc90b96069df45a5e80d43587435fa5b70"
 resource "upstream_source" \
   "https://codeload.github.com/fallow-rs/fallow/tar.gz/refs/tags/v${version}" \
-  "858a28c4c336ea085891d8f3a5d61cc850f4bd2ff00a865b608a674bb6fbb753"
+  "87e9fe7bb81b5f38a0678fd311ec5501a76534c7d1dc6842759fb184d847689d"
 dist_tag="latest"
 
 packages=(
@@ -42,7 +42,7 @@ build() {
 
   cd "$package_dir"
   manifest_add_files package.json "$native_binary"
-  manifest_remove_script package.json prepublishOnly
+  manifest_remove_script package.json prepublishOnly prepack
   manifest_pin_dependencies optionalDependencies package.json "${version}"
   node --check index.js
   grep -q "process.platform === 'openharmony'" index.js
@@ -67,6 +67,7 @@ assert.equal(pkg.main, 'loader.js');
 assert.ok(Array.isArray(pkg.files));
 assert.ok(pkg.files.includes(binary), 'published files must include the OpenHarmony binding');
 assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepublishOnly'), 'prepublishOnly must be removed');
+assert.ok(!Object.hasOwn(pkg.scripts ?? {}, 'prepack'), 'prepack must be removed');
 for (const [name, range] of Object.entries(pkg.optionalDependencies ?? {})) {
   assert.equal(range, pkg.version, `optionalDependencies["${name}"] must match the upstream version`);
 }
