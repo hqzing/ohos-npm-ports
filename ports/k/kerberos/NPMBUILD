@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 pkgname="kerberos"
 upstream="kerberos"
-version="7.1.0"
+version="8.0.0"
 revision=1
-source="https://registry.npmjs.org/kerberos/-/kerberos-7.1.0.tgz"
-sha256="ec25e700b7b9d757a642f5e105b1fc07812ef29ae5db109c66ec6e40b089f688"
+source="https://registry.npmjs.org/kerberos/-/kerberos-8.0.0.tgz"
+sha256="3f4f1f8e1c58dc8eadfae8504e6d3a192b8715c1c1bfabee3f20e67006d4118a"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
 
 resource "darwin" \
   "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-darwin-arm64.tar.gz" \
-  "e4d1356d9a2ac2af9105da16255e2e2fc6593272030f4dea745cf958d7845a9f"
+  "484246b451eef55fda3842f26afe868d1d6547880811edcd30465d1bde4dcde6"
 resource "linux_arm64" \
   "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-linux-arm64.tar.gz" \
-  "730e04bc18efb06b587ccc55d2020da25918b4b46fac329af6acb6d4b7b770b3"
+  "118bd713867d5f2412bc0dc6e09db832b72876cdf20c3859e357f2458a2e045f"
 resource "linux_x64" \
   "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-linux-x64.tar.gz" \
-  "75a9d7a3b54ba88f10573f0b9ce8c14af8ae863ac0993c8e087137c4cfcc97ea"
+  "b2745909e6a0d2852e90f2596b653c6b79e6694963ecdbdb892d5c308ef3622c"
 resource "win32_arm64" \
   "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-win32-arm64.tar.gz" \
-  "24593117a7ef616123d33443a6a52bb055b61e66438229c6ff580b734ed59546"
+  "4f06b569852644d9e42a21406ccad4933d69776d4d1ee03fe2b0dfe47927df68"
 resource "win32_x64" \
   "https://github.com/mongodb-js/kerberos/releases/download/v${version}/kerberos-v${version}-napi-v9-win32-x64.tar.gz" \
-  "a43c420737a59c972b7ce8d4944b92afc277fad8261092de002d8678635d7ce3"
+  "6fc7a19e7d3c42a3a27f9e103a6438c5e95b0f6e4558a68aec0aed7d053a3a03"
 
 prepare() {
   local package_dir="$NPMBUILD_WORK_DIR/${pkgname}-${version}"
