@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="litesvm"
 upstream="litesvm"
-version="1.6.4"
+version="1.6.6"
 revision=1
 source="https://registry.npmjs.org/litesvm/-/litesvm-${version}.tgz"
-sha256="401c4e3da493255a2bb529c6670d2803488acc777b94d6d0192a4c37a2eb93ff"
+sha256="3cb6a6eb15e9bec5f97ef308f6f26c32cb3bf3390d3ac97fdcc9704f871d89f1"
 resource "upstream_source" \
   "https://codeload.github.com/LiteSVM/litesvm/tar.gz/refs/tags/node-v${version}" \
-  "a015ae83e0f79613b44960360a6338d3d0652f88c192caec046a260bf187be3d"
+  "a3856205f16e85f86951bf84a08dcddbb4a47fb94bc6eb238c11191287ac3a66"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
