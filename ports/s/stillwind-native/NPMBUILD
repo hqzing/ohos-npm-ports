@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="stillwind-native"
 upstream="@stillwind/native"
-version="0.17.1"
+version="0.20.1"
 revision=1
 source="https://github.com/SegaraRai/stillwind/archive/refs/tags/v${version}.tar.gz"
-sha256="f4e508a0dc4ce58af7cbcbfe05bdd40b6196cef0102a8ad00363e045945ca99c"
+sha256="dd551fb186fe53abaae609dc3c98112a48d5b665b8b2780ed94a13ec4bba5e7c"
 resource "npm" \
   "https://registry.npmjs.org/@stillwind/native/-/native-${version}.tgz" \
-  "1f5841e0ffeb6b218d6a3c44f953fe89ee2fc9490a25944f99e0eda98048f2c2"
+  "33e505f96c9e3f1f5f832f1f3e1b1bd73985baec20068b67f783a3f2b122b026"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
