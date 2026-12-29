@@ -81,7 +81,7 @@ manifest 记录 `sourceSha`、`portDir` 和每个包的名称、版本、文件�
 
 ## 7. bump PR
 
-bump 将 port 分批，每批最多 200 个，避免超过 GitHub matrix 的 256 个配置上限。批内单个 port 失败不会中断其他 port。`bump-pr` 一次处理一个 port，要求干净工作区及 HEAD 与 origin/main 一致。它先枚举目标分支的开放 PR 及其变更文件。只要已有 PR 修改同一 port，无论目标版本新旧都跳过，不更新、不覆盖。没有冲突时创建包含目标版本的新分支并推送，禁止 force push。没有更新时不建分支。工作流不包含第三方 PR Action，也不执行 npm publish。
+bump 将 port 分批，每批最多 200 个，避免超过 GitHub matrix 的 256 个配置上限。批内单个 port 失败不会中断其他 port。`bump-pr` 一次处理一个 port，要求干净工作区，对落后的基线只允许通过 `--ff-only` 快进，拒绝无关提交。每次 PR 尝试结束后都会切回基线分支，保证批内后续 port 可以继续执行。它先枚举目标分支的开放 PR 及其变更文件。只要已有 PR 修改同一 port，无论目标版本新旧都跳过，不更新、不覆盖。没有冲突时创建包含目标版本的新分支并推送，禁止 force push。没有更新时不建分支。工作流不包含第三方 PR Action，也不执行 npm publish。
 
 bump 只根据 `upstream` 查询 npm registry。主 port 跟随指定 dist-tag，`@` port 只选择版本线内最高 semver。写入时精确修改 NPMBUILD 中的版本、revision、主 source/sha256 和引用 `${version}` 的 resource，重新计算对应摘要，不扫描或改写补丁，也不全局替换字符串。固定资源不随主版本误更新。npm 预览版本与源码没有可靠映射的 port 必须禁用自动 bump。自动更新不代表上游 patch 必然兼容，补丁仍需贡献者审查并经过真实构建。
 
