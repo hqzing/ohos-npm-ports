@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="polylint-skif"
 upstream="@polylint/skif"
-version="0.9.4"
+version="0.9.5"
 revision=1
 source="https://registry.npmjs.org/@polylint/skif/-/skif-${version}.tgz"
-sha256="25f3e972d826bf044b80f1889ff6979dbe3cef50557d384c19b963f658b13702"
+sha256="fae9e0e0ae1858fc7ecbf2c538acddbec3933e66aed4da5b0f6156cb592e4924"
 resource "upstream" \
   "https://codeload.github.com/polylint/skif/tar.gz/refs/tags/v${version}" \
-  "22634b48f6dec8d4332783909c5317af82f027c3fa5e9f1f61d238e3941e973a"
+  "e08025cb572e9f9fa7331c34c4f466f00a13977e76a96cca9bc8e00335077acd"
 dist_tag="latest"
 
 build_dir="$NPMBUILD_WORK_DIR"
