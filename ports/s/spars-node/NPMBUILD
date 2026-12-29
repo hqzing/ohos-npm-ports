@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="spars-node"
 upstream="@spars/node"
-version="0.4.2"
+version="0.4.3"
 revision=1
 source="https://registry.npmjs.org/@spars/node/-/node-${version}.tgz"
-sha256="12f61c600d58d8b3d336b1d2e7f595126ebbfedc26cc0e446c3b269dbc88c93f"
+sha256="587bd359d826b730f71356eafb5c3a3133e4059d8b5bdcebc0e975facef42528"
 resource "upstream" \
   "https://github.com/tareksanger/SpaRs/archive/refs/tags/v${version}.tar.gz" \
-  "f2377bd775cd2816c3a03449d24e4e6b8a3be6f4f56ff687875f56d26a8395fd"
+  "55bc11350638899942e2564cce0d8e5be3db6968a6215d040c9e3c7395cc9cbd"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
