@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="cratestack-cbor-node"
 upstream="@cratestack/cbor-node"
-version="0.25.0"
+version="0.26.0"
 revision=1
 source="https://registry.npmjs.org/@cratestack/cbor-node/-/cbor-node-${version}.tgz"
-sha256="aeedffaa004263e479bfc588be8462d5cbfcfd55b159e4f09d4effedb1c4df6f"
+sha256="a41a470bc4fb8db263d40426eb318e0ce5bc0ec8c5254fe5c225a3f98aea8d4f"
 resource "upstream_source" \
   "https://codeload.github.com/cratestack/cratestack/tar.gz/refs/tags/v${version}" \
-  "e9016b17b46449c1086f92bdcb6795f0a62a8a9b11ad522e7ff49bf38dbfdff8"
+  "4e0ad5eb11950e550bbb2cd3073b6dfacb06b8697ee1f5531d11ac5a1faa0953"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
