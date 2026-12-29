@@ -35,6 +35,11 @@ export default definePrismaConfig({
 });
 `);
   writeFileSync(join(app, 'contract.prisma'), `// use prisma-8
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
 model Widget {
   id   Int    @id @default(autoincrement())
   name String
