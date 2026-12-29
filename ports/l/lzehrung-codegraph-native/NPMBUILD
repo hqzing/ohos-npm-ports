@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
 pkgname="lzehrung-codegraph-native"
 upstream="@lzehrung/codegraph-native"
-version="2.9.0"
+version="2.15.0"
 revision=1
 source="https://registry.npmjs.org/@lzehrung/codegraph-native/-/codegraph-native-${version}.tgz"
-sha256="b9590163aea04d7494aa0096754283677dacf67ad9b828dc30c39e27615cae40"
+sha256="718cb4f45bce06abb18eb91a4832e1b3f66eba57ce7e232546e04ce583c4d516"
 
 # The npm tarball only carries the loader and types. The Go/Rust/C grammars must
 # come from the tagged monorepo source, and the three pinned git grammar crates
 # are downloaded as commit archives because cargo cannot shallow-fetch them.
 resource "upstream_source" \
   "https://codeload.github.com/lzehrung/codegraph/tar.gz/refs/tags/%40lzehrung/codegraph-native%40${version}" \
-  "aaadfda85e18810027ed5aae8192af03124819aab5da9fcca449143e72ecb9ab"
+  "13a07bb4bbd353ff17e33cf68af8cb843c045961879bd392c91e73f42d89f11e"
 resource "tree_sitter_cpp" \
-  "https://codeload.github.com/tree-sitter/tree-sitter-cpp/tar.gz/8b5b49eb196bec7040441bee33b2c9a4838d6967" \
-  "a12b464b8c89d7c1843849bfebb0b5807980555351d60598b92939233abff842"
+  "https://codeload.github.com/lzehrung/tree-sitter-cpp/tar.gz/27c5c707e5b365844d0a9bb39e74ee606daa8848" \
+  "b0a876abdeb1c6f50bcc57e9f02e67d2b4cb635bf1dc8cfcb60951ef5f82fdc2"
 resource "tree_sitter_kotlin" \
   "https://codeload.github.com/lzehrung/tree-sitter-kotlin/tar.gz/eccc9e40bbc63604cbc0a390a806f69f024af8b4" \
   "074637fd9eca11efc5cb4ab9bd4caa9c040b5feeb486fa7ac10e54dc2a1c102d"
 resource "tree_sitter_typescript" \
-  "https://codeload.github.com/lzehrung/tree-sitter-typescript/tar.gz/f0a42fe031d137374bafada517cf11165e9c5c87" \
-  "2184d9be1fee3fcd12171727ed23bb67cac9228534e91820aeef7de024a12108"
+  "https://codeload.github.com/lzehrung/tree-sitter-typescript/tar.gz/33290945a32126d2e2abe9efcbadc4c10949910b" \
+  "ed60b0b4e7eb897e46a1bded88fceee0b222f870bd661d4354a2155aeae7e034"
 
 dist_tag="latest"
 
