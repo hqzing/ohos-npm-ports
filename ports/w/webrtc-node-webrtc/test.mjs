@@ -44,6 +44,28 @@ function waitForEvent(target, type, label, ms = timeoutMs) {
   });
 }
 
+function relayIceCandidates(source, target) {
+  const pending = [];
+  let remoteReady = false;
+  let chain = Promise.resolve();
+  source.addEventListener('icecandidate', (event) => {
+    if (!event.candidate) return;
+    if (!remoteReady) {
+      pending.push(event.candidate);
+      return;
+    }
+    chain = chain.then(() => target.addIceCandidate(event.candidate));
+  });
+  return async () => {
+    if (remoteReady) return chain;
+    remoteReady = true;
+    for (const candidate of pending.splice(0)) {
+      chain = chain.then(() => target.addIceCandidate(candidate));
+    }
+    return chain;
+  };
+}
+
 function assertAarch64Elf(file, label) {
   const stat = lstatSync(file);
   assert.ok(stat.isFile() && !stat.isSymbolicLink(), `${label} must be a regular file`);
@@ -132,8 +154,7 @@ export default async function test({
   }
   assert.equal(typeof webrtc.nonstandard, 'object');
   assert.equal(typeof webrtc.nonstandard.importCertificate, 'function');
-  assert.equal(typeof webrtc.nonstandard.native.generateCertificate, 'function');
-  assert.equal(typeof webrtc.nonstandard.native.importCertificate, 'function');
+  assert.equal(typeof webrtc.RTCPeerConnection.generateCertificate, 'function');
 
   if (process.platform === 'openharmony' && mode === 'overrides') {
     const expected = realpathSync(join(slotRoot, nativeName));
@@ -147,18 +168,33 @@ export default async function test({
     assert.ok(loaded.includes(expected), `loader did not load the packaged OpenHarmony addon: ${loaded.join(', ')}`);
   }
 
-  const material = webrtc.nonstandard.native.generateCertificate({ algorithm: 'ECDSA' });
+  const nativeBinding = requirePackage(join(packageRoot, 'dist', 'native', 'binding.js')).native;
+  assert.equal(typeof nativeBinding.generateCertificate, 'function');
+  assert.equal(typeof nativeBinding.importCertificate, 'function');
+  const material = await nativeBinding.generateCertificate({ algorithm: 'ECDSA' });
   assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
   assert.match(material.keyPem, /BEGIN PRIVATE KEY/);
   assert.equal(material.fingerprints[0].algorithm, 'sha-256');
+
+  const generated = await webrtc.RTCPeerConnection.generateCertificate({
+    name: 'ECDSA',
+    namedCurve: 'P-256',
+  });
+  assert.ok(generated instanceof webrtc.RTCCertificate);
+  assert.equal(generated.getFingerprints()[0].algorithm, 'sha-256');
+  assert.match(generated.getFingerprints()[0].value, /^[0-9a-f]{2}(:[0-9a-f]{2}){31}$/i);
+
   const imported = webrtc.nonstandard.importCertificate({
     certificatePem: material.certificatePem,
     privateKeyPem: material.keyPem,
   });
-  assert.equal(imported.getFingerprints()[0].value, material.fingerprints[0].value);
+  assert.ok(imported instanceof webrtc.RTCCertificate);
+  assert.equal(imported.getFingerprints()[0].value, material.fingerprints[0].value.toLowerCase());
 
   const alice = new webrtc.RTCPeerConnection();
   const bob = new webrtc.RTCPeerConnection();
+  const flushAliceIceCandidates = relayIceCandidates(alice, bob);
+  const flushBobIceCandidates = relayIceCandidates(bob, alice);
   let localChannel;
   try {
     const remoteChannelPromise = waitForEvent(bob, 'datachannel', 'remote data channel');
@@ -174,8 +210,10 @@ export default async function test({
     assert.match(alice.localDescription.sdp, /^v=0/m);
     assert.match(alice.localDescription.sdp, /^m=application /m);
     await bob.setRemoteDescription(alice.localDescription);
+    await flushAliceIceCandidates();
     await bob.setLocalDescription();
     await alice.setRemoteDescription(bob.localDescription);
+    await flushBobIceCandidates();
 
     const [localOpenEvent, remoteChannelEvent] = await Promise.all([localOpenPromise, remoteChannelPromise]);
     assert.equal(localOpenEvent.type, 'open');

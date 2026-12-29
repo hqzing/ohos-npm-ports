@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
 pkgname="webrtc-node-webrtc"
 upstream="@webrtc-node/webrtc"
-version="0.3.6"
+version="1.0.3"
 revision=1
 source="https://registry.npmjs.org/@webrtc-node/webrtc/-/webrtc-${version}.tgz"
-sha256="83e656ad64b66bf9edf6310c2acd6c5c9d8fe5080da5d078335ee15e890f01e0"
+sha256="230897cb740d4b7287803b60a0d89c45eb361df21549dddab67e1ff51efaa5f8"
 dist_tag="latest"
 
 # Pinned libdatachannel checkout and Node-API headers used by upstream's CMake build.
-libdatachannel_commit="04cb44035381344fa80fc7a85214baa75f4f2bb7"
+libdatachannel_commit="724d78c5a4675294880025a10e18363c0fb23957"
 plog_commit="94899e0b926ac1b0f4750bfbd495167b4a6ae9ef"
-usrsctp_commit="6a768c4618ca2442cfda21064075f84ff94c1863"
-libjuice_commit="2b70fb6d16ae6430226478bd6f8de0fbfa5dec61"
+usrsctp_commit="483df45dd9b47ecc204a080f82643b85176ee787"
+libjuice_commit="7116d7d0acc0414ed39055b6ee4e54ee90ceb2c3"
 node_api_headers_version="1.9.0"
 node_addon_api_version="8.9.0"
 
 resource "libdatachannel" \
   "https://codeload.github.com/webrtc-node/libdatachannel/tar.gz/${libdatachannel_commit}" \
-  "bf20c82142da67d8b9e85427cc54b581ef18ce5f850bda52dcb4abd21616ce49"
+  "d1c1884043ee55157166967726f5aefac57471f82b2c34abd8c7855dad0872b5"
 resource "plog" \
   "https://codeload.github.com/SergiusTheBest/plog/tar.gz/${plog_commit}" \
   "92a08bce559b5f28aa88d3fd9071567414b9f43a83fe2a05a6dd14f1da536072"
 resource "usrsctp" \
-  "https://codeload.github.com/paullouisageneau/usrsctp/tar.gz/${usrsctp_commit}" \
-  "ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed"
+  "https://codeload.github.com/webrtc-node/usrsctp/tar.gz/${usrsctp_commit}" \
+  "b593b9d8f646be91da28bd72fbf4496e492a666ecd973b249c0a318d1e8ac608"
 resource "libjuice" \
   "https://codeload.github.com/webrtc-node/libjuice/tar.gz/${libjuice_commit}" \
-  "3d5a15a6b7d7e349fcbd9ff09a3fa4882ba7f4d35f7ec989c92f4654c2e1a429"
+  "5ec499ca24da7714d3f5972bb5c43f6f5570c1b093dcc2ec86e94f55d8fe1b8b"
 resource "node_api_headers" \
   "https://registry.npmjs.org/node-api-headers/-/node-api-headers-${node_api_headers_version}.tgz" \
   "6cbfac49542194ae2c8f1dee5fa2dc00d66bec9cbf3b59e3a4e5f16d14eb0d19"
@@ -142,12 +142,17 @@ for (const name of [
 ]) {
   assert.equal(typeof addon[name], 'function', `missing native addon export: ${name}`);
 }
-const material = addon.generateCertificate({ algorithm: 'ECDSA' });
-assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
-assert.match(material.keyPem, /BEGIN PRIVATE KEY/);
-assert.equal(material.fingerprints[0].algorithm, 'sha-256');
-const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
-assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+(async () => {
+  const material = await addon.generateCertificate({ algorithm: 'ECDSA' });
+  assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
+  assert.match(material.keyPem, /BEGIN PRIVATE KEY/);
+  assert.equal(material.fingerprints[0].algorithm, 'sha-256');
+  const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
+  assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 NODE
 }
 
@@ -292,10 +297,15 @@ for (const name of [
 ]) {
   assert.equal(typeof addon[name], 'function', `missing native addon export: ${name}`);
 }
-const material = addon.generateCertificate({ algorithm: 'ECDSA' });
-assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
-const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
-assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+(async () => {
+  const material = await addon.generateCertificate({ algorithm: 'ECDSA' });
+  assert.match(material.certificatePem, /BEGIN CERTIFICATE/);
+  const imported = addon.importCertificate({ certificatePem: material.certificatePem, keyPem: material.keyPem });
+  assert.equal(imported.fingerprints[0].value, material.fingerprints[0].value);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 NODE
 }
 
