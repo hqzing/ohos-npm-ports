@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="godspeedai-domainforge"
 upstream="@godspeedai/domainforge"
-version="0.23.0"
+version="0.24.0"
 revision=1
 source="https://registry.npmjs.org/@godspeedai/domainforge/-/domainforge-${version}.tgz"
-sha256="4958583fc2fbc513550b5da6472ab716273dd6004415c9361d511df68ddaf05a"
+sha256="219e5eedc8aa679232bb5a565c256c51a67bc93c8e511174a8c57e08df1a483e"
 resource "upstream_source" \
   "https://codeload.github.com/GodSpeedAI/DomainForge/tar.gz/refs/tags/v${version}" \
-  "a43ab41f136bb01f61013def91352645e0689eca12630598929d123f2e55e8b8"
+  "4f0771e8ed6026b048b0b5fc6dbd2e21e3fc31858ca876eb1d343ff6c00c9e2c"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
