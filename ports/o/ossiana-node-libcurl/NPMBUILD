@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="ossiana-node-libcurl"
 upstream="@ossiana/node-libcurl"
-version="1.10.8"
+version="1.10.10"
 revision=1
 source="https://registry.npmjs.org/@ossiana/node-libcurl/-/node-libcurl-${version}.tgz"
-sha256="90c000ff26f52220edb4f19e6e55d3a4e108ab4f14fcc967846e8b5d6b80ee74"
+sha256="1b7b0fa60f45bd6d1d43beec240ba16961dfb3d1910d59795ce61358ec81c196"
 dist_tag="latest"
 
 curl_commit="d755a5f7c009dd63a61b2c745180d8ba937cbfeb"
@@ -16,16 +16,16 @@ zlib_commit="04f42ceca40f73e2978b50e93806c2a18c1281fc"
 zstd_commit="a58b48ef0e543980888a4d9d16c9072ff22135ca"
 brotli_commit="71fe6cac061ac62c0241f410fbd43a04a6b4f303"
 sfparse_commit="4b313cfd2e1b389ae632b36dcd50402307289af2"
-patches_commit="359a151e1f4d9e418b3af5c987d51d26104088d0"
+patches_commit="8b09eb335e161e9253ea05afae0ef8c59d5cee00"
 
 packages=("build/${pkgname}-${version}")
 
 resource "upstream_source" \
   "https://codeload.github.com/Ossianaa/node-libcurl/tar.gz/refs/tags/v${version}" \
-  "b63761f830b35250610799f464dd146bb2d8e043f59a70e40c136c6169ff52f5"
+  "78e93379cfdc29a9ba1236ebfc30f4387a78f3f6e1e0f50660c692038d3af35f"
 resource "patch_sources" \
   "https://codeload.github.com/Ossianaa/node-libcurl-patches-docker/tar.gz/${patches_commit}" \
-  "982b8d6fd70ea941a07ae62f619057cf1b16a5baec245eab21a410e70fb57a55"
+  "78e896b79be6a4d6152457d84f654f8c785410218dbda251af02aefbfe91eaf6"
 resource "brotli_source" \
   "https://codeload.github.com/google/brotli/tar.gz/${brotli_commit}" \
   "c49076e749fdff12db1f7ae171471da38739b84be85413ec3e08408d030e9b9a"
@@ -135,8 +135,12 @@ build() {
 
   grep -q 'SSL_CTX_set_ciphersuites_quic' "$boringssl_source_dir/include/openssl/ssl.h"
   grep -q 'ngtcp2_conn_set_local_transport_params_custom' "$ngtcp2_source_dir/lib/includes/ngtcp2/ngtcp2.h"
+  grep -q 'ngtcp2_conn_set_fp_initial_dgram_size' "$ngtcp2_source_dir/lib/includes/ngtcp2/ngtcp2.h"
+  grep -q 'ngtcp2_conn_set_fp_shared_pkt_num_space' "$ngtcp2_source_dir/lib/includes/ngtcp2/ngtcp2.h"
   grep -q 'fp_ivlen' "$nghttp3_source_dir/lib/includes/nghttp3/nghttp3.h"
+  grep -q 'fp_ctrl_grease' "$nghttp3_source_dir/lib/includes/nghttp3/nghttp3.h"
   grep -q 'CURLOPT_HTTP3_FP_QUIC' "$curl_source_dir/include/curl/curl.h"
+  grep -q 'CURLOPT_HTTP3_FP_H3' "$curl_source_dir/include/curl/curl.h"
   grep -q 'CURLOPT_TLS_VERIFY_SIGALGS' "$curl_source_dir/include/curl/curl.h"
   for file in connect.c cf-socket.c sendf.c setopt.c; do
     grep -q 'defined(HAVE_LINUX_TCP_H) && !defined(__OHOS__)' "$curl_source_dir/lib/$file"
