@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="mermanjs-node"
 upstream="@mermanjs/node"
-version="0.13.1"
+version="0.14.0"
 revision=1
 source="https://registry.npmjs.org/@mermanjs/node/-/node-${version}.tgz"
-sha256="b16969e09194c9e11ad99d9ead2de9f38d3ef25347fd8d8f264a3aeb3425d1cb"
+sha256="738340bba307d739f2c8feb5a32af8116d317b3102339b17aa6eabf28e10be7c"
 resource "upstream" \
   "https://codeload.github.com/Latias94/merman/tar.gz/refs/tags/v${version}" \
-  "1d757307a6e99aa4dd66110def278406dfd79c16c06fdfe36d0c2e440b664ec7"
+  "1d43ae2ad618f62df618a89744676dd72164d8cb68af6948de44b04ec90cf13d"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
