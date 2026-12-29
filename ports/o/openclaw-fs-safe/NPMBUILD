@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="openclaw-fs-safe"
 upstream="@openclaw/fs-safe"
-version="0.29.0"
+version="0.32.0"
 revision=1
 source="https://registry.npmjs.org/@openclaw/fs-safe/-/fs-safe-${version}.tgz"
-sha256="6ad1e412c649eaaf6df117fffedae4856cb2de300671519ecffc1b9049cb026f"
+sha256="83efed422bf508e30ccc2ad9d27699d9cd564b879ec43b97d41d38978113f2b8"
 resource "upstream" \
   "https://codeload.github.com/openclaw/fs-safe/tar.gz/refs/tags/v${version}" \
-  "bd46b57a1052fdecab2f5e72c3be972f68725df2c1ff57c9aeb5d368c1e23bc1"
+  "c32f5ffcc91901eeb3d0023ccf0fcc6c2d9ad7a1f16c679a62594ad0de37cea5"
 dist_tag="latest"
 
 slot_name="openclaw-fs-safe-openharmony-arm64"
@@ -48,33 +48,29 @@ build() {
   # Loader and platform-adaptation assertions against the patched distribution.
   grep -q 'if (platform === "openharmony" && arch === "arm64")' dist/native.js
   grep -q '"@ohos-npm-ports/openclaw-fs-safe-openharmony-arm64"' dist/native.js
-  grep -q 'process.platform !== "openharmony"' dist/entry-publication.js
-  grep -q '"openharmony"' dist/pipe.js
-  grep -q 'process.platform !== "openharmony"' dist/file-write-lease.js
-  grep -q '"openharmony"' dist/native-staged-file.js
-  grep -q '"openharmony"' dist/native-staged-symlink.js
+  grep -q 'process.platform !== "openharmony"' dist/advanced.js
+  grep -q 'process.platform !== "openharmony"' dist/chunk-PN185a-a.js
+  grep -q '"openharmony"' dist/chunk-BbPLW9oM.js
   for file in \
     dist/native.js \
-    dist/entry-publication.js \
+    dist/advanced.js \
     dist/pipe.js \
-    dist/file-write-lease.js \
-    dist/directory-mode-node.js \
-    dist/copy-link.js \
-    dist/sidecar-lock-filesystem.js \
-    dist/temp-workspace-child-admission.js \
-    dist/private-temp-workspace.js \
-    dist/native-staged-file.js \
-    dist/native-staged-symlink.js \
-    dist/pinned-write-staged.js \
-    dist/publish-file.js \
-    dist/root-move-noreplace.js \
+    dist/chunk-PN185a-a.js \
+    dist/chunk-84r8rjN9.js \
+    dist/chunk-CnUAYghq.js \
+    dist/chunk-CEvLki_U.js \
+    dist/chunk-B7KvTD9d.js \
+    dist/chunk-B7RfOBC2.js \
+    dist/temp.js \
+    dist/chunk-BbPLW9oM.js \
+    dist/chunk-BVOc9qE3.js \
+    dist/durability.js \
+    dist/root-impl.js \
     dist/copy.js \
-    dist/publication-handle.js \
-    dist/temp-workspace-descriptor.js \
-    dist/opened-realpath.js \
-    dist/native-move-fallback.js \
-    dist/watch-native.js \
-    dist/temp-workspace-ownership.js; do
+    dist/chunk-BUkO0b0D.js \
+    dist/chunk-lFoz-sCM.js \
+    dist/chunk-BjoaFlRV.js; do
+    grep -q '"openharmony"' "$file"
     node --check "$file"
   done
 }
