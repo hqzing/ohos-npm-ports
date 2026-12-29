@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 pkgname="versatiles-versatiles-rs"
 upstream="@versatiles/versatiles-rs"
-version="5.19.0"
+version="5.21.0"
 revision=1
 dist_tag="latest"
 
 source="https://codeload.github.com/versatiles-org/versatiles-rs/tar.gz/refs/tags/v${version}"
-sha256="6ab38cff8af2f87e1501c3906411759f094885f29dfe818e4fe8ed224a23ade8"
+sha256="c8ba914987b4923a0c05836704f5350c88ef1acba862e7545268f664749f19a1"
 resource "npm" \
   "https://registry.npmjs.org/@versatiles/versatiles-rs/-/versatiles-rs-${version}.tgz" \
-  "f014a63bb227ddda40e98d7e89ab24e5094eb424d6a3d0b68930180c00d0c19a"
+  "f54f04c14ffe8b73fe0dae92fca0f202cd7de2c44a46a1ea9b4ee94e58c85fd7"
 
 packages=("build/${pkgname}-${version}")
 
