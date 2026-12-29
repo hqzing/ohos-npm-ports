@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="crowecawcaw-xa11y"
 upstream="@crowecawcaw/xa11y"
-version="0.17.0"
+version="0.17.2"
 revision=1
 source="https://registry.npmjs.org/@crowecawcaw/xa11y/-/xa11y-${version}.tgz"
-sha256="a3fdec5bfad9f20d2c78a50b4c9ac187739d39192e43bfc01f068ee971760e9c"
+sha256="653e08dd3b369a04c6c4386f4a5b2861bb381b6544fb7e6b854331a931053887"
 resource "upstream_source" \
   "https://codeload.github.com/xa11y/xa11y/tar.gz/refs/tags/v${version}" \
-  "e5952b1e84df6fc7758ef9234c1230457644ee3392f036f17913f82f66aba0e7"
+  "d74964165c1d1a51df3b25cae4a5c6a89f20809be04f93c6d234f18e760e1594"
 resource "nix_crate" \
   "https://static.crates.io/crates/nix/nix-0.29.0.crate" \
   "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
