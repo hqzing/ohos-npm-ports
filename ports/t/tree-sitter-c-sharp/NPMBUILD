@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="tree-sitter-c-sharp"
 upstream="tree-sitter-c-sharp"
-version="0.25.0"
+version="0.25.1"
 revision=1
-source="https://registry.npmjs.org/tree-sitter-c-sharp/-/tree-sitter-c-sharp-0.25.0.tgz"
-sha256="040680637d83f229d728cb1ab50a284c0137555b23c18ce5339565d18e8adf39"
+source="https://registry.npmjs.org/tree-sitter-c-sharp/-/tree-sitter-c-sharp-0.25.1.tgz"
+sha256="2cdd6013146507dc22dcd884c23c3115f2cfb467d906e6ebea231633e9971192"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
