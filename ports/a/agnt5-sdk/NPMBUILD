@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="agnt5-sdk"
 upstream="@agnt5/sdk"
-version="0.13.3"
+version="0.14.0"
 revision=1
 source="https://registry.npmjs.org/@agnt5/sdk/-/sdk-${version}.tgz"
-sha256="7520f6aeb33a08602ad829b94615eb22a505ba155bad3c028ee33a5bd749a86f"
+sha256="2214df448ad47af2f43ce7bfebb49d7e05c65462824c2ffabe77bc8365208f73"
 resource "upstream" \
   "https://codeload.github.com/agnt5dev/sdk-typescript/tar.gz/refs/tags/v${version}" \
-  "fd76a901e0bd5dcbfad80d5caa557d096ee88b4a838c5a530bdc2ccf593d1b80"
+  "6efdb2f7572897887b17a163d9a4d750e71e23d955e0f722d0d4418ddad3e324"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
