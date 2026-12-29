@@ -4,18 +4,28 @@ import { dirname, join } from 'node:path';
 
 const upstream = 'oxlint';
 const portPackage = '@ohos-npm-ports/oxlint';
-const slotUpstream = '@oxlint/openharmony-arm64';
+const slotUpstream = '@oxlint/binding-openharmony-arm64';
 const slotPackage = '@ohos-npm-ports/oxlint-openharmony-arm64';
 const nativeBinary = 'oxlint.openharmony-arm64.node';
 const desktopPlatforms = [
-  '@oxlint/win32-x64',
-  '@oxlint/win32-arm64',
-  '@oxlint/darwin-x64',
-  '@oxlint/darwin-arm64',
-  '@oxlint/linux-x64-gnu',
-  '@oxlint/linux-arm64-gnu',
-  '@oxlint/linux-x64-musl',
-  '@oxlint/linux-arm64-musl',
+  '@oxlint/binding-win32-x64-msvc',
+  '@oxlint/binding-win32-arm64-msvc',
+  '@oxlint/binding-win32-ia32-msvc',
+  '@oxlint/binding-darwin-x64',
+  '@oxlint/binding-darwin-arm64',
+  '@oxlint/binding-linux-x64-gnu',
+  '@oxlint/binding-linux-arm64-gnu',
+  '@oxlint/binding-linux-x64-musl',
+  '@oxlint/binding-linux-arm64-musl',
+  '@oxlint/binding-android-arm64',
+  '@oxlint/binding-android-arm-eabi',
+  '@oxlint/binding-linux-arm-gnueabihf',
+  '@oxlint/binding-linux-arm-musleabihf',
+  '@oxlint/binding-linux-ppc64-gnu',
+  '@oxlint/binding-linux-riscv64-gnu',
+  '@oxlint/binding-linux-riscv64-musl',
+  '@oxlint/binding-linux-s390x-gnu',
+  '@oxlint/binding-freebsd-x64',
 ];
 
 export default async function test({ projectDir, importPackage, requirePackage, resolvePackage, mode, version, revision, helper }) {
@@ -57,20 +67,22 @@ export default async function test({ projectDir, importPackage, requirePackage, 
       assert.equal(bytes.readUInt16LE(18), 183);
 
       const addon = requirePackage(slotUpstream);
-      for (const name of ['getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported']) {
+      for (const name of ['applyFixes', 'commitBuffer', 'createBuffer', 'lint', 'parseRawSync', 'rawTransferSupported']) {
         assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
       }
       assert.equal(addon.rawTransferSupported(), true);
-      assert.equal(typeof addon.getBufferOffset(new Uint8Array(32)), 'number');
+      const buffer = addon.createBuffer();
+      assert.ok(buffer instanceof ArrayBuffer);
+      assert.ok(buffer.byteLength > 0);
     }
 
     const api = await importPackage(upstream);
     assert.equal(typeof api.defineConfig, 'function');
-    assert.equal(typeof api.definePlugin, 'function');
-    assert.equal(typeof api.defineRule, 'function');
-    assert.equal(typeof api.RuleTester, 'function');
     const config = { rules: { 'no-debugger': 'error' } };
     assert.equal(api.defineConfig(config), config);
+
+    const pluginsDev = await importPackage(`${upstream}/plugins-dev`);
+    assert.equal(typeof pluginsDev.RuleTester, 'function');
 
     if (enforceVersionCheck) {
       const loaded = process.report.getReport().sharedObjects.map((file) => file.replaceAll('\\', '/'));
@@ -102,7 +114,7 @@ export default async function test({ projectDir, importPackage, requirePackage, 
         version: pkg.version,
         configApi: true,
         cli: true,
-        nativeExports: enforceVersionCheck ? ['getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported'] : null,
+        nativeExports: enforceVersionCheck ? ['applyFixes', 'commitBuffer', 'createBuffer', 'lint', 'parseRawSync', 'rawTransferSupported'] : null,
         nativeBinding: binaryPath,
       },
       assets: [],

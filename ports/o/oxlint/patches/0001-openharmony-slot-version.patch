@@ -1,7 +1,111 @@
 diff --git a/dist/bindings.js b/dist/bindings.js
 --- a/dist/bindings.js
 +++ b/dist/bindings.js
-@@ -349 +349,2 @@
--			if (bindingPackageVersion !== "1.43.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.43.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -40 +40,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -53 +54,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -69 +71,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -82 +85,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -96 +100,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -109 +114,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -123 +129,2 @@
+-			if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
 +			const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
-+			if (bindingUpstreamVersion !== "1.43.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.43.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++			if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -136 +143,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -149 +157,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -164 +173,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -177 +187,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -193 +204,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -206 +218,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -221 +234,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -234 +248,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -249 +264,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -262 +278,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -277 +294,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -290 +308,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -305 +324,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -318 +338,2 @@
+-					if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -332 +353,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -345 +367,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -360 +383,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -373 +397,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -386 +411,2 @@
+-				if (bindingPackageVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++				const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++				if (bindingUpstreamVersion !== "1.100.0" && process.env.NAPI_RS_ENFORCE_VERSION_CHECK && process.env.NAPI_RS_ENFORCE_VERSION_CHECK !== "0") throw Error(`Native binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
+@@ -453 +479,2 @@
+-					if (bindingPackageVersion !== "1.100.0") throw Error(`WASI binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);
++					const bindingUpstreamVersion = bindingPackageVersion.replace(/-\d+$/, "");
++					if (bindingUpstreamVersion !== "1.100.0") throw Error(`WASI binding package version mismatch, expected 1.100.0 but got ${bindingPackageVersion}. You can reinstall dependencies to fix this issue.`);

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="oxlint"
 upstream="oxlint"
-version="1.43.0"
+version="1.100.0"
 revision=1
 source="https://registry.npmjs.org/oxlint/-/oxlint-${version}.tgz"
-sha256="453f9eeeed39a55786cb7ed46138b7b55d6757e1f5885814856d89f078002c6d"
+sha256="b9d29e1120f70a2c1a173b240a717cc5236212b418a6d2409449afb197234945"
 resource "upstream_source" \
   "https://codeload.github.com/oxc-project/oxc/tar.gz/refs/tags/oxlint_v${version}" \
-  "bcf09fda2749b3df123d2a08877dc9b8a7f7e14e8153d5e623e8056378c7986d"
+  "d135cbb048447029b5e7520d41e2ea398bb8527cdfd0b0272d1ab4410fb186a3"
 dist_tag="latest"
 
 slot_name="${pkgname}-openharmony-arm64"
@@ -56,7 +56,7 @@ build() {
   patch -p1 <"$NPMBUILD_DIR/patches/0001-openharmony-slot-version.patch"
   grep -Fq 'bindingPackageVersion.replace(/-\d+$/, "")' dist/bindings.js
   manifest_set_dependency optionalDependencies package.json \
-    '@oxlint/openharmony-arm64' "npm:${slot_package}@${version}"
+    '@oxlint/binding-openharmony-arm64' "npm:${slot_package}@${version}"
   node --check dist/bindings.js
   node --check dist/index.js
   node --check dist/cli.js
@@ -76,16 +76,26 @@ assert.equal(pkg.name, 'oxlint');
 assert.equal(pkg.version, version);
 assert.equal(pkg.main, 'dist/index.js');
 assert.equal(pkg.bin.oxlint, 'bin/oxlint');
-assert.equal(pkg.optionalDependencies['@oxlint/openharmony-arm64'], `npm:${slotPackage}@${version}`);
+assert.equal(pkg.optionalDependencies['@oxlint/binding-openharmony-arm64'], `npm:${slotPackage}@${version}`);
 const upstreamPlatforms = [
-  '@oxlint/win32-x64',
-  '@oxlint/win32-arm64',
-  '@oxlint/darwin-x64',
-  '@oxlint/darwin-arm64',
-  '@oxlint/linux-x64-gnu',
-  '@oxlint/linux-arm64-gnu',
-  '@oxlint/linux-x64-musl',
-  '@oxlint/linux-arm64-musl',
+  '@oxlint/binding-win32-x64-msvc',
+  '@oxlint/binding-win32-arm64-msvc',
+  '@oxlint/binding-win32-ia32-msvc',
+  '@oxlint/binding-darwin-x64',
+  '@oxlint/binding-darwin-arm64',
+  '@oxlint/binding-linux-x64-gnu',
+  '@oxlint/binding-linux-arm64-gnu',
+  '@oxlint/binding-linux-x64-musl',
+  '@oxlint/binding-linux-arm64-musl',
+  '@oxlint/binding-android-arm64',
+  '@oxlint/binding-android-arm-eabi',
+  '@oxlint/binding-linux-arm-gnueabihf',
+  '@oxlint/binding-linux-arm-musleabihf',
+  '@oxlint/binding-linux-ppc64-gnu',
+  '@oxlint/binding-linux-riscv64-gnu',
+  '@oxlint/binding-linux-riscv64-musl',
+  '@oxlint/binding-linux-s390x-gnu',
+  '@oxlint/binding-freebsd-x64',
 ];
 for (const name of upstreamPlatforms) assert.equal(pkg.optionalDependencies[name], version, `${name} must retain the upstream version`);
 assert.equal(Object.keys(pkg.optionalDependencies).length, upstreamPlatforms.length + 1);
@@ -140,10 +150,12 @@ assert.equal(bytes[5], 1);
 assert.equal(bytes.readUInt16LE(18), 183);
 assert.ok(bytes.includes(Buffer.from('napi_register_module_v1')));
 const addon = require(root);
-for (const name of ['getBufferOffset', 'lint', 'parseRawSync', 'rawTransferSupported']) {
+for (const name of ['applyFixes', 'commitBuffer', 'createBuffer', 'lint', 'parseRawSync', 'rawTransferSupported']) {
   assert.equal(typeof addon[name], 'function', `missing native export ${name}`);
 }
 assert.equal(addon.rawTransferSupported(), true);
-assert.equal(typeof addon.getBufferOffset(new Uint8Array(32)), 'number');
+const buffer = addon.createBuffer();
+assert.ok(buffer instanceof ArrayBuffer);
+assert.ok(buffer.byteLength > 0);
 JS
 }
