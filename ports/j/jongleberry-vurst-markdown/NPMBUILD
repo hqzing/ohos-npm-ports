@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="jongleberry-vurst-markdown"
 upstream="@jongleberry/vurst-markdown"
-version="0.5.1"
+version="0.9.0"
 revision=1
 source="https://registry.npmjs.org/@jongleberry/vurst-markdown/-/vurst-markdown-${version}.tgz"
-sha256="460f0f7a34f7f9d03473cf4a5c8b33c5d4fc6ea28b0318bd3750a5387dc40b69"
+sha256="9e51c911bcfffea9765a501465d452499bd713c334d18b096aafd1a6be347303"
 resource "upstream_source" \
   "https://codeload.github.com/jonathanong/vurst/tar.gz/refs/tags/v${version}" \
-  "3187394f9725fbf44f3c5571d6de52902f065de6fcaec3e787559e68928379a4"
+  "b1da1774e718fec1a122f0013748f5f427acfa7a10f75072cf1cc245895b0c3c"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
