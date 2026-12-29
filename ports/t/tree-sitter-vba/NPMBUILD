@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="tree-sitter-vba"
 upstream="tree-sitter-vba"
-version="0.18.0"
+version="0.19.0"
 revision=1
-source="https://registry.npmjs.org/tree-sitter-vba/-/tree-sitter-vba-0.18.0.tgz"
-sha256="64e8817115ca2f3f0f94e375e29def94e46ce38b1f1345161360684c8b78ec0a"
+source="https://registry.npmjs.org/tree-sitter-vba/-/tree-sitter-vba-0.19.0.tgz"
+sha256="8ec4c55e1a3f3f4cfcd04c8757a11cc337db67b197a0518dfa49f2d6208ab9ca"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
