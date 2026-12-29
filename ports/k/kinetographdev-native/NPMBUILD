@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="kinetographdev-native"
 upstream="@kinetographdev/native"
-version="0.4.0"
+version="0.4.4"
 revision=1
 source="https://registry.npmjs.org/@kinetographdev/native/-/native-${version}.tgz"
-sha256="314b683e62d21ca28627bfdde69ed200c1e5ce817e14d0550fa5e40b078362cd"
+sha256="f77c7d50e2c986f447ea950ab3d9cd2a5b862961f24dcd97eb7a87b413158076"
 ffmpeg_version="9.1"
 openh264_version="2.6.0"
 libvpx_version="1.15.0"
@@ -14,7 +14,7 @@ dist_tag="latest"
 
 resource "upstream_source" \
   "https://codeload.github.com/0xS4N4TG/kinetograph/tar.gz/refs/tags/v${version}" \
-  "d3fb401163432f69a978b59c097848f5f62bb69a9ce24e7de61f763beedf8a46"
+  "78edcbea538b6b1e8874b05f397aec9e3f22d4cfcf88716adeaa49e476887dee"
 resource "ffmpeg_source" \
   "https://ffmpeg.org/releases/ffmpeg-${ffmpeg_version}.tar.xz" \
   "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
