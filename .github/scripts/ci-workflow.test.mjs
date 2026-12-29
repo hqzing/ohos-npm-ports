@@ -30,6 +30,15 @@ test('all container users select the renamed public image', () => {
   }
 });
 
+test('ci-runner includes an independent Pi Coding Agent installation', () => {
+  const dockerfile = readFileSync('docker/Dockerfile', 'utf8');
+  assert.match(dockerfile, /node_version=v26\.15\.1/);
+  assert.match(dockerfile, /@earendil-works\/pi-coding-agent@1\.12\.0/);
+  assert.match(dockerfile, /\/opt\/pi-coding-agent\/bin\/pi/);
+  assert.match(dockerfile, /PI_OFFLINE=1 \/opt\/pi-coding-agent\/bin\/pi --version/);
+  assert.doesNotMatch(dockerfile, /deepseek-harness/);
+});
+
 test('OpenHarmony Node downloads use the migrated repository', () => {
   assert.match(workflow, /https:\/\/github\.com\/ohos-node\/ohos-node\/releases\/download\//);
   assert.doesNotMatch(workflow, /github\.com\/hqzing\/ohos-node/);
