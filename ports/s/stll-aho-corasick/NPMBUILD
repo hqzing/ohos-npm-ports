@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="stll-aho-corasick"
 upstream="@stll/aho-corasick"
-version="2.1.0"
+version="2.1.1"
 revision=1
 source="https://registry.npmjs.org/@stll/aho-corasick/-/aho-corasick-${version}.tgz"
-sha256="9fb45c59c213a88e83d6ffd1321f86f0715aafa3c6c3c362d8cabd5c1bd8d23c"
+sha256="81f18d969ed11fbb15503fb7df3d20161a04f2c2c82c85a7f4d7ab8b89355d40"
 resource "source_tag" \
   "https://codeload.github.com/stella/aho-corasick/tar.gz/refs/tags/v${version}" \
-  "d4493983bd31bf122e2bd16f3c6b16e3fd43437b492e7f879d2e544ce2c44789"
+  "eeeb9590c6bc7e57bccbd68464c1f3fc41794cd35a65588e34341153d93c5679"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
