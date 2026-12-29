@@ -1,51 +1,30 @@
 --- a/native/loader-state.js
 +++ b/native/loader-state.js
-@@ -2,10 +2,13 @@
- import { createRequire } from "node:module";
- import * as os from "node:os";
- import * as path from "node:path";
+@@ -5,1 +5,2 @@
+-import packageJson from "../package.json" with { type: "json" };
 +import { fileURLToPath } from "node:url";
- import packageJson from "../package.json" with { type: "json" };
- import { embeddedAddon } from "./embedded-addon.js";
- import { bindingsHaveReleaseIdentity, bindingsReleaseVersion, containsVersionStamp } from "./version-sentinel.js";
-
++import packageJson from "../package.json" with { type: "json" };
+@@ -9,1 +10,3 @@
+-/**
 +const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 +
- /**
-  * Native addon loader for `@oh-my-pi-zen/pi-natives`.
-  *
-@@ -34,6 +37,7 @@
- 	"linux-x64",
- 	"linux-arm64",
- 	"android-arm64",
++/**
+@@ -37,1 +40,2 @@
+-	"darwin-x64",
 +	"openharmony-arm64",
- 	"darwin-x64",
- 	"darwin-arm64",
- 	"win32-x64",
-@@ -79,7 +83,7 @@
-  * running version (issue #8901).
-  */
- function findScopedLeafPackageDir(platformTag, addonFilename) {
++	"darwin-x64",
+@@ -82 +86 @@
 -	const scopeDir = path.join(import.meta.dir, "..", "..");
 +	const scopeDir = path.join(moduleDir, "..", "..");
- 	let names;
- 	try {
- 		names = fs.readdirSync(scopeDir);
-@@ -255,8 +259,9 @@
- 		return { holders, complete };
- 	}
- 	const android = process.platform === "android";
+@@ -258,1 +262,2 @@
+-	let complete = true;
 +	const linuxLike = process.platform === "linux" || android || process.platform === "openharmony";
- 	let complete = true;
++	let complete = true;
+@@ -259 +264 @@
 -	if (process.platform === "linux" || android) {
 +	if (linuxLike) {
- 		// dlopen closes its descriptor, but the file remains in the process's
- 		// memory map until it exits. /proc escapes newline in mapped paths.
- 		const prefix = `${fs.realpathSync(dir)}/`.replaceAll("\n", "\\012");
-@@ -569,6 +574,14 @@
- 	);
- }
-
+@@ -577,1 +582,9 @@
+-export function validateLoadedBindings(ctx, bindings, candidate) {
 +function releaseMatchesPackageVersion(releaseVersion, packageVersion) {
 +	if (!releaseVersion) return false;
 +	if (releaseVersion === packageVersion) return true;
@@ -54,57 +33,26 @@
 +	return /^\d+$/.test(packageVersion.slice(prefix.length));
 +}
 +
- export function validateLoadedBindings(ctx, bindings, candidate) {
- 	// In workspace dev (running out of `packages/natives/native/` rather than a
- 	// `node_modules` install or a compiled bundle) the local `.node` only gains
-@@ -580,7 +593,7 @@
- 	// reports the addon, both releases, and the rebuild command.
- 	if (ctx.isWorkspaceLoad) return;
- 	const residentVersion = bindingsReleaseVersion(bindings);
--	if (residentVersion === ctx.packageVersion) return;
-+	if (releaseMatchesPackageVersion(residentVersion, ctx.packageVersion)) return;
-
- 	// The bindings report another release (or none). Distinguish two failure
- 	// modes by what the file on disk carries:
-@@ -595,9 +608,13 @@
- 	// same exports in both cases. The restart diagnosis is valid only when the
- 	// selected file itself carries the current stamp; otherwise a restart would
- 	// simply reload stale disk.
-+	const expectedStampVersions = [ctx.packageVersion];
-+	const revisionMatch = /^(.*)-(\d+)$/.exec(ctx.packageVersion);
++export function validateLoadedBindings(ctx, bindings, candidate) {
+@@ -589 +602 @@
+-	if (residentVersion === expected) return;
++	if (releaseMatchesPackageVersion(residentVersion, expected)) return;
+@@ -604,1 +617,4 @@
+-	let diskHasExpectedStamp = false;
++	const expectedStampVersions = [expected];
++	const revisionMatch = /^(.*)-(\d+)$/.exec(expected);
 +	if (revisionMatch) expectedStampVersions.push(revisionMatch[1]);
- 	let diskHasExpectedStamp = false;
- 	try {
--		diskHasExpectedStamp = containsVersionStamp(fs.readFileSync(candidate), ctx.packageVersion);
++	let diskHasExpectedStamp = false;
+@@ -606 +622,2 @@
+-		diskHasExpectedStamp = containsVersionStamp(fs.readFileSync(candidate), expected);
 +		const bytes = fs.readFileSync(candidate);
 +		diskHasExpectedStamp = expectedStampVersions.some(version => containsVersionStamp(bytes, version));
- 	} catch {
- 		// The successful require above normally guarantees readability. If the
- 		// file disappears concurrently, retain the safe reinstall diagnosis.
-@@ -638,7 +655,7 @@
- 		path: candidate,
- 		version,
- 		packageVersion: ctx.packageVersion,
--		stale: version !== ctx.packageVersion,
-+		stale: !releaseMatchesPackageVersion(version, ctx.packageVersion),
- 	};
- }
-
-@@ -812,7 +829,7 @@
- 	const platform = overrides.platform ?? process.platform;
- 	const platformTag = `${platform}-${process.arch}`;
- 	const packageVersion = packageJson.version;
+@@ -647 +664 @@
+-		stale: version !== expectedAddonVersion(ctx),
++		stale: !releaseMatchesPackageVersion(version, expectedAddonVersion(ctx)),
+@@ -821 +838 @@
 -	const nativeDir = overrides.nativeDir ?? path.join(import.meta.dir, "..", "native");
 +	const nativeDir = overrides.nativeDir ?? path.join(moduleDir, "..", "native");
- 	const execDir = path.dirname(process.execPath);
- 	const nativesDir = getNativesDir();
- 	const versionedDir = path.join(nativesDir, packageVersion);
-@@ -942,7 +959,7 @@
- 			// still-running session re-enters the older build's loader, whose
- 			// "other builds" include the binary now on disk. Workers would also
- 			// repeat the in-use probes (an `lsof` spawn per stale version on macOS).
+@@ -951 +968 @@
 -			if (Bun.isMainThread) {
 +			if (typeof Bun === "undefined" || Bun.isMainThread) {
- 				cleanupStaleNativeVersions({ nativesDir: ctx.nativesDir, currentVersion: ctx.packageVersion });
- 				if (embeddedFile) pruneStaleEmbeddedAddons({ targetDir: ctx.versionedDir, keepHash: embeddedFile.hash });
- 			}

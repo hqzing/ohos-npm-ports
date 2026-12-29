@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 pkgname="oh-my-pi-zen-pi-natives"
 upstream="@oh-my-pi-zen/pi-natives"
-version="19.8.6-zen.1"
+version="19.8.15-zen.1"
 revision=1
 uucore_version="0.8.0"
-source="https://registry.npmjs.org/@oh-my-pi-zen/pi-natives/-/pi-natives-19.8.6-zen.1.tgz"
-sha256="f6bee9ee711b8043a560a318ff2349a959397630de4e86f032ee1f598377f9c2"
+source="https://registry.npmjs.org/@oh-my-pi-zen/pi-natives/-/pi-natives-19.8.15-zen.1.tgz"
+sha256="e068c248135904de327acce777d1c0ed09671f8f240b00642a37fe24980da553"
 resource "upstream_source" \
   "https://github.com/cagedbird043/oh-my-pi-zen/archive/refs/tags/zen/v${version}.tar.gz" \
-  "8adfd8fab171c83830621e7604ee6cb953f60272e30bcda2c5daa19c97da87f8"
+  "e152b27ed5f426e5d16c28d8256236c6e92da8895f6e9f15e65182c383b1e9d6"
 resource "uucore_source" \
   "https://static.crates.io/crates/uucore/uucore-${uucore_version}.crate" \
   "07d779636d827cde4100f0e65ff3fd23b0b1f1195055475c6e6813d425f30c8e"
