@@ -11,8 +11,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
 const upstream = 'node-zopfli-es';
@@ -70,14 +70,20 @@ export default async function test({
     assert.deepEqual(pkg.scripts, { install: 'node lib/install.cjs' });
     assert.equal(Object.hasOwn(pkg, 'allowScripts'), false);
     assert.ok(Array.isArray(pkg.files));
-    for (const entry of ['bin', 'lib', 'src', 'zopfli', 'binding.gyp']) {
+    for (const entry of ['bin', 'lib', 'src', 'types', 'prebuilds', 'zopfli/src', 'zopfli/COPYING', 'binding.gyp']) {
       assert.ok(pkg.files.includes(entry), `published files must include ${entry}`);
+    }
+    assert.equal(pkg.files.includes('!lib/binding/zopfli.node'), false, 'published files must include the OpenHarmony binding');
+    for (const dependency of ['@magic/cli', 'node-addon-api', 'node-gyp', 'node-gyp-build']) {
+      assert.ok(pkg.dependencies?.[dependency], `runtime dependency ${dependency} must remain`);
     }
   }
 
   const bindingPath = join(packageDir, 'lib', 'binding', 'zopfli.node');
-  const bindingStat = lstatSync(bindingPath);
-  assert.ok(bindingStat.isFile() && !bindingStat.isSymbolicLink() && bindingStat.size > 0);
+  if (mode === 'overrides') {
+    const bindingStat = lstatSync(bindingPath);
+    assert.ok(bindingStat.isFile() && !bindingStat.isSymbolicLink() && bindingStat.size > 0);
+  }
   if (process.platform === 'openharmony') {
     assert.equal(mode, 'overrides');
     assert.equal(existsSync(join(packageDir, 'build')), false, 'OpenHarmony install must not rebuild the addon');
@@ -88,12 +94,17 @@ export default async function test({
     assert.equal(header.readUInt16LE(18), 183);
   }
 
-  const packageRequire = createRequire(manifestPath);
-  const binding = packageRequire('./lib/binding.cjs');
-  for (const name of ['deflate', 'deflateSync', 'adler32', 'pngcompress']) {
+  const bindingModule = await import(pathToFileURL(join(packageDir, 'lib', 'binding.js')).href);
+  const binding = bindingModule.default;
+  for (const name of ['deflate', 'deflateSync', 'pngcompress']) {
     assert.equal(typeof binding[name], 'function', `missing binding export ${name}`);
+    assert.equal(bindingModule[name], binding[name], `missing named binding export ${name}`);
   }
-  assert.equal(binding.adler32(1, Buffer.from('abc')), 0x024d0127);
+  const bindingSample = Buffer.from('OpenHarmony zopfli binding verification');
+  assert.deepEqual(
+    zlib.gunzipSync(binding.deflateSync(bindingSample, 'gzip', { numiterations: 1 })),
+    bindingSample,
+  );
 
   const imported = await importPackage(upstream);
   const Zopfli = imported.default;
@@ -202,7 +213,7 @@ export default async function test({
       asyncCallback: true,
       streams: true,
       options: true,
-      adler32: true,
+      binding: true,
       png: pngVerified,
       cli: cliVerified,
       openharmonyPrebuilt: process.platform === 'openharmony',
