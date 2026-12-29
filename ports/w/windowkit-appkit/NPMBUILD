@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 pkgname="windowkit-appkit"
 upstream="@windowkit/appkit"
-version="0.41.0"
+version="0.41.1"
 revision=1
 source="https://registry.npmjs.org/@windowkit/appkit/-/appkit-${version}.tgz"
-sha256="4d18c7493f755efe8faaa82fe531c4c6965680c55e98daffd2806a4b9fbb9ac9"
+sha256="e283a65485fa0eea958f1498a9ef2668a0684cd8fd00b2fa6625d452fba07cd5"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
