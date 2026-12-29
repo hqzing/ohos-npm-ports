@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="longbridge"
 upstream="longbridge"
-version="5.7.0"
+version="5.8.0"
 revision=1
 source="https://registry.npmjs.org/longbridge/-/longbridge-${version}.tgz"
-sha256="08a0b793f6b1616a2fa6fb7f9bad8cbcb23b796367e34eaa75a1dc236b29c829"
+sha256="9a63489dc6ce9b2fe33f5d86e5c8741238c74fb36ae87533c5bd62fab62d5a0a"
 resource "source_archive" \
   "https://codeload.github.com/longbridge/openapi/tar.gz/refs/tags/v${version}" \
-  "7d20970ff6a0986ac56d29f163105f40c58e3f18c4dfd29e755581a94af14b95"
+  "28637b2615c2d8ac0239eba48d97333320eeeff700759b06cdef8ab63b2ff08d"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
