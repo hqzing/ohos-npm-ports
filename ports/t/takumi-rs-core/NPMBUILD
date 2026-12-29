@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="takumi-rs-core"
 upstream="@takumi-rs/core"
-version="2.23.2"
+version="2.24.2"
 revision=1
 source="https://registry.npmjs.org/@takumi-rs/core/-/core-${version}.tgz"
-sha256="687568f8ff168ef5bbb437998b2f868852f481a7ac8a920793a98b569785c832"
+sha256="1ea85e9c366984cc9492d415f32a92d1485f2f55994bffbe9ebb793e50842422"
 resource "source_tag" \
   "https://codeload.github.com/kane50613/takumi/tar.gz/refs/tags/takumi@${version}" \
-  "72126d568a5d85c6e6ce16b594112246e40dc6ffb53c20bd7cc1a4f14d3e466f"
+  "0549fe6e3855530053ef1ac786dead26b4da1c9966f4957c46ca6f2a779c3043"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
@@ -26,6 +26,10 @@ build() {
   test "$(rustc -vV | sed -n 's/^host: //p')" = aarch64-unknown-linux-ohos
 
   cd "$source_dir"
+  # Cargo 1.100.1 in the OpenHarmony build image does not accept the stabilized
+  # release-profile trim-paths option added upstream in 2.24.2. Dropping it only
+  # skips path trimming and keeps the build compatible with that toolchain.
+  sed -i '/^trim-paths = /d' Cargo.toml
   # napi-rs turns Rust panics into catchable JavaScript errors, which requires
   # unwinding even though the upstream workspace release profile aborts.
   export CARGO_PROFILE_RELEASE_PANIC=unwind
