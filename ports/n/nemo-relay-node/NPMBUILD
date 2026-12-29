@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="nemo-relay-node"
 upstream="nemo-relay-node"
-version="1.0.0"
+version="1.0.1"
 revision=1
 source="https://registry.npmjs.org/nemo-relay-node/-/nemo-relay-node-${version}.tgz"
-sha256="63a7ef0fc207cd72280b167c7814fcedaa54d21cc107ebf367c6dd0ab634074d"
+sha256="3af9fcc46bf8a9a3b49cdeda2d44c579a8d78b289ddddb326a139819f3ef72a6"
 resource "upstream_source" \
   "https://codeload.github.com/NVIDIA/NeMo-Relay/tar.gz/refs/tags/${version}" \
-  "77ab184bdf6e5521923d59ff65e2b59f33d4369703c17338399c9e348a365bc0"
+  "d0014c7cb00f3aa0f3eccef78d7281c9ebcf84e22e8029fb3d945b4058ee65c3"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
