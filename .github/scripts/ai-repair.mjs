@@ -259,11 +259,19 @@ function repair(env = process.env) {
   mkdirSync(reports, { recursive: true });
   writeFile(`${reports}/prompt.txt`, promptFor(state));
   const script = `set -e
-export PATH="/workspace/cli:$PATH"
-brew install -y deepseek-harness
-mkdir -p /root/.dsh
-printf '%s\n' 'agent-default-model:' '  provider: deepseek-official' '  model: deepseek-flash' '  reasoningEffort: high' > /root/.dsh/settings.yaml
-dsh --profile headless "$(cat /report/prompt.txt)"`;
+export PATH="/workspace/cli:/opt/pi-coding-agent/bin:$PATH"
+export PI_OFFLINE=1
+/opt/pi-coding-agent/bin/pi \
+  --provider deepseek \
+  --model deepseek-flash \
+  --thinking high \
+  --no-session \
+  --no-extensions \
+  --no-mcp \
+  --no-skills \
+  --no-context-files \
+  --no-approve \
+  -p "$(cat /report/prompt.txt)"`;
   try {
     run('docker', [
       ...dockerArguments(state, env, true),
