@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 pkgname="mattnucc-gribberish"
 upstream="@mattnucc/gribberish"
-version="1.13.0"
+version="1.13.1"
 revision=1
 source="https://registry.npmjs.org/@mattnucc/gribberish/-/gribberish-${version}.tgz"
-sha256="5f0117d435fef957a104e871554c0527c102debbfa30c817caeb7ca7c68b7c75"
+sha256="99d1a834c08dc5d271c45f773e1c8f259c3b57a2b281201502b91b6fc544dbd3"
 resource "upstream_source" \
   "https://codeload.github.com/mpiannucci/gribberish/tar.gz/refs/tags/${version}" \
-  "4ad0eeb02c382cbf2cdc2beadf08a9a2b3250e209e54d76466e74c5fc5ea2911"
+  "721e0eee1c00e076ab778d164b7e4f96cfb15d12f7aabf27a65d0296d7ddea99"
 dist_tag="latest"
 
 packages=("build/${pkgname}-${version}")
