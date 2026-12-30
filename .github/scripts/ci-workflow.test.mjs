@@ -39,6 +39,12 @@ test('ci-runner includes an independent Pi Coding Agent installation', () => {
   assert.doesNotMatch(dockerfile, /deepseek-harness/);
 });
 
+test('ci-runner inherits the time service stub from dockerharmony main', () => {
+  const dockerfile = readFileSync('docker/Dockerfile', 'utf8');
+  assert.match(dockerfile, /^FROM ghcr\.io\/hqzing\/dockerharmony:main$/m);
+  assert.doesNotMatch(dockerfile, /time_service|OH_TimeService/);
+});
+
 test('OpenHarmony Node downloads use the migrated repository', () => {
   assert.match(workflow, /https:\/\/github\.com\/ohos-node\/ohos-node\/releases\/download\//);
   assert.doesNotMatch(workflow, /github\.com\/hqzing\/ohos-node/);
