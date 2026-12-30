@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { test } from 'node:test';
 import { artifactPattern, buildInfrastructure, closure, infrastructure, isBuildInfrastructure, isInfrastructure, missingFromRegistry, sentinels, testSpec } from './consumer-plan.mjs';
+import { consumerInstallMatrix, consumerTargets, parseConsumerTargets, targetDefinitions } from './consumer-targets.mjs';
 import { discoverPorts, loadPort } from '../../cli/port.mjs';
 
 const directories = discoverPorts(process.cwd()).map((dir) => relative(process.cwd(), dir));
@@ -112,10 +113,31 @@ test('documentation edits never select the full matrix', () => {
   assert.equal(plan('.github/fixtures/consumer/README.md')['consumer-enabled'], 'false');
 });
 
-test('every OS has its own consumer job below the matrix limit', () => {
+test('every declared OS has a conditionally scheduled consumer job below the matrix limit', () => {
   const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
   assert.doesNotMatch(workflow, /^\s+target:$/m);
-  for (const target of ['win32-x64', 'linux-arm64', 'linux-x64', 'darwin-arm64', 'openharmony-arm64']) assert.ok(workflow.includes(`, ${target})`), target);
+  for (const target of Object.keys(targetDefinitions)) {
+    assert.ok(workflow.includes(`, ${target})`), target);
+    assert.ok(workflow.includes(`contains(fromJson(needs.detect-changes.outputs.consumer-targets), '${target}')`), target);
+  }
+});
+
+test('consumer targets drive the generic install matrix', () => {
+  const value = plan('ports/b/bufferutil/NPMBUILD');
+  assert.deepEqual(JSON.parse(value['consumer-targets']), consumerTargets);
+  assert.deepEqual(JSON.parse(value['install-matrix']), consumerInstallMatrix());
+  const reduced = ['linux-arm64', 'linux-x64', 'openharmony-arm64'];
+  const disabled = plan('ports/b/bufferutil/NPMBUILD', { CONSUMER_TARGETS: JSON.stringify(reduced) });
+  assert.deepEqual(JSON.parse(disabled['consumer-targets']), reduced);
+  assert.deepEqual(JSON.parse(disabled['install-matrix']), consumerInstallMatrix(reduced));
+  assert.ok(!JSON.parse(disabled['install-matrix']).some(({ platform }) => platform === 'win32' || platform === 'darwin'));
+});
+
+test('consumer target validation rejects invalid or unsafe configurations', () => {
+  assert.throws(() => parseConsumerTargets([]), /nonempty/);
+  assert.throws(() => parseConsumerTargets(['openharmony-arm64', 'openharmony-arm64']), /Duplicate/);
+  assert.throws(() => parseConsumerTargets(['darwin']), /Unknown consumer target/);
+  assert.throws(() => parseConsumerTargets(['darwin-arm64']), /openharmony-arm64.*required/);
 });
 
 test('publish list holds only versions missing from npm, never other ports in the matrix', () => {

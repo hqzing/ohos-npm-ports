@@ -59,12 +59,15 @@ test('PRs build before review and only the community repository publishes', () =
   assert.match(ci, /args\+=\(--dry-run\)/);
 });
 
-test('conclusion covers the build, approval and all five consumer platforms', () => {
+test('conclusion covers the build, approval and configured consumer platforms', () => {
   const conclusion = ci.slice(ci.indexOf('  conclusion:'));
   for (const need of ['external-build-approval', 'build', 'fetch', 'consumer-install', 'consumer-install-openharmony', 'consumer-tests-windows-x64', 'consumer-tests-linux-arm64', 'consumer-tests-linux-x64', 'consumer-tests-darwin-arm64', 'consumer-tests-openharmony']) {
     assert.ok(conclusion.includes(`- ${need}`), need);
   }
   assert.match(conclusion, /GENERIC_ENABLED/);
+  assert.match(conclusion, /CONSUMER_TARGETS/);
+  assert.match(conclusion, /uses: actions\/checkout@v7/);
+  assert.match(conclusion, /node \.github\/scripts\/consumer-conclusion\.mjs/);
   assert.match(conclusion, /if: always\(\)/);
 });
 

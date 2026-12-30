@@ -1,6 +1,7 @@
 [
   ".github/workflows/ci.yml",
   ".github/workflows/bump.yml",
+  ".github/consumer-targets.json",
   ".github/actions/consumer-job/action.yml",
   ".github/scripts/",
   ".github/actions/install-matrix/action.yml",
