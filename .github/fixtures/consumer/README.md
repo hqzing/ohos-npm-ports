@@ -59,9 +59,9 @@ runner 在 npm install 和 npm ci 前执行 `setup(context)`，正常功能阶�
 
 ## 默认安装矩阵与配套测试
 
-全部 port 默认进入五平台通用安装矩阵，不需要 `test.mjs`。`.github/scripts/run-install-matrix.mjs` 根据构建矩阵选择 port，校验 artifact 后在临时 Verdaccio 发布并安装主包，按 os/cpu 过滤检查槽位、实际安装版本和 bin，再执行 npm ci。全量 dispatch 覆盖全部 port，普通变更覆盖受影响 port，artifact replay 同样启用。四个桌面平台共用 `consumer-install` 矩阵，OpenHarmony 使用 `consumer-install-openharmony` 和 ci-runner。
+全部 port 进入 `.github/consumer-targets.json` 中启用的通用安装矩阵，不需要 `test.mjs`。`.github/scripts/run-install-matrix.mjs` 根据构建矩阵选择 port，校验 artifact 后在临时 Verdaccio 发布并安装主包，按 os/cpu 过滤检查槽位、实际安装版本和 bin，再执行 npm ci。全量 dispatch 覆盖全部 port，普通变更覆盖受影响 port，artifact replay 同样启用。启用的桌面平台共用 `consumer-install` 矩阵，OpenHarmony 使用 `consumer-install-openharmony` 和 ci-runner。
 
-有 `test.mjs` 的 primary 另外形成五 OS 功能测试矩阵。它只补充真实 API、CLI、加载和工程行为，不是进入安装矩阵的门槛。缺 `test.mjs` 的配方在覆盖报告中标记为 notice，设置 `CONSUMER_REQUIRE_ALL=true` 后可改为失败。是否通过必须查看本轮各 OS job，不能沿用旧提交的绿色结果。
+有 `test.mjs` 的 primary 按同一启用列表形成功能测试矩阵。它只补充真实 API、CLI、加载和工程行为，不是进入安装矩阵的门槛。OpenHarmony 必须保留，其他目标可以临时禁用。禁用目标不启动任务，`conclusion` 只要求启用目标成功。缺 `test.mjs` 的配方在覆盖报告中标记为 notice，设置 `CONSUMER_REQUIRE_ALL=true` 后可改为失败。是否通过必须查看本轮各 OS job，不能沿用旧提交的绿色结果。
 
 `@test-role` 默认 primary，support 只用于仍有独立配套配方的场景，在依赖它的父包 job 中执行，不成为根依赖。`@test-timeout` 单位为秒，默认 600，上限 1800。`@test-browser: chromium` 声明需要临时浏览器服务。prerequisites 引入配套构建产物与 alias overrides，但不重复执行其他 primary 的完整功能测试。
 

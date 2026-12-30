@@ -6,7 +6,7 @@
 |---|---|---|
 | `pr-commit-count.yml` | PRs targeting main, on creation and subsequent updates | Requires exactly one commit per PR and rechecks when the source branch changes |
 | `port-lint.yml` | PRs changing ports | Checks NPMBUILD, helper scripts, patches, and commit messages |
-| `ci.yml` | Changes to ports or infrastructure, pushes to main, and manual dispatch | Builds automatically, downloads already published tarballs when inputs are unchanged, uses temporary Verdaccio, uploads artifacts, and runs five-platform consumers. After a green `conclusion`, an independent `publish` job on the allowlisted main branch performs the official release |
+| `ci.yml` | Changes to ports or infrastructure, pushes to main, and manual dispatch | Builds automatically, downloads already published tarballs when inputs are unchanged, uses temporary Verdaccio, uploads artifacts, and runs configured consumer targets. After a green `conclusion`, an independent `publish` job on the allowlisted main branch performs the official release |
 | `bump.yml` | Every Sunday at 00:00 UTC and manual dispatch | Uses the GitHub App to run `npm-ports bump-pr` for each port and creates an independent PR when no open PR exists |
 | `ai-repair.yml` | A maintainer adds `request-ai-repair` to an automated or same-repository PR | Repairs builds in an isolated container, independently verifies the result, amends the original commit, and pushes to trigger full CI |
 | `ai-port.yml` | A maintainer manually enters an upstream npm package name | AI creates a new port recipe and tests, then the App creates a single-commit PR after independent verification |
@@ -15,7 +15,7 @@ Port directories have the form `ports/<first-letter>/<name>` or `ports/<first-le
 
 ## 2. Verify first, publish after approval
 
-PRs created by humans automatically run full builds, temporary Verdaccio validation, and five-platform consumers after basic checks pass; no administrator approval is required for the build itself. Once the [GitHub App guide](github-app.md) is configured, PRs created by the bot and fixes pushed by AI automatically run the same checks. Maintainers review and merge to authorize a release. The `publish` job runs only on a main push in the allowlisted organization repository and after a fully green `conclusion`.
+PRs created by humans automatically run full builds, temporary Verdaccio validation, and configured consumer targets after basic checks pass; no administrator approval is required for the build itself. Once the [GitHub App guide](github-app.md) is configured, PRs created by the bot and fixes pushed by AI automatically run the same checks. Maintainers review and merge to authorize a release. The `publish` job runs only on a main push in the allowlisted organization repository and after a fully green `conclusion`.
 
 ## 3. Protection for first-time external contributors
 
@@ -67,15 +67,17 @@ An independent `publish` job, not the build job, performs the release:
 
 The manifest records `sourceSha`, `portDir`, and each package's name, version, file name, and SHA-512. Changing only `test.mjs` does not trigger a new release.
 
-## 6. Five-platform consumers and conclusion
+## 6. Configurable consumer targets and conclusion
 
 After `build` and `fetch` finish and first-time external approval passes, the `artifacts` job decides whether to start consumers. Consumers run only when build and fetch both succeed. Any failure causes `conclusion` to report the build error immediately instead of starting consumers that would lack artifacts.
 
-Generic installation no longer requires `test.mjs`: `consumer-install` forms a matrix on Windows x64, Linux x64/arm64, and macOS arm64, while `consumer-install-openharmony` runs in ci-runner. They select ports from the build matrix, download this run's artifacts, publish and install main packages in temporary Verdaccio instances on each platform, check slots by `os` and `cpu`, verify all required packages, versions, and bins, and run `npm ci`. Full dispatch covers every port, ordinary changes cover affected ports, and artifact replay also runs without any port-specific entry point.
+`.github/consumer-targets.json` is the single list of enabled consumer targets. The default enables Windows x64, Linux x64/arm64, macOS arm64, and OpenHarmony arm64. OpenHarmony is required. Remove another target to disable its generic installation and functional test jobs temporarily, or add it back to restore full acceptance. The change is audited through the normal PR process and does not remove platform support from the runners or recipes.
 
-`test.mjs` provides additional functional verification. Each primary port also runs real project or API tests on five platforms. Desktop operating systems compare baseline and overrides, while OpenHarmony verifies overrides. Comparisons ignore package name and version fields, which are validated separately, so identity metadata cannot make otherwise equivalent functional results fail. Slots and main packages come from the same manifest, and a missing `test.mjs` is not interpreted as skipping generic installation.
+Generic installation no longer requires `test.mjs`: `consumer-install` forms a matrix from the enabled desktop targets, while `consumer-install-openharmony` runs in ci-runner. They select ports from the build matrix, download this run's artifacts, publish and install main packages in temporary Verdaccio instances on each platform, check slots by `os` and `cpu`, verify all required packages, versions, and bins, and run `npm ci`. Full dispatch covers every port, ordinary changes cover affected ports, and artifact replay also runs without any port-specific entry point.
 
-`conclusion` aggregates change detection, first-time external approval, builds, generic installation, and functional tests. Any required failure fails the overall check used by branch protection. `publish` comes after `conclusion`, is not part of its result aggregation, and never runs on PRs.
+`test.mjs` provides additional functional verification. Each primary port runs real project or API tests on the enabled targets. Desktop operating systems compare baseline and overrides, while OpenHarmony verifies overrides. Comparisons ignore package name and version fields, which are validated separately, so identity metadata cannot make otherwise equivalent functional results fail. Slots and main packages come from the same manifest, and a missing `test.mjs` is not interpreted as skipping generic installation.
+
+`conclusion` aggregates change detection, first-time external approval, builds, generic installation, and functional tests. Only enabled targets are required to succeed. Disabled jobs must be skipped and do not block publication. `publish` comes after `conclusion`, is not part of its result aggregation, and never runs on PRs.
 
 ## 7. Bump PRs
 

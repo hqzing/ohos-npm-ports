@@ -6,7 +6,7 @@
 |---|---|---|
 | `pr-commit-count.yml` | 目标为 main 的 PR（创建及后续更新） | 检查每个 PR 只能有一个 commit。源分支后续推送会重新检查 |
 | `port-lint.yml` | ports 变更的 PR | NPMBUILD、辅助脚本、patch 和 commit message 检查 |
-| `ci.yml` | ports/基础设施变更、main push、手动 | 自动构建（输入没变的 port 取 npm 上已发布的 tarball）、临时 Verdaccio、artifact、五平台 consumer。`conclusion` 全绿后，白名单 main 由独立的 `publish` job 正式发布 |
+| `ci.yml` | ports/基础设施变更、main push、手动 | 自动构建（输入没变的 port 取 npm 上已发布的 tarball）、临时 Verdaccio、artifact、配置化 consumer。`conclusion` 全绿后，白名单 main 由独立的 `publish` job 正式发布 |
 | `bump.yml` | 每周日 00:00 UTC 定时触发，也可手动触发 | 通过 GitHub App 逐个 port 执行 `npm-ports bump-pr`，无开放 PR 时创建独立PR |
 | `ai-repair.yml` | 维护者给自动化或同仓库 PR 添加 `request-ai-repair` 标签 | 在隔离容器中修复构建，独立验证后 amend 回原提交并推送，触发完整 CI |
 | `ai-port.yml` | 维护者手动输入上游 npm 包名 | AI 制作新 port 配方和测试，独立验证后由 App 创建单提交 PR |
@@ -15,7 +15,7 @@ port 目录为 `ports/<首字母>/<name>` 或 `ports/<首字母>/<name>@<版本�
 
 ## 2. 先验证，批准后发布
 
-人工提交的 PR 在基础检查通过后自动执行完整构建、临时 Verdaccio 和五平台 consumer，不需要管理员先批准构建。按 [GitHub App 指南](github-app.md) 配置后，机器人创建的 PR 和 AI 推送的修复也会自动运行同一套检查。管理员 review 和合并决定发布。只有白名单组织仓库的 main push，并且整轮 `conclusion` 全绿，才会进入 `publish` job。
+人工提交的 PR 在基础检查通过后自动执行完整构建、临时 Verdaccio 和配置化 consumer，不需要管理员先批准构建。按 [GitHub App 指南](github-app.md) 配置后，机器人创建的 PR 和 AI 推送的修复也会自动运行同一套检查。管理员 review 和合并决定发布。只有白名单组织仓库的 main push，并且整轮 `conclusion` 全绿，才会进入 `publish` job。
 
 ## 3. 首次外部贡献者防护
 
@@ -69,15 +69,17 @@ main push 上的发布列表按 npm 现状判定：构建矩阵里主包版本�
 
 manifest 记录 `sourceSha`、`portDir` 和每个包的名称、版本、文件名与 SHA-512。test.mjs 单独变化不触发重新发布。
 
-## 6. 五平台 consumer 与 conclusion
+## 6. 可配置的 consumer 与 conclusion
 
 `artifacts` job 等 `build` 和 `fetch` 都结束，并且首次外部贡献者审批通过之后，才决定是否放行 consumer。只有 build 和 fetch 全部成功才运行 consumer，任一失败时直接由 `conclusion` 汇总构建错误，不再启动必然缺少 artifact 的消费任务。
 
-通用安装验证不再要求 `test.mjs`：`consumer-install` 在 Windows x64、Linux x64/arm64 和 macOS arm64 上形成矩阵，`consumer-install-openharmony` 在 ci-runner 中运行。它们根据构建矩阵自动选择 port，下载本轮 artifact，在各平台的临时 Verdaccio 中发布并安装主包，按 os/cpu 检查槽位、所有应安装的包、版本和 bin，再执行 npm ci。全量 dispatch 覆盖所有 port，普通变更覆盖受影响 port，artifact replay 同样启用，不需要任何 port 专属入口。
+`.github/consumer-targets.json` 统一维护启用的验收目标。默认包含 Windows x64、Linux x64/arm64、macOS arm64 和 OpenHarmony arm64，其中 OpenHarmony 必须保留。临时移除其他目标会同时禁用它的通用安装和功能测试，加回列表即可恢复验收。配置变更仍经过 PR 审核，不会删除 runner 或配方中的平台支持。
 
-`test.mjs` 只承担额外的功能验证。每个 primary port 继续在五个平台执行真实工程或 API 测试，普通 OS 比较 baseline 和 overrides，OpenHarmony 验证 overrides。比较时忽略包名和版本号字段，身份由独立检查保证，避免身份元数据导致功能结果误判为不一致。合并槽位与主包来自同一 manifest，不把 `test.mjs` 缺失解释为未做安装验证。
+通用安装验证不再要求 `test.mjs`：`consumer-install` 根据启用的桌面目标形成矩阵，`consumer-install-openharmony` 在 ci-runner 中运行。它们根据构建矩阵自动选择 port，下载本轮 artifact，在各平台的临时 Verdaccio 中发布并安装主包，按 os/cpu 检查槽位、所有应安装的包、版本和 bin，再执行 npm ci。全量 dispatch 覆盖所有 port，普通变更覆盖受影响 port，artifact replay 同样启用，不需要任何 port 专属入口。
 
-`conclusion` 同时汇总变更检测、首次外部审批、构建、通用安装和原有功能测试结果，任一必需结果失败都会使总检查失败，供分支保护使用。`publish` 排在 `conclusion` 之后，不属于它的汇总范围，PR 上不会运行。
+`test.mjs` 只承担额外的功能验证。每个 primary port 在启用的目标上执行真实工程或 API 测试，普通 OS 比较 baseline 和 overrides，OpenHarmony 验证 overrides。比较时忽略包名和版本号字段，身份由独立检查保证，避免身份元数据导致功能结果误判为不一致。合并槽位与主包来自同一 manifest，不把 `test.mjs` 缺失解释为未做安装验证。
+
+`conclusion` 同时汇总变更检测、首次外部审批、构建、通用安装和功能测试结果。只有启用的目标必须成功，禁用的任务应当为 skipped，不会阻止发布。`publish` 排在 `conclusion` 之后，不属于它的汇总范围，PR 上不会运行。
 
 ## 7. bump PR
 

@@ -65,6 +65,8 @@ npm-ports test <port>
 
 ## 5. 多平台 consumer
 
-全部 port 默认进入五平台通用安装矩阵，并必须提供 `test.mjs`。runner 根据构建矩阵选择 port，校验 artifact integrity 后通过临时 Verdaccio 安装主包，按 os/cpu 过滤检查槽位、实际安装版本和 bin，再执行 npm ci。全量 dispatch 覆盖全部 port，普通变更覆盖受影响 port。只改 CI 或 consumer 脚本时只测 `sentinel-ports.json` 里的哨兵 port，全量验证用手动 dispatch；改 consumer 脚本时哨兵不重建，测试的是 npm 上已发布的包。CI 通过 `CONSUMER_REQUIRE_ALL=true` 强制功能测试覆盖，缺失文件直接阻断门禁。
+全部 port 进入 `.github/consumer-targets.json` 中启用的通用安装矩阵，并必须提供 `test.mjs`。默认验收 Windows x64、Linux x64/arm64、macOS arm64 和 OpenHarmony arm64。OpenHarmony 必须保留，其他目标可以临时移除以减少执行机压力，加回列表即可恢复。禁用的目标不会启动任务，也不会被 `conclusion` 强制要求。
 
-`test.mjs` 用于验证真实 API、CLI、加载和工程行为。已配置的 primary port 继续在 Windows x64、Linux x64/arm64、macOS arm64 和 OpenHarmony arm64 上运行。普通 OS 比较 baseline 与 overrides，OpenHarmony 验证 overrides。槽位使用同配方 artifact，不另开独立 port job。通用安装与功能测试互为补充，任一通过都不能替代另一方。
+runner 根据构建矩阵选择 port，校验 artifact integrity 后通过临时 Verdaccio 安装主包，按 os/cpu 过滤检查槽位、实际安装版本和 bin，再执行 npm ci。全量 dispatch 覆盖全部 port，普通变更覆盖受影响 port。只改 CI 或 consumer 脚本时只测 `sentinel-ports.json` 里的哨兵 port，全量验证用手动 dispatch；改 consumer 脚本时哨兵不重建，测试的是 npm 上已发布的包。CI 通过 `CONSUMER_REQUIRE_ALL=true` 强制功能测试覆盖，缺失文件直接阻断门禁。
+
+`test.mjs` 用于验证真实 API、CLI、加载和工程行为。已配置的 primary port 在启用的目标上运行功能测试。普通 OS 比较 baseline 与 overrides，OpenHarmony 验证 overrides。槽位使用同配方 artifact，不另开独立 port job。通用安装与功能测试互为补充，任一通过都不能替代另一方。

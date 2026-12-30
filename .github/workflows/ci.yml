@@ -18,6 +18,7 @@ on:
       - "ports/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/bump.yml"
+      - ".github/consumer-targets.json"
       - ".github/scripts/**"
       - ".github/actions/consumer-job/action.yml"
       - ".github/actions/install-matrix/action.yml"
@@ -30,6 +31,7 @@ on:
       - "ports/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/bump.yml"
+      - ".github/consumer-targets.json"
       - ".github/scripts/**"
       - ".github/actions/consumer-job/action.yml"
       - ".github/actions/install-matrix/action.yml"
@@ -61,6 +63,8 @@ jobs:
       consumer-ports: ${{ steps.set-matrix.outputs.consumer-ports }}
       generic-enabled: ${{ steps.set-matrix.outputs.generic-enabled }}
       generic-ports: ${{ steps.set-matrix.outputs.generic-ports }}
+      consumer-targets: ${{ steps.set-matrix.outputs.consumer-targets }}
+      install-matrix: ${{ steps.set-matrix.outputs.install-matrix }}
       replay: ${{ steps.set-matrix.outputs.replay }}
     steps:
       - uses: actions/checkout@v7
@@ -239,16 +243,13 @@ jobs:
     if: >
       always() &&
       needs.artifacts.result == 'success' &&
-      needs.detect-changes.outputs.generic-enabled == 'true'
+      needs.detect-changes.outputs.generic-enabled == 'true' &&
+      needs.detect-changes.outputs.install-matrix != '[]'
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include:
-          - { platform: win32, arch: x64, runner: windows-2025 }
-          - { platform: linux, arch: arm64, runner: ubuntu-24.04-arm }
-          - { platform: linux, arch: x64, runner: ubuntu-24.04 }
-          - { platform: darwin, arch: arm64, runner: macos-15 }
+        include: ${{ fromJson(needs.detect-changes.outputs.install-matrix) }}
     name: consumer-install (${{ matrix.platform }}-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
@@ -273,7 +274,8 @@ jobs:
     if: >
       always() &&
       needs.artifacts.result == 'success' &&
-      needs.detect-changes.outputs.generic-enabled == 'true'
+      needs.detect-changes.outputs.generic-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'openharmony-arm64')
     name: consumer-install (openharmony-arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
@@ -295,7 +297,11 @@ jobs:
 
   consumer-tests-windows-x64:
     needs: [detect-changes, artifacts]
-    if: always() && needs.artifacts.result == 'success' && needs.detect-changes.outputs.consumer-enabled == 'true'
+    if: >
+      always() &&
+      needs.artifacts.result == 'success' &&
+      needs.detect-changes.outputs.consumer-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'win32-x64')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -317,7 +323,11 @@ jobs:
 
   consumer-tests-linux-arm64:
     needs: [detect-changes, artifacts]
-    if: always() && needs.artifacts.result == 'success' && needs.detect-changes.outputs.consumer-enabled == 'true'
+    if: >
+      always() &&
+      needs.artifacts.result == 'success' &&
+      needs.detect-changes.outputs.consumer-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'linux-arm64')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -339,7 +349,11 @@ jobs:
 
   consumer-tests-linux-x64:
     needs: [detect-changes, artifacts]
-    if: always() && needs.artifacts.result == 'success' && needs.detect-changes.outputs.consumer-enabled == 'true'
+    if: >
+      always() &&
+      needs.artifacts.result == 'success' &&
+      needs.detect-changes.outputs.consumer-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'linux-x64')
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -361,7 +375,11 @@ jobs:
 
   consumer-tests-darwin-arm64:
     needs: [detect-changes, artifacts]
-    if: always() && needs.artifacts.result == 'success' && needs.detect-changes.outputs.consumer-enabled == 'true'
+    if: >
+      always() &&
+      needs.artifacts.result == 'success' &&
+      needs.detect-changes.outputs.consumer-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'darwin-arm64')
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -383,7 +401,11 @@ jobs:
 
   consumer-tests-openharmony:
     needs: [detect-changes, artifacts]
-    if: always() && needs.artifacts.result == 'success' && needs.detect-changes.outputs.consumer-enabled == 'true'
+    if: >
+      always() &&
+      needs.artifacts.result == 'success' &&
+      needs.detect-changes.outputs.consumer-enabled == 'true' &&
+      contains(fromJson(needs.detect-changes.outputs.consumer-targets), 'openharmony-arm64')
     name: consumer (${{ matrix.port }}, openharmony-arm64)
     strategy:
       fail-fast: false
@@ -466,6 +488,7 @@ jobs:
     if: always()
     runs-on: ubuntu-slim
     steps:
+      - uses: actions/checkout@v7
       - name: Check the complete CI result
         env:
           DETECT: ${{ needs.detect-changes.result }}
@@ -478,31 +501,13 @@ jobs:
           INSTALL_HOST: ${{ needs.consumer-install.result }}
           INSTALL_OHOS: ${{ needs.consumer-install-openharmony.result }}
           CONSUMER_ENABLED: ${{ needs.detect-changes.outputs.consumer-enabled }}
+          CONSUMER_TARGETS: ${{ needs.detect-changes.outputs.consumer-targets }}
           WINDOWS: ${{ needs.consumer-tests-windows-x64.result }}
           LINUX_ARM64: ${{ needs.consumer-tests-linux-arm64.result }}
           LINUX_X64: ${{ needs.consumer-tests-linux-x64.result }}
           DARWIN_ARM64: ${{ needs.consumer-tests-darwin-arm64.result }}
           OPENHARMONY: ${{ needs.consumer-tests-openharmony.result }}
-        run: |
-          node -e '
-            const failures = [];
-            const require = (condition, message) => { if (!condition) failures.push(message); };
-            require(process.env.DETECT === "success", `detect-changes: ${process.env.DETECT}`);
-            require(["success", "skipped"].includes(process.env.APPROVAL), `external approval: ${process.env.APPROVAL}`);
-            if (process.env.BUILD_MATRIX && process.env.BUILD_MATRIX !== "[]") require(process.env.BUILD === "success", `build: ${process.env.BUILD}`);
-            else require(["success", "skipped"].includes(process.env.BUILD), `build: ${process.env.BUILD}`);
-            if (process.env.FETCH_MATRIX && process.env.FETCH_MATRIX !== "[]") require(process.env.FETCH === "success", `fetch: ${process.env.FETCH}`);
-            else require(["success", "skipped"].includes(process.env.FETCH), `fetch: ${process.env.FETCH}`);
-            if (process.env.GENERIC_ENABLED === "true") {
-              for (const name of ["INSTALL_HOST", "INSTALL_OHOS"]) require(process.env[name] === "success", `${name}: ${process.env[name]}`);
-            }
-            if (process.env.CONSUMER_ENABLED === "true") {
-              for (const name of ["WINDOWS", "LINUX_ARM64", "LINUX_X64", "DARWIN_ARM64", "OPENHARMONY"])
-                require(process.env[name] === "success", `${name}: ${process.env[name]}`);
-            }
-            if (failures.length) throw new Error(failures.join("; "));
-            console.log("All required build and consumer checks passed");
-          '
+        run: node .github/scripts/consumer-conclusion.mjs
 
   # Publish verified artifacts through npm Trusted Publishing after a green conclusion
   publish:

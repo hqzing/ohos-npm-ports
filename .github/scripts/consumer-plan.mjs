@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { discoverPorts, loadPort } from '../../cli/port.mjs';
 import { publishedIntegrity } from '../../cli/registry.mjs';
 import { closure, testSpec } from '../../cli/consumer-test.mjs';
+import { consumerInstallMatrix, consumerTargets } from './consumer-targets.mjs';
 
 export { closure, testSpec } from '../../cli/consumer-test.mjs';
 
@@ -96,6 +97,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   console.log(`publish-order=${JSON.stringify(closure(publish).filter((dir) => publishing.has(dir)))}`);
   console.log(`generic-enabled=${matrix.length > 0 || Boolean(process.env.ARTIFACT_RUN_ID)}`);
   console.log(`generic-ports=${JSON.stringify(matrix)}`);
+  console.log(`consumer-targets=${JSON.stringify(consumerTargets)}`);
+  console.log(`install-matrix=${JSON.stringify(consumerInstallMatrix())}`);
   console.log(`consumer-enabled=${tests.length > 0}`);
   console.log(`consumer-ports=${JSON.stringify(tests)}`);
 }
