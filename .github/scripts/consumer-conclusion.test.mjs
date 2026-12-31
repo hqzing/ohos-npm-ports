@@ -15,7 +15,7 @@ const environment = (targets = consumerTargets) => ({
   INSTALL_OHOS: 'success',
   CONSUMER_ENABLED: 'true',
   CONSUMER_TARGETS: JSON.stringify(targets),
-  ...Object.fromEntries(Object.values(targetDefinitions).map(({ result }) => [result, 'success'])),
+  ...Object.fromEntries(Object.entries(targetDefinitions).map(([target, { result }]) => [result, targets.includes(target) ? 'success' : 'skipped'])),
 });
 
 test('conclusion accepts every enabled platform', () => {
@@ -38,7 +38,8 @@ test('conclusion accepts an OpenHarmony-only install matrix', () => {
 });
 
 test('conclusion rejects missing enabled jobs and unexpected disabled jobs', () => {
-  const missing = environment(['linux-arm64', 'openharmony-arm64']);
+  const missing = environment(['linux-arm64', 'linux-x64', 'openharmony-arm64']);
+  missing.LINUX_X64 = 'skipped';
   missing.WINDOWS = 'skipped';
   missing.DARWIN_ARM64 = 'skipped';
   assert.ok(conclusionFailures(missing).some((message) => message.startsWith('linux-x64:')));
